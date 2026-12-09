@@ -1031,6 +1031,49 @@ def _apply_cluster_lane_lines(values, CS, lat_active, desire):
     _apply_lane_desire(values, desire)
 
 
+def _apply_ev6_lane_change_animation(values, CS, lat_active, model, now_nanos):
+  if (not lat_active or not CS.out.canValid or CS.out.steeringPressed
+      or getattr(CS.out, "cruiseCancelState", False) or CS.out.stockAeb or CS.out.stockFcw
+      or model is None or now_nanos is None or not model.timestampEof
+      or not 0 <= now_nanos - model.timestampEof <= 250_000_000):
+    return
+
+  if values["HDA_MODE2"] not in (0, 1, 2) or values["AUTOLANECHANGE_MSG"] or values["LANE_CHANGING"]:
+    return
+
+  meta = model.meta
+  if meta.laneChangeState not in (LaneChangeState.laneChangeStarting, LaneChangeState.laneChangeFinishing):
+    return
+  if meta.laneChangeDirection == LaneChangeDirection.left and not CS.out.leftBlindspot:
+    values["LANE_CHANGING"] = 3
+  elif meta.laneChangeDirection == LaneChangeDirection.right and not CS.out.rightBlindspot:
+    values["LANE_CHANGING"] = 4
+  else:
+    return
+
+  # The OEM centered placeholder is 15/15. Let measured OEM geometry win.
+  if values.get("LANELINE_LEFT_POSITION") != 15 or values.get("LANELINE_RIGHT_POSITION") != 15:
+    return
+  positions = _ev6_lane_line_positions(model)
+  if positions is not None:
+    values["LANELINE_LEFT_POSITION"], values["LANELINE_RIGHT_POSITION"] = positions
+
+
+def _ev6_lane_line_positions(model):
+  lines = getattr(model, "laneLines", ())
+  probs = getattr(model, "laneLineProbs", ())
+  if len(lines) < 3 or len(probs) < 3 or not (probs[1] >= 0.5 and probs[2] >= 0.5):
+    return None
+  if not len(lines[1].y) or not len(lines[2].y):
+    return None
+  left, right = float(lines[1].y[0]), float(lines[2].y[0])
+  width = right - left
+  if not (math.isfinite(left) and math.isfinite(right) and 2.4 <= width <= 5.0 and max(abs(left), abs(right)) <= 5.0):
+    return None
+  left_position = round(30 * clip_float(-left / width, 0.0, 1.0))
+  return left_position, 30 - left_position
+
+
 def _normalize_cluster_corner_objects(values, *, ccnc=False):
   # EV5 can report 0x162 corner geometry with DETECT=0 while 0x1ea marks it visible.
   # Use nonzero corner distance to show a gray car, including those hidden types.
@@ -1587,7 +1630,11 @@ def create_ccnc_messages(CP, packer, CAN, frame, CC, CS, hud_control,
         values['LEFT_BLINK_HOLD'] = 1 if hold == 3 else 0
         values['RIGHT_BLINK_HOLD'] = 1 if hold == 4 else 0
 
-        _apply_cluster_lane_lines(values, CS, lat_active, desire)
+        ev6_cluster = cluster_display and car in (CAR.KIA_EV6, CAR.KIA_EV6_PE)
+        lane_desire = 0 if ev6_cluster and desire in (3, 4) else desire
+        _apply_cluster_lane_lines(values, CS, lat_active, lane_desire)
+        if ev6_cluster:
+          _apply_ev6_lane_change_animation(values, CS, lat_active, md, now_nanos)
         _normalize_cluster_corner_objects(values)
         if cluster_display and enable_corner_radar > 0 and car in (CAR.KIA_EV6, CAR.KIA_EV6_PE) and CS.out.canValid:
           _fill_ev6_side_objects(values, getattr(CS, "radarState", None))
