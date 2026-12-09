@@ -178,9 +178,20 @@ class _CarParamsCache:
       self.is_tesla = False
 
 
+def parked_for_offroad_mode(sm, now):
+  for service in ("carState", "selfdriveState"):
+    if not (sm.alive[service] and sm.valid[service] and 0 <= now - sm.recv_time[service] < 0.5):
+      return False
+  state = sm["carState"]
+  drive = sm["selfdriveState"]
+  return bool(state.canValid and state.standstill and abs(state.vEgo) < 0.1
+              and str(state.gearShifter) == "park" and not drive.enabled and not drive.active)
+
+
 def hardware_thread(end_event, hw_queue) -> None:
   pm = messaging.PubMaster(['deviceState'])
-  sm = messaging.SubMaster(["peripheralState", "gpsLocationExternal", "selfdriveState", "pandaStates"], poll="pandaStates")
+  sm = messaging.SubMaster(["peripheralState", "gpsLocationExternal", "selfdriveState", "carState", "pandaStates"], poll="pandaStates")
+  maintenance_active = False
 
   count = 0
 
@@ -350,7 +361,19 @@ def hardware_thread(end_event, hw_queue) -> None:
       startup_conditions["registered_device"] = True #PC or (params.get("DongleId") != UNREGISTERED_DONGLE_ID)
 
     # Handle offroad/onroad transition
-    should_start = all(onroad_conditions.values())
+    requested = params.get_bool("OffroadMode")
+    if not requested and maintenance_active:
+      maintenance_active = False
+      params.put_bool("OffroadModeActive", False, block=True)
+    elif requested and not maintenance_active:
+      if parked_for_offroad_mode(sm, time.monotonic()):
+        params.put_bool("OffroadModeActive", True, block=True)
+        maintenance_active = True
+      else:
+        params.put_bool("OffroadMode", False, block=True)
+
+    # Preserve real ignition for vehicle state and power monitoring.
+    should_start = not maintenance_active and all(onroad_conditions.values())
     if started_ts is None:
       should_start = should_start and all(startup_conditions.values())
 

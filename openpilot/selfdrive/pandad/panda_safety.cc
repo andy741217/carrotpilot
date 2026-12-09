@@ -3,6 +3,19 @@
 #include "common/swaglog.h"
 
 void PandaSafety::configureSafetyMode(bool is_onroad) {
+  if (params_.getBool("OffroadModeActive")) {
+    if (!maintenance_no_output_) {
+      for (Panda *panda : pandas_) {
+        panda->set_safety_model(cereal::CarParams::SafetyModel::NO_OUTPUT, 0U);
+      }
+      maintenance_no_output_ = true;
+    }
+    initialized_ = false;
+    safety_configured_ = false;
+    log_once_ = false;
+    return;
+  }
+  maintenance_no_output_ = false;
   if (is_onroad && !safety_configured_) {
     updateMultiplexingMode();
 

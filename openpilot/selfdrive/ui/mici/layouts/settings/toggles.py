@@ -22,7 +22,11 @@ class TogglesLayoutMici(NavScroller):
     record_mic = BigParamControl("record & upload mic audio", "RecordAudio", toggle_callback=restart_needed_callback)
     enable_openpilot = BigParamControl("enable openpilot", "OpenpilotEnabledToggle", toggle_callback=restart_needed_callback)
 
+    self._maintenance_toggle = BigParamControl("parked maintenance mode", "OffroadMode")
+    self._maintenance_toggle.set_enabled(self._maintenance_available)
+
     self._scroller.add_widgets([
+      self._maintenance_toggle,
       self._personality_toggle,
       self._experimental_btn,
       is_metric_toggle,
@@ -56,12 +60,20 @@ class TogglesLayoutMici(NavScroller):
 
   def _update_state(self):
     super()._update_state()
+    self._maintenance_toggle.set_checked(ui_state.params.get_bool("OffroadMode"))
 
     if ui_state.sm.updated["selfdriveState"]:
       personality = PERSONALITY_TO_INT[ui_state.sm["selfdriveState"].personality]
       if personality != ui_state.personality and ui_state.started:
         self._personality_toggle.set_value(self._personality_toggle._options[personality])
       ui_state.personality = personality
+
+  def _maintenance_available(self):
+    if ui_state.params.get_bool("OffroadModeActive"):
+      return True
+    state = ui_state.sm["carState"]
+    return (ui_state.started and not ui_state.engaged and ui_state.sm.alive["carState"]
+            and ui_state.sm.valid["carState"] and state.standstill and str(state.gearShifter) == "park")
 
   def show_event(self):
     super().show_event()

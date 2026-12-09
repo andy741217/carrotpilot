@@ -584,7 +584,7 @@ void pandad_run(std::vector<Panda *> &pandas) {
     if (rk.frame() % 10 == 0) {
       sm.update(0);
       engaged = sm.allAliveAndValid({"selfdriveState"}) && sm["selfdriveState"].getSelfdriveState().getEnabled();
-      is_onroad = params.getBool("IsOnroad");
+      is_onroad = params.getBool("IsOnroad") && !params.getBool("OffroadModeActive");
       pandad_is_onroad.store(is_onroad, std::memory_order_relaxed);
       const auto ignition_opt = process_panda_state(pandas, &pm, engaged, is_onroad, spoofing_started);
       // A vehicle sleep can drop ignition without ending the onroad session.
