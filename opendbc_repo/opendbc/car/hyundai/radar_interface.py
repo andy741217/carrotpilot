@@ -186,17 +186,6 @@ def corner_object_position_valid(d_rel: float, y_rel: float) -> bool:
   return (normal_object or clipped_side_object) and abs(y_rel) < 40.0
 
 
-def corner_object_rear_display_valid(d_rel: float, y_rel: float) -> bool:
-  return -30.0 <= d_rel < -0.2 and 1.4 <= abs(y_rel) <= 6.3
-
-
-def split_radar_points_for_display(points):
-  measured = [point for point in points if point.measured]
-  control = [point for point in measured
-             if not (str(point.radarSource) in ("corner180", "corner235") and point.dRel < 0.0)]
-  return control, measured
-
-
 def get_radar_can_parser(CP, radar_tracks, msg_start_addr, msg_count, required_msg_count, radar_group4=False):
   if not radar_tracks:
     return None
@@ -552,8 +541,6 @@ from opendbc.car.hyundai.radar_bosch import (  # noqa: E402
 
 
 class RadarInterface(RadarInterfaceBase):
-  DISPLAY_POINTS_SUPPORTED = True
-
   def __init__(self, CP):
     super().__init__(CP)
     
@@ -897,8 +884,7 @@ class RadarInterface(RadarInterfaceBase):
         (self.rcp_corner_objects_180 is not None and not self.rcp_corner_objects_180.can_valid) or
         (self.rcp_corner_objects_430 is not None and not self.rcp_corner_objects_430.can_valid)):
       ret.errors.canError = True
-    ret.points, ret.displayPoints = split_radar_points_for_display(self.pts.values())
-    ret.hasDisplayData = True
+    ret.points = [point for point in self.pts.values() if point.measured]
     return ret
 
   def _update(self, updated_messages):
@@ -1045,9 +1031,7 @@ class RadarInterface(RadarInterfaceBase):
       # Side objects are clipped to x=0 by the corner radar. Quality, identity,
       # and lateral motion still describe a real object, so keep them for
       # corner-confirmed front-radar association in radard.
-      valid = msg["OBJ_QUAL_LEVEL"] > 0 and v_rel > -99.0 and (
-        corner_object_position_valid(d_rel, y_rel) or corner_object_rear_display_valid(d_rel, y_rel)
-      )
+      valid = msg["OBJ_QUAL_LEVEL"] > 0 and corner_object_position_valid(d_rel, y_rel) and v_rel > -99.0
 
       if not valid:
         continue
@@ -1077,9 +1061,7 @@ class RadarInterface(RadarInterfaceBase):
         v_rel = msg[f"{prefix}REL_VEL_X"]
         yv_rel = msg[f"{prefix}REL_VEL_Y"]
         a_rel = msg[f"{prefix}REL_ACCEL_X"]
-        valid = msg[f"{prefix}QUAL_LEVEL"] > 0 and v_rel > -99.0 and (
-          corner_object_position_valid(d_rel, y_rel) or corner_object_rear_display_valid(d_rel, y_rel)
-        )
+        valid = msg[f"{prefix}QUAL_LEVEL"] > 0 and corner_object_position_valid(d_rel, y_rel) and v_rel > -99.0
 
         if not valid:
           continue
