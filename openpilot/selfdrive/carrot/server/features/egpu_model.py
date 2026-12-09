@@ -8,7 +8,7 @@ from aiohttp import web
 from openpilot.common.jetlink_status import diagnostics as jetlink_diagnostics
 from openpilot.common.egpu_recovery_status import read_status as read_egpu_recovery
 
-from openpilot.selfdrive.modeld.big_model import active_manifest, active_model_compiled, active_model_path, model_cache_dir
+from openpilot.selfdrive.modeld.big_model import SPRINGBOCK_MODEL, active_manifest, active_model_compiled, active_model_path, model_cache_dir
 from openpilot.selfdrive.modeld.big_model_status import read_big_model_status, write_big_model_status
 from openpilot.selfdrive.modeld.egpu_worker_progress import current_failure, saved_failure
 from openpilot.selfdrive.modeld.egpu_rejection import rejection_status, request_retry
@@ -83,11 +83,13 @@ def build_status_payload(params: Any | None = None) -> dict[str, Any]:
 
   from openpilot.common.big_model_catalog import catalog
   displayed_sha = status.get('sha256') if status else (manifest.sha256 if manifest is not None else None)
-  entry = next((row for row in catalog().values() if row['egpu']['sha256'] == displayed_sha), None)
+  model_names = {row['egpu']['sha256']: row['name'] for row in catalog().values()}
+  model_names[SPRINGBOCK_MODEL['sha256']] = 'Springbock'
   return {
     "ok": True,
     "available": True,
-    "display_name": entry['name'] if entry else None,
+    "display_name": model_names.get(displayed_sha),
+    "active_model_name": model_names.get(manifest.sha256, manifest.model_id) if active and manifest is not None else None,
     "state": state,
     "model_id": status.get("model_id") if status else (manifest.model_id if manifest is not None else None),
     "sha256": status.get("sha256") if status else (manifest.sha256 if manifest is not None else None),
@@ -111,10 +113,15 @@ def build_status_payload(params: Any | None = None) -> dict[str, Any]:
   }
 
 
+def library_payload(status: dict, egpu: dict) -> dict:
+  return {**status, 'egpu_active_name': egpu.get('active_model_name')}
+
+
 async def api_status(_request: web.Request) -> web.Response:
   from openpilot.selfdrive.modeld.model_library import status
-  return web.json_response({**build_status_payload(), 'jetlink': jetlink_diagnostics(),
-                            'library': await asyncio.to_thread(status)})
+  egpu = build_status_payload()
+  return web.json_response({**egpu, 'jetlink': jetlink_diagnostics(),
+                            'library': library_payload(await asyncio.to_thread(status), egpu)})
 
 
 async def api_diagnostics(_request: web.Request) -> web.Response:
@@ -187,7 +194,7 @@ async def api_library(request: web.Request) -> web.Response:
     if action != 'select' or not isinstance(key, str) or key not in catalog.available():
       raise ValueError('unknown model action')
     await asyncio.to_thread(catalog.select, key)
-    return web.json_response({'ok': True, 'library': await asyncio.to_thread(library.status)})
+    return web.json_response({'ok': True, 'library': library_payload(await asyncio.to_thread(library.status), build_status_payload())})
   except (ValueError, OSError) as exc:
     return web.json_response({'ok': False, 'error': str(exc)}, status=409)
 

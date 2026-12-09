@@ -36,7 +36,7 @@ test('model choice distinguishes current/pending/NOO and preserves in-flight cho
   assert.match(select.children[0].textContent, /NOO supported/);
   assert.match(select.children[1].textContent, /NOO not supported/);
   assert.match(root.querySelector('p').textContent, /This boot N16/);
-  assert.equal(root.querySelector('strong').textContent, 'Flip Flop');
+  assert.equal(root.querySelector('strong').textContent, 'Jetson · N16 Nav');
   assert.equal(root.querySelector('select'), undefined);
   assert.equal(root.querySelector('button').textContent, 'Change model');
   assert.equal(root.children.length, 2);
@@ -105,4 +105,14 @@ test('status updates preserve the open dialog and focused selection across inven
   assert.equal(elements.get('modelLibraryDialog').open, true);
   assert.equal(root.dataset.state, 'error');
   assert.equal(root.querySelector('p').textContent, 'eGPU unavailable');
+});
+
+test('active Springbock appears in the library without becoming a Jetson option', t => {
+  const old = globalThis.document;
+  t.after(() => { globalThis.document = old; });
+  const { root, editor } = setupDocument();
+  renderLibrary({ ...data, egpu_active_name: 'Springbock' });
+  assert.equal(root.querySelector('strong').textContent, 'eGPU · Springbock');
+  assert.ok(editor.children.some(element => element.textContent === 'eGPU · Springbock'));
+  assert.deepEqual(editor.querySelector('select').children.map(option => option.value), ['n16', 'flip-flop']);
 });
