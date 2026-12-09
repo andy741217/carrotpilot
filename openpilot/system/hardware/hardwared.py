@@ -16,6 +16,7 @@ from openpilot.cereal.services import SERVICE_LIST
 from openpilot.common.utils import strip_deprecated_keys
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.gpio import gpio_set
+from openpilot.common.offroad_mode import parked_for_offroad_mode
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_HW
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
@@ -180,7 +181,7 @@ class _CarParamsCache:
 
 def hardware_thread(end_event, hw_queue) -> None:
   pm = messaging.PubMaster(['deviceState'])
-  sm = messaging.SubMaster(["peripheralState", "gpsLocationExternal", "selfdriveState", "pandaStates"], poll="pandaStates")
+  sm = messaging.SubMaster(["peripheralState", "gpsLocationExternal", "selfdriveState", "carState", "pandaStates"], poll="pandaStates")
 
   count = 0
 
@@ -216,6 +217,7 @@ def hardware_thread(end_event, hw_queue) -> None:
   offroad_cycle_count = 0
 
   params = Params()
+  maintenance_active = params.get_bool("OffroadModeActive")
   cp_cache = _CarParamsCache()
   power_monitor = PowerMonitoring()
 
@@ -349,8 +351,20 @@ def hardware_thread(end_event, hw_queue) -> None:
       # to make a different decision in your software
       startup_conditions["registered_device"] = True #PC or (params.get("DongleId") != UNREGISTERED_DONGLE_ID)
 
-    # Handle offroad/onroad transition
-    should_start = all(onroad_conditions.values())
+    maintenance_requested = params.get_bool("OffroadMode")
+    if maintenance_requested and not maintenance_active:
+      if started_ts is not None and onroad_conditions["ignition"] and parked_for_offroad_mode(sm, time.monotonic()):
+        params.put_bool("OffroadModeActive", True)
+        maintenance_active = True
+      else:
+        params.put_bool("OffroadMode", False)
+    elif not maintenance_requested and maintenance_active and not params.get_bool("IsOnroad"):
+      # Wait for manager to process the offroad transition before restoring Panda's normal lifecycle.
+      params.put_bool("OffroadModeActive", False)
+      maintenance_active = False
+
+    # Handle offroad/onroad transition, preserving real ignition for power management.
+    should_start = not maintenance_active and all(onroad_conditions.values())
     if started_ts is None:
       should_start = should_start and all(startup_conditions.values())
 

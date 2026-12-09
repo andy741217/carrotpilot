@@ -7,6 +7,7 @@ from openpilot.system.ui.widgets.confirm_dialog import ConfirmDialog
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.lib.multilang import tr, tr_noop
 from openpilot.system.ui.widgets import DialogResult
+from openpilot.selfdrive.ui.layouts.settings.common import can_toggle_offroad_mode, set_offroad_mode
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
@@ -136,11 +137,20 @@ class TogglesLayout(Widget):
         self._toggles["LongitudinalPersonality"] = self._long_personality_setting
 
     self._update_experimental_mode_icon()
-    self._scroller = Scroller(list(self._toggles.values()), line_separator=True, spacing=0)
+    self._offroad_mode_toggle = toggle_item(
+      lambda: tr("Parked Maintenance Mode"),
+      lambda: tr("Keep openpilot offroad while parked. Shift to Park and disengage before enabling."),
+      initial_state=self._params.get_bool("OffroadModeActive"),
+      callback=set_offroad_mode,
+      enabled=can_toggle_offroad_mode,
+    )
+    self._scroller = Scroller([self._offroad_mode_toggle, *self._toggles.values()], line_separator=True, spacing=0)
 
     ui_state.add_engaged_transition_callback(self._update_toggles)
 
   def _update_state(self):
+    self._offroad_mode_toggle.action_item.set_state(self._params.get_bool("OffroadModeActive"))
+
     if ui_state.sm.updated["selfdriveState"]:
       personality = PERSONALITY_TO_INT[ui_state.sm["selfdriveState"].personality]
       if personality != ui_state.personality and ui_state.started:

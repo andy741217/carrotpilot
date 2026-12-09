@@ -1567,3 +1567,12 @@ msgstr "전방 안전 시스템 오류: 차량을 점검하세요"
 
 msgid "comma Connect is disabled"
 msgstr "comma Connect가 꺼져 있습니다"
+
+msgid "Parked Maintenance Mode"
+msgstr "주차 정비 모드"
+
+msgid "Shift to Park and disengage"
+msgstr "P단으로 바꾸고 주행 보조 해제"
+
+msgid "Keep openpilot offroad while parked. Shift to Park and disengage before enabling."
+msgstr "주차 중 openpilot을 오프로드 상태로 유지합니다. 켜기 전에 P단으로 바꾸고 주행 보조를 해제하세요."

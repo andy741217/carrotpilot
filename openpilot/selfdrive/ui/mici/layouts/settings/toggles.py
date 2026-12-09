@@ -1,9 +1,10 @@
 from openpilot.cereal import log
 
 from openpilot.system.ui.widgets.scroller import NavScroller
-from openpilot.selfdrive.ui.mici.widgets.button import BigParamControl, BigMultiParamToggle
+from openpilot.selfdrive.ui.mici.widgets.button import BigParamControl, BigMultiParamToggle, BigToggle
 from openpilot.system.ui.lib.application import gui_app
-from openpilot.selfdrive.ui.layouts.settings.common import restart_needed_callback
+from openpilot.system.ui.lib.multilang import tr
+from openpilot.selfdrive.ui.layouts.settings.common import can_toggle_offroad_mode, restart_needed_callback, set_offroad_mode
 from openpilot.selfdrive.ui.ui_state import ui_state
 
 PERSONALITY_TO_INT = log.LongitudinalPersonality.schema.enumerants
@@ -22,7 +23,16 @@ class TogglesLayoutMici(NavScroller):
     record_mic = BigParamControl("record & upload mic audio", "RecordAudio", toggle_callback=restart_needed_callback)
     enable_openpilot = BigParamControl("enable openpilot", "OpenpilotEnabledToggle", toggle_callback=restart_needed_callback)
 
+    self._offroad_mode_toggle = BigToggle(
+      tr("Parked Maintenance Mode"),
+      tr("Shift to Park and disengage"),
+      initial_state=ui_state.params.get_bool("OffroadModeActive"),
+      toggle_callback=set_offroad_mode,
+    )
+    self._offroad_mode_toggle.set_enabled(can_toggle_offroad_mode)
+
     self._scroller.add_widgets([
+      self._offroad_mode_toggle,
       self._personality_toggle,
       self._experimental_btn,
       is_metric_toggle,
@@ -56,6 +66,7 @@ class TogglesLayoutMici(NavScroller):
 
   def _update_state(self):
     super()._update_state()
+    self._offroad_mode_toggle.set_checked(ui_state.params.get_bool("OffroadModeActive"))
 
     if ui_state.sm.updated["selfdriveState"]:
       personality = PERSONALITY_TO_INT[ui_state.sm["selfdriveState"].personality]

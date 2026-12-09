@@ -1514,3 +1514,12 @@ msgstr "Driver camera unavailable"
 #: openpilot/selfdrive/selfdrived/events.py
 msgid "Monitoring driver controls"
 msgstr "Monitoring driver controls"
+
+msgid "Parked Maintenance Mode"
+msgstr "Parked Maintenance Mode"
+
+msgid "Shift to Park and disengage"
+msgstr "Shift to Park and disengage"
+
+msgid "Keep openpilot offroad while parked. Shift to Park and disengage before enabling."
+msgstr "Keep openpilot offroad while parked. Shift to Park and disengage before enabling."

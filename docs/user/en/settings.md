@@ -468,6 +468,12 @@ Check storage use for recording and network use, heat, and privacy before enabli
 
 Experimental DM switches to standard monitoring for 20 seconds only when moving traffic first appears after an absence. Additional vehicles do not extend it; experimental monitoring then resumes, with no empty-road bonus while traffic remains.
 
+### Parked Maintenance Mode
+
+Open **Settings → Toggles** on the comma device. With the vehicle powered on and stationary in Park, disengage openpilot and turn on **Parked Maintenance Mode**. The device enters Offroad and Panda switches to its offroad CAN safety mode.
+
+Turn the toggle off to restore automatic Onroad operation when ignition and the normal startup conditions allow it. The toggle resets when the openpilot manager restarts.
+
 <a id="always-on-changes"></a>
 ## Always-on changes (no setting)
 

@@ -1474,3 +1474,11 @@ msgstr ""
 msgid "🔥 Firehose Mode 🔥"
 msgstr "🔥 Firehose 模式 🔥"
 
+msgid "Parked Maintenance Mode"
+msgstr "駐車維護模式"
+
+msgid "Shift to Park and disengage"
+msgstr "排入 P 檔並解除輔助駕駛"
+
+msgid "Keep openpilot offroad while parked. Shift to Park and disengage before enabling."
+msgstr "在駐車時讓 openpilot 保持 Offroad。啟用前請排入 P 檔並解除輔助駕駛。"

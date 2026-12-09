@@ -1516,3 +1516,12 @@ msgstr ""
 #: openpilot/selfdrive/selfdrived/events.py
 msgid "Park safely before rebooting your device"
 msgstr ""
+
+msgid "Parked Maintenance Mode"
+msgstr ""
+
+msgid "Shift to Park and disengage"
+msgstr ""
+
+msgid "Keep openpilot offroad while parked. Shift to Park and disengage before enabling."
+msgstr ""
