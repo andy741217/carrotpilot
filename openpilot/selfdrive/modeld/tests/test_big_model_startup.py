@@ -87,19 +87,17 @@ def test_startup_cli_waits_for_delivery_and_propagates_failure(selection, monkey
       events.append('close')
     def update(self, text):
       events.append(text)
-  def deliver(url, cache_dir, reporter, *, retry_network):
-    assert url == bm.DEFAULT_MANIFEST_URL
-    assert retry_network
-    reporter.update('waiting_for_network', error_code='dns', retry_in_seconds=30)
+  def deliver(cache_dir, reporter):
+    reporter.update('checking', detail='verifying offline eGPU package')
     reporter.download_progress(selection[1], 5, 10)
     events.append('delivery finished')
     return success
   monkeypatch.setitem(sys.modules, 'openpilot.common.spinner', SimpleNamespace(Spinner=Spinner))
-  monkeypatch.setattr(bm, 'deliver_model', deliver)
+  monkeypatch.setattr(bm, 'deliver_offline_model', deliver)
   monkeypatch.setattr(sys, 'argv', ['big_model', '--prepare-for-startup', '--retry-network'])
   assert bm.main() == (0 if success else 1)
   assert events[0] == 'open'
-  assert 'Waiting for network' in events[1]
+  assert 'verifying offline eGPU package' in events[1]
   assert events[-2:] == ['delivery finished', 'close']
 
 

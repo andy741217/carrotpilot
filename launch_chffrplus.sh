@@ -786,6 +786,7 @@ function launch {
   [ "$BUILD_STATE_RESET" = "1" ] && FORCE_REBUILD=1
   # Accept the pending external model once per real boot, before either backend.
   flock /tmp/big_model_selection.lock python3 -m openpilot.common.big_model_catalog || exit 1
+  flock /tmp/big_model_selection.lock python3 -m openpilot.selfdrive.modeld.big_model --freeze-egpu-selection || echo "Could not freeze the offline eGPU selection."
   prepare_big_model_if_needed
   invalidate_modeld_build_if_needed
   invalidate_native_build_if_needed

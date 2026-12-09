@@ -9,7 +9,7 @@ class Element {
   showModal() { this.open = true; }
   close() { this.open = false; }
   addEventListener(name, callback) { this.events[name] = callback; }
-  querySelector(tag) { return this.children.find(e => e.tag === tag) || this.children.map(e => e.querySelector?.(tag)).find(Boolean); }
+  querySelector(tag) { return this.children.find(e => tag === 'select:disabled' ? e.tag === 'select' && e.disabled : e.tag === tag) || this.children.map(e => e.querySelector?.(tag)).find(Boolean); }
 }
 function setupDocument() {
   const elements = new Map();
@@ -115,4 +115,29 @@ test('active Springbock appears in the library without becoming a Jetson option'
   assert.equal(root.querySelector('strong').textContent, 'eGPU · Springbock');
   assert.ok(editor.children.some(element => element.textContent === 'eGPU · Springbock'));
   assert.deepEqual(editor.querySelector('select').children.map(option => option.value), ['n16', 'flip-flop']);
+});
+
+test('offline eGPU choices use a separate next-boot action', async t => {
+  const old = { document: globalThis.document, postJson: globalThis.postJson };
+  t.after(() => Object.assign(globalThis, old));
+  const { editor } = setupDocument();
+  const offline = { effective: 'springbock', selected: 'springbock', models: [
+    { id: 'springbock', name: 'Springbock' }, { id: 'local-package', name: 'Local model' },
+  ] };
+  let submission;
+  globalThis.postJson = async (url, body) => {
+    submission = { url, body };
+    return { library: { ...data, offline_egpu: { ...offline, selected: body.model } } };
+  };
+  renderLibrary({ ...data, offline_egpu: offline }, true);
+  const select = editor.querySelector('select');
+  assert.equal(select.value, 'springbock');
+  select.value = 'local-package';
+  await select.events.change();
+  assert.deepEqual(submission, {
+    url: '/api/egpu/model/library',
+    body: { action: 'select_egpu', model: 'local-package' },
+  });
+  assert.equal(editor.querySelector('select').value, 'local-package');
+  assert.equal(editor.children.filter(element => element.tag === 'label')[1].querySelector('select').value, 'flip-flop');
 });

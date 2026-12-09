@@ -474,6 +474,10 @@ Open **Settings → Toggles** on the comma device. With the vehicle powered on a
 
 Turn the toggle off to restore automatic Onroad operation when ignition and the normal startup conditions allow it. The toggle resets when the openpilot manager restarts.
 
+### Offline AMD eGPU models
+
+On the comma device, copy each trusted model package into its own folder under `/data/media/0/carrot/models/library/`. Each package contains the PKL named by `manifest.json`, `manifest.json`, `precompiled.json` and `precompiled-runtime.tar.gz`. In Carrot Web, open **Tools → Change model** and choose the AMD eGPU model under **eGPU · Next boot**. Restart while parked to verify and load the stored package. If files are missing or fail verification, the device uses its internal model.
+
 <a id="always-on-changes"></a>
 ## Always-on changes (no setting)
 

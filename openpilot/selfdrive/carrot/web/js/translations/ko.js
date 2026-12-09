@@ -63,6 +63,8 @@ window.CarrotTranslations.register("ko", {
     model_library_pending_apply: "재부팅 후 적용",
     model_library_title: "외부 주행 모델",
     model_library_internal: "내부 모델: CD210 고정",
+    model_library_egpu_saved: "저장했습니다. 주차 후 comma를 재시작하면 적용됩니다.",
+    model_library_egpu_empty: "완전한 오프라인 eGPU 모델 패키지가 없습니다.",
     model_library_help: "Jetson 모델 선택은 주차 상태에서 comma와 Jetson을 재시작한 뒤 적용됩니다. 처음 사용하면 파일을 내려받고 엔진을 준비합니다.",
     model_library_current: "이번 부팅에 선택된 모델",
     model_library_next: "다음 부팅 모델",

@@ -4,6 +4,7 @@ const EN = {
   help: "The Jetson selection applies after restarting comma and Jetson while parked. First use downloads files and prepares the engine.",
   change: "Change model", close: "Close", pending_apply: "Apply after restart",
   current: "This boot", next: "Next boot", saved: "Saved. Reboot comma and Jetson to apply.",
+  egpu_saved: "Saved. Reboot comma while parked to apply.", egpu_empty: "No complete offline eGPU packages found.",
   noo: "NOO supported", no_noo: "NOO not supported", shared: "N16 supports navigation inputs. Flip Flop, Light speed and Light speed 2 do not.",
 
 };
@@ -13,7 +14,7 @@ async function action(kind, model) {
   try {
     const response = await postJson("/api/egpu/model/library", { action: kind, model });
     renderLibrary(response.library, true);
-    if (kind === "select" && typeof showAppToast === "function") showAppToast(t("saved"));
+    if (typeof showAppToast === "function") showAppToast(t(kind === "select_egpu" ? "egpu_saved" : "saved"));
     globalThis.CarrotEgpuModel?.refresh();
     return true;
   } catch (error) {
@@ -29,7 +30,7 @@ export function renderLibrary(library, force = false) {
   const dialog = document.getElementById("modelLibraryDialog");
   const editor = document.getElementById("modelLibraryEditor");
   // Keep the submitted choice stable until its response arrives.
-  if (!force && editor.querySelector("select")?.disabled) return;
+  if (!force && editor.querySelector("select:disabled")) return;
   const effective = library.models.find(m => m.id === library.effective);
   const effectiveName = effective?.name || library.effective_name || library.effective;
   if (!root.querySelector("button")) {
@@ -60,11 +61,35 @@ export function renderLibrary(library, force = false) {
   document.getElementById("modelLibraryTitle").textContent = t("title");
   document.getElementById("btnCloseModelLibrary").textContent = t("close");
   const signature = JSON.stringify([library.models, library.selected, library.effective,
-    library.effective_name, library.effective_noo, library.reboot_required, egpuLabel, t("title")]);
+    library.effective_name, library.effective_noo, library.reboot_required, egpuLabel, library.offline_egpu, t("title")]);
   if (!force && editor.dataset.signature === signature) return;
   editor.dataset.signature = signature;
-  editor.replaceChildren(text("p", t("internal")), text("p", t("help")));
+  editor.replaceChildren(text("p", t("internal")));
   if (egpuLabel) editor.append(text("p", egpuLabel));
+  const offline = library.offline_egpu;
+  if (offline?.models.length) {
+    const name = `eGPU · ${t("next")}`;
+    const label = text("label", name);
+    const select = document.createElement("select");
+    select.setAttribute("aria-label", name);
+    for (const model of offline.models) {
+      const option = text("option", model.name);
+      option.value = model.id;
+      select.append(option);
+    }
+    select.value = offline.selected;
+    select.addEventListener("change", async () => {
+      select.disabled = true;
+      if (!await action("select_egpu", select.value)) renderLibrary(library, true);
+      select.disabled = false;
+    });
+    label.append(select);
+    editor.append(label);
+    if (offline.effective !== offline.selected) editor.append(text("p", t("egpu_saved")));
+  } else if (offline) {
+    editor.append(text("p", t("egpu_empty")));
+  }
+  editor.append(text("p", t("help")));
   editor.append(text("p", `Jetson · ${t("current")} ${effectiveName} · ${t((effective?.noo ?? library.effective_noo) ? "noo" : "no_noo")}`));
   const nextLabel = `Jetson · ${t("next")}`;
   const label = text("label", nextLabel);

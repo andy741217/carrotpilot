@@ -1499,6 +1499,8 @@ window.CarrotTranslations.register("zh", {
     egpu_model_waiting_for_network: "正在等待网络 / 自动重试",
     egpu_model_waiting_for_network_detail: "请保持网络连接可用，系统每 30 秒自动重试安装。",
     model_library_confirm: "确定删除此未使用模型的缓存并从列表中隐藏吗？再次选择时会重新下载。",
+    model_library_egpu_saved: "已儲存。停車後重新啟動 comma 即可套用。",
+    model_library_egpu_empty: "找不到完整的離線 eGPU 模型套件。",
     model_library_help: "Jetson 的模型選擇會在停車並重新啟動 comma 和 Jetson 後生效。首次使用會下載檔案並準備推論引擎。",
     model_library_hidden: "已隐藏",
     model_library_pending: "等待 Jetson 清理 · 需要 offroad 连接",

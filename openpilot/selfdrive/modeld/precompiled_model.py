@@ -14,7 +14,7 @@ import time
 from urllib.parse import urljoin, urlparse
 from urllib.request import Request, urlopen
 
-from openpilot.selfdrive.modeld.big_model import SPRINGBOCK_MODEL, active_manifest, model_cache_dir, model_path
+from openpilot.selfdrive.modeld.big_model import DEFAULT_MANIFEST_URL, SPRINGBOCK_MODEL, active_manifest, model_cache_dir, model_path
 from openpilot.selfdrive.modeld.precompiled_artifact import SERIALIZATIONS
 from openpilot.selfdrive.modeld.egpu_usb_wait import VERIFIED_USB_RUNTIMES
 from openpilot.selfdrive.modeld.egpu_events import error_summary, log_event
@@ -256,18 +256,27 @@ def retry_springbock_compiler_rejection(root: Path, value: dict) -> bool:
     return False
 
 
-def ensure_precompiled(model=None, cache_dir: Path | None = None, progress=None) -> Path | None:
+def ensure_precompiled(model=None, cache_dir: Path | None = None, progress=None, *, offline_catalog=None) -> Path | None:
   model = model or active_manifest()
   if model is None:
     return None
   root = (cache_dir or model_cache_dir()) / 'precompiled' / model.sha256
   existing = installed(model, cache_dir)
-  if existing:
+  if existing and offline_catalog is None:
     value = json.loads((root / 'installed.json').read_text())
     if sha256(existing) == value['pickle']['sha256'] and sha256(root / 'runtime.tar.gz') == value['runtime']['sha256']:
       return existing
+  if offline_catalog is None and os.getenv('CARROT_BIG_MODEL_MANIFEST', DEFAULT_MANIFEST_URL) == DEFAULT_MANIFEST_URL:
+    from openpilot.selfdrive.modeld import offline_egpu_library
+    cache = cache_dir or model_cache_dir()
+    if offline_egpu_library.boot_selection(cache):
+      _, selected, offline_catalog, _ = offline_egpu_library.boot_package(cache)
+      if model != selected:
+        raise ValueError('Model differs from the boot-pinned offline eGPU selection')
   catalog_url = urljoin(model.url, 'precompiled.json')
-  if model.sha256 == SPRINGBOCK_MODEL['sha256'] and model.url == SPRINGBOCK_MODEL['url']:
+  if offline_catalog is not None:
+    data = json.dumps(offline_catalog).encode()
+  elif model.sha256 == SPRINGBOCK_MODEL['sha256'] and model.url == SPRINGBOCK_MODEL['url']:
     data = Path(__file__).with_name('springbock_precompiled.json').read_bytes()
   else:
     with urlopen(Request(catalog_url, headers={'User-Agent': 'carrot-precompiled/1'}), timeout=8) as response:
@@ -294,15 +303,22 @@ def ensure_precompiled(model=None, cache_dir: Path | None = None, progress=None)
               next='verify files and require a new startup smoke test')
   root.mkdir(parents=True, exist_ok=True)
   target = root / 'model.pkl'
-  if value['format'] == 'comma-generic-onnx' and not target.exists():
+  if value['format'] == 'comma-generic-onnx' and (not target.exists() or offline_catalog is not None):
     source = model_path(model, cache_dir or model_cache_dir())
     if source.is_file() and source.stat().st_size == value['pickle']['size'] and sha256(source) == model.sha256:
-      try:
-        os.link(source, target)
-      except OSError:
-        shutil.copyfile(source, target)
-  download(value['pickle'], target, progress)
-  download(value['runtime'], root / 'runtime.tar.gz')
+      if not target.exists() or not os.path.samefile(source, target):
+        with tempfile.TemporaryDirectory(dir=root) as staging:
+          staged = Path(staging) / target.name
+          try:
+            os.link(source, staged)
+          except OSError:
+            shutil.copyfile(source, staged)
+          os.replace(staged, target)
+  if offline_catalog is None:
+    download(value['pickle'], target, progress)
+    download(value['runtime'], root / 'runtime.tar.gz')
+  elif not target.is_file() or target.stat().st_size != model.size or sha256(target) != model.sha256:
+    raise ValueError('Offline precompiled model failed verification')
   runtime = root / ('runtime-' + value['runtime']['sha256'][:16])
   if not runtime.exists():
     with tempfile.TemporaryDirectory(dir=root) as staging:

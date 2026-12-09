@@ -326,9 +326,16 @@ def selected_manifest(cache_dir: Path | None = None) -> BigModelManifest | None:
     return None
   manifest_url = os.getenv('CARROT_BIG_MODEL_MANIFEST', DEFAULT_MANIFEST_URL)
   if manifest_url == DEFAULT_MANIFEST_URL:
-    # This lookup is pinned in source and never uses the network.
-    selected = fetch_manifest(DEFAULT_MANIFEST_URL)
-    return active if (active.sha256, active.size, active.filename) == (selected.sha256, selected.size, selected.filename) else None
+    from openpilot.selfdrive.modeld import offline_egpu_library as library
+    cache = cache_dir or model_cache_dir()
+    try:
+      if not library.boot_selection(cache):
+        selected = fetch_manifest(DEFAULT_MANIFEST_URL)
+      else:
+        _, selected, _, _ = library.boot_package(cache)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+      return None
+    return active if active == selected else None
   try:
     # Explicit custom catalogs are resolved by delivery, never by modeld.
     return active if _read_json(state_path(cache_dir)).get('manifest_url') == manifest_url else None
@@ -377,6 +384,20 @@ def delivery_error(error: Exception) -> tuple[str, bool]:
   if isinstance(error, OSError) and error.errno == errno.ENOSPC:
     return 'storage', False
   return 'install', False
+
+
+def deliver_offline_model(cache, reporter):
+  from openpilot.selfdrive.modeld import offline_egpu_library as library
+  try:
+    reporter.update('checking', detail='verifying offline eGPU package')
+    model = library.install(cache)
+    reporter.update('compiled', model_id=model.model_id, sha256=model.sha256,
+                    downloaded_bytes=model.size, total_bytes=model.size)
+    return True
+  except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+    reporter.update('error', error_code='install', detail=str(exc)[:2000])
+    print(f'eGPU offline installation failed: {exc}', file=sys.stderr)
+    return False
 
 
 def deliver_model(manifest_url: str, cache_dir: Path, reporter: BigModelStatusReporter, *, retry_network: bool = False) -> bool:
@@ -450,6 +471,7 @@ def main() -> int:
   parser.add_argument("--ensure-if-egpu", action="store_true")
   parser.add_argument("--prepare-for-startup", action="store_true")
   parser.add_argument("--active-sha", action="store_true")
+  parser.add_argument("--freeze-egpu-selection", action="store_true")
   parser.add_argument("--active-path", action="store_true")
   parser.add_argument("--manifest-url", default=os.getenv("CARROT_BIG_MODEL_MANIFEST", DEFAULT_MANIFEST_URL))
   parser.add_argument("--network-wait-seconds", type=float, default=0.0)
@@ -459,11 +481,22 @@ def main() -> int:
   if args.network_wait_seconds < 0.0:
     parser.error("--network-wait-seconds must be non-negative")
 
+  if args.freeze_egpu_selection:
+    from openpilot.selfdrive.modeld.offline_egpu_library import freeze_boot
+    freeze_boot(model_cache_dir())
+    return 0
+
   if args.prepare_for_startup:
     from openpilot.common.spinner import Spinner
     with Spinner() as spinner:
       reporter = StartupModelStatusReporter(model_cache_dir(), spinner)
+      if args.manifest_url == DEFAULT_MANIFEST_URL:
+        return 0 if deliver_offline_model(model_cache_dir(), reporter) else 1
       return 0 if deliver_model(args.manifest_url, model_cache_dir(), reporter, retry_network=args.retry_network) else 1
+
+  if args.ensure_if_egpu and args.manifest_url == DEFAULT_MANIFEST_URL:
+    # The normal boot path already verified the frozen local selection.
+    return 0
 
   if args.ensure_if_egpu:
     from openpilot.common.params import Params

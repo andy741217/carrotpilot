@@ -471,6 +471,10 @@ comma 장치에서 **설정 → 토글**을 엽니다. 시동이 켜진 상태�
 
 토글을 끄면 시동과 기존 시작 조건에 따라 자동 온로드 전환이 재개됩니다. openpilot 매니저를 다시 시작하면 토글이 초기화됩니다.
 
+### 오프라인 AMD eGPU 모델
+
+comma 장치의 `/data/media/0/carrot/models/library/` 아래에 신뢰하는 모델 패키지를 각각 별도 폴더로 복사합니다. 각 패키지에는 `manifest.json`에 적힌 PKL, `manifest.json`, `precompiled.json`, `precompiled-runtime.tar.gz`가 들어 있습니다. Carrot Web **도구 → 모델 변경**의 **eGPU · 다음 부팅**에서 모델을 고릅니다. 주차 상태에서 다시 시작하면 장치가 저장된 패키지를 검증하고 불러옵니다. 파일이 없거나 검증에 실패하면 내부 모델을 사용합니다.
+
 <a id="always-on-changes"></a>
 ## 항상 적용되는 변경 (설정 없음)
 

@@ -85,6 +85,15 @@ def build_status_payload(params: Any | None = None) -> dict[str, Any]:
   displayed_sha = status.get('sha256') if status else (manifest.sha256 if manifest is not None else None)
   model_names = {row['egpu']['sha256']: row['name'] for row in catalog().values()}
   model_names[SPRINGBOCK_MODEL['sha256']] = 'Springbock'
+  if manifest is not None and manifest.sha256 not in model_names:
+    from openpilot.selfdrive.modeld import offline_egpu_library
+    cache = model_cache_dir()
+    try:
+      name, selected, _, _ = offline_egpu_library.package(cache, offline_egpu_library.effective(cache))
+      if selected == manifest:
+        model_names[manifest.sha256] = name
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+      pass
   return {
     "ok": True,
     "available": True,
@@ -114,7 +123,9 @@ def build_status_payload(params: Any | None = None) -> dict[str, Any]:
 
 
 def library_payload(status: dict, egpu: dict) -> dict:
-  return {**status, 'egpu_active_name': egpu.get('active_model_name')}
+  from openpilot.selfdrive.modeld import offline_egpu_library
+  return {**status, 'egpu_active_name': egpu.get('active_model_name'),
+          'offline_egpu': offline_egpu_library.status(model_cache_dir())}
 
 
 async def api_status(_request: web.Request) -> web.Response:
@@ -191,11 +202,15 @@ async def api_library(request: web.Request) -> web.Response:
     if not isinstance(body, dict) or set(body) != {'action', 'model'}:
       raise ValueError('invalid model action')
     action, key = body['action'], body['model']
-    if action != 'select' or not isinstance(key, str) or key not in catalog.available():
+    if action == 'select_egpu' and isinstance(key, str):
+      from openpilot.selfdrive.modeld import offline_egpu_library
+      await asyncio.to_thread(offline_egpu_library.select, model_cache_dir(), key)
+    elif action == 'select' and isinstance(key, str) and key in catalog.available():
+      await asyncio.to_thread(catalog.select, key)
+    else:
       raise ValueError('unknown model action')
-    await asyncio.to_thread(catalog.select, key)
     return web.json_response({'ok': True, 'library': library_payload(await asyncio.to_thread(library.status), build_status_payload())})
-  except (ValueError, OSError) as exc:
+  except (ValueError, OSError, TypeError, KeyError, AttributeError) as exc:
     return web.json_response({'ok': False, 'error': str(exc)}, status=409)
 
 
