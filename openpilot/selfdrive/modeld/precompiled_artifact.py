@@ -1,10 +1,13 @@
 """Versioned loading and warp compilation inside an artifact's pinned runtime."""
 import pickle
 
-SERIALIZATIONS = ('oob-v1', 'persistent-buffer-v1')
+SERIALIZATIONS = ('oob-v1', 'persistent-buffer-v1', 'sptgpln1')
 
 
 def load_artifact(path, serialization):
+  if serialization == 'sptgpln1':
+    from openpilot.selfdrive.modeld.plain_bcm import load_plain_bcm
+    return load_plain_bcm(path)
   if serialization == 'persistent-buffer-v1':
     from examples.openpilot.helpers import load_pickle
     # The upstream loader maps the packed weight arena and resolves persistent

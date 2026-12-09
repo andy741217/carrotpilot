@@ -61,7 +61,12 @@ def model_metadata(jits, *, device='AMD'):
     if (tuple(specs['nav_map'][0]) != (1, 1, 256, 256) or np.dtype(specs['navigation'][1]) != np.float32
         or contract not in ((np.dtype(np.uint8), (47,)), (np.dtype(np.float32), (1, 47)))):
       raise ValueError('unsupported navigation input contract')
-  if set(specs) != {'new_img', 'desire', 'traffic_convention', 'action_t'} | set(state_pairs) | nav:
+  behavior = set(specs) & {'behavior_cond'}
+  if behavior:
+    shape, dtype, _ = specs['behavior_cond']
+    if np.dtype(dtype) != np.float32 or math.prod(shape) != 1 or 'behavior_cond' in state_pairs:
+      raise ValueError('unsupported behavior conditioning input contract')
+  if set(specs) != {'new_img', 'desire', 'traffic_convention', 'action_t'} | set(state_pairs) | nav | behavior:
     raise ValueError('unsupported generic model inputs')
   for name, next_name in state_pairs.items():
     shape, dtype, state_device = specs[name]
@@ -108,7 +113,7 @@ class GenericModelRuntime:
     if self.gpu_arch != 'gfx1200':
       raise ValueError('precompiled GPU architecture mismatch')
     self.specs = jits['input_specs']
-    self.run_model = prepare_jit(jits['run'])
+    self.run_model = jits['run'] if jits.get('plain_bcm') else prepare_jit(jits['run'])
     stride, y_height, uv_height = frame_info[:3]
     self.frame_size = stride * (y_height + uv_height)
     self.input_shapes = {'img': [self.frame_size], 'big_img': [self.frame_size]}

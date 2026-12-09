@@ -130,6 +130,10 @@ def main():
     with mmap.mmap(f.fileno(), total) as shared:
       packed_shared = np.ndarray((input_bytes,), np.uint8, buffer=shared)
       packed_shared[:] = 0
+      if generic and 'behavior_cond' in layout:
+        spec = layout['behavior_cond']
+        condition = np.ndarray(spec['shape'], dtype=np.float32, buffer=packed_shared, offset=spec['offset'])
+        condition.fill(1.0)  # BCM upstream default
       output = np.ndarray((count,), np.float32, buffer=shared, offset=input_bytes)
       if generic:
         adapter = bind_runtime(adapter, adapter_args, packed_shared, cloudlog.exception)
