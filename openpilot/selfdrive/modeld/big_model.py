@@ -33,7 +33,15 @@ from openpilot.selfdrive.modeld.big_model_status import BigModelStatusReporter
 from openpilot.common import big_model_catalog
 
 
-DEFAULT_MANIFEST_URL = big_model_catalog.selected()['manifest_url']
+SPRINGBOCK_BASE_URL = "https://upload.shind0.synology.me/models/comma4-big-springbock-165e00a3/"
+DEFAULT_MANIFEST_URL = SPRINGBOCK_BASE_URL + "manifest.json"
+SPRINGBOCK_MODEL = {
+  "model_id": "comma-springbock-83fa09bf-165e00a3",
+  "filename": "big_driving_tinygrad.pkl",
+  "size": 764_648_487,
+  "sha256": "165e00a350b6361bf8fb06c296fb8e5f1f5b65464b48836bb88080f32d2b1ed0",
+  "url": SPRINGBOCK_BASE_URL + "big_driving_tinygrad.pkl",
+}
 NAV_MODEL = {
   "model_id": "comma-nav-n16-afbf2e54-52205044",
   "filename": "big_driving_tinygrad.pkl",
@@ -150,6 +158,8 @@ def _write_state(active: BigModelManifest, previous: BigModelManifest | None, ca
 
 def fetch_manifest(manifest_url: str = DEFAULT_MANIFEST_URL, timeout: float = 15.0) -> BigModelManifest:
   # Reviewed catalog pins are resolved without network and stay fixed this boot.
+  if manifest_url == DEFAULT_MANIFEST_URL:
+    return BigModelManifest.from_dict(SPRINGBOCK_MODEL, manifest_url)
   for entry in big_model_catalog.catalog().values():
     if manifest_url == entry['manifest_url']:
       return BigModelManifest.from_dict(entry['egpu'], manifest_url)

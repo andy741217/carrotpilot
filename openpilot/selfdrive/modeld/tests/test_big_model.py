@@ -60,16 +60,16 @@ def test_manifest_resolves_relative_https_url():
   assert manifest.cache_filename.endswith(".onnx")
 
 
-def test_default_manifest_is_pinned_to_navigation_model(monkeypatch):
+def test_default_manifest_is_pinned_to_springbock(monkeypatch):
   monkeypatch.setattr(big_model, "urlopen", lambda *_args, **_kwargs: pytest.fail("default manifest must be built in"))
   manifest = big_model.fetch_manifest()
-  assert big_model.DEFAULT_MANIFEST_URL == "https://upload.shind0.synology.me/models/comma4-big-nav-n16-96244b1f/manifest.json"
-  assert manifest.model_id == "comma-nav-n16-afbf2e54-52205044"
-  assert manifest.size == 822_465_506
-  assert manifest.sha256 == "52205044e136efb64a6a841c9b016cf35b1db81186dd0f941b62eee5ebdcde24"
-  assert manifest.url == "https://upload.shind0.synology.me/models/comma4-big-nav-n16-96244b1f/big_driving_tinygrad.pkl"
+  assert big_model.DEFAULT_MANIFEST_URL == "https://upload.shind0.synology.me/models/comma4-big-springbock-165e00a3/manifest.json"
+  assert manifest.model_id == "comma-springbock-83fa09bf-165e00a3"
+  assert manifest.size == 764_648_487
+  assert manifest.sha256 == "165e00a350b6361bf8fb06c296fb8e5f1f5b65464b48836bb88080f32d2b1ed0"
+  assert manifest.url == "https://upload.shind0.synology.me/models/comma4-big-springbock-165e00a3/big_driving_tinygrad.pkl"
   assert manifest.precompiled_only
-  assert manifest.cache_filename == "big_driving_tinygrad-52205044e136efb6.pkl"
+  assert manifest.cache_filename == "big_driving_tinygrad-165e00a350b6361b.pkl"
 
 
 def test_precompiled_only_model_never_uses_a_local_onnx_build(tmp_path, monkeypatch):

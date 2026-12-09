@@ -14,7 +14,7 @@ import time
 from urllib.parse import urljoin, urlparse
 from urllib.request import Request, urlopen
 
-from openpilot.selfdrive.modeld.big_model import active_manifest, model_cache_dir, model_path
+from openpilot.selfdrive.modeld.big_model import SPRINGBOCK_MODEL, active_manifest, model_cache_dir, model_path
 from openpilot.selfdrive.modeld.precompiled_artifact import SERIALIZATIONS
 from openpilot.selfdrive.modeld.egpu_usb_wait import VERIFIED_USB_RUNTIMES
 from openpilot.selfdrive.modeld.egpu_events import error_summary, log_event
@@ -246,8 +246,11 @@ def ensure_precompiled(model=None, cache_dir: Path | None = None, progress=None)
     if sha256(existing) == value['pickle']['sha256'] and sha256(root / 'runtime.tar.gz') == value['runtime']['sha256']:
       return existing
   catalog_url = urljoin(model.url, 'precompiled.json')
-  with urlopen(Request(catalog_url, headers={'User-Agent': 'carrot-precompiled/1'}), timeout=8) as response:
-    data = response.read(MAX_CATALOG + 1)
+  if model.sha256 == SPRINGBOCK_MODEL['sha256'] and model.url == SPRINGBOCK_MODEL['url']:
+    data = Path(__file__).with_name('springbock_precompiled.json').read_bytes()
+  else:
+    with urlopen(Request(catalog_url, headers={'User-Agent': 'carrot-precompiled/1'}), timeout=8) as response:
+      data = response.read(MAX_CATALOG + 1)
   if len(data) > MAX_CATALOG:
     raise ValueError('precompiled catalog too large')
   value = validate_catalog(json.loads(data), model.sha256, catalog_url)
