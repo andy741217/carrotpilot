@@ -1044,6 +1044,37 @@ def _normalize_cluster_corner_objects(values, *, ccnc=False):
       values[key] = 3
 
 
+def _fill_ev6_side_objects(values, radar_state):
+  if radar_state is None:
+    return
+
+  for side, leads in (("L", radar_state.leadsLeft), ("R", radar_state.leadsRight)):
+    for position, direction, max_distance, max_lateral in (
+        ("F", 1, 60.0, 6.3),
+        ("R", -1, 25.5, 6.3),
+    ):
+      prefix = side + position
+      detect = f"{prefix}_DETECT"
+      distance = f"{prefix}_DETECT_DISTANCE"
+      lateral = f"{prefix}_DETECT_LATERAL"
+      if values[detect] or values[distance]:
+        continue
+
+      # Stable corner radar track IDs start at 1000. A clipped zero from
+      # an unsigned radar distance does not identify a rear object.
+      candidates = (
+        lead for lead in leads
+        if lead.status and lead.radar and lead.radarTrackId >= 1000
+        and 0.2 < direction * lead.dRel <= max_distance
+        and 1.4 <= abs(lead.yRel) <= max_lateral
+      )
+      lead = min(candidates, key=lambda lead: abs(lead.dRel), default=None)
+      if lead is not None:
+        values[detect] = 1
+        values[distance] = abs(lead.dRel)
+        values[lateral] = abs(lead.yRel)
+
+
 def _convert_ccnc_front_box_to_car(values):
   # Preserve the current front-lead presentation independently of corner objects.
   if values["FF_DETECT"] in (1, 2):
@@ -1558,6 +1589,8 @@ def create_ccnc_messages(CP, packer, CAN, frame, CC, CS, hud_control,
 
         _apply_cluster_lane_lines(values, CS, lat_active, desire)
         _normalize_cluster_corner_objects(values)
+        if cluster_display and enable_corner_radar > 0 and car in (CAR.KIA_EV6, CAR.KIA_EV6_PE) and CS.out.canValid:
+          _fill_ev6_side_objects(values, getattr(CS, "radarState", None))
 
         ret.append(packer.make_can_msg("ADRV_0x1ea", CAN.ECAN, values, rx_counter = rx_counter))
 
