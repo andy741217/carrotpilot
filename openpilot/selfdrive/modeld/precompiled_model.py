@@ -235,6 +235,27 @@ def retry_output_rejection(root: Path, pickle_sha256: str) -> bool:
     return False
 
 
+def retry_springbock_compiler_rejection(root: Path, value: dict) -> bool:
+  """Reverify the pinned Springbock pair after the retargeting import fix."""
+  if (value['pickle']['sha256'] != SPRINGBOCK_MODEL['sha256'] or
+      value['runtime']['sha256'] != 'f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf'):
+    return False
+
+  from openpilot.selfdrive.modeld.egpu_worker_progress import boot_identity
+  try:
+    failure = json.loads((root / 'last_failure.json').read_text())
+    current_boot = boot_identity()
+    if not (isinstance(failure, dict) and failure.get('rejected') is True and
+            failure.get('pickle_sha256') == value['pickle']['sha256'] and failure.get('phase') == 'boot_validation' and
+            isinstance(failure.get('boot_id'), str) and failure['boot_id'] and current_boot and
+            failure['boot_id'] != current_boot and isinstance(failure.get('error'), str)):
+      return False
+    return re.search(r"^ImportError: cannot import name 'lower_and_compile' from 'tinygrad\.engine\.realize'"
+                     r" \([^\n]+/tinygrad/engine/realize\.py\)\Z", failure['error'].rstrip(), re.MULTILINE) is not None
+  except (OSError, ValueError):
+    return False
+
+
 def ensure_precompiled(model=None, cache_dir: Path | None = None, progress=None) -> Path | None:
   model = model or active_manifest()
   if model is None:
@@ -259,7 +280,8 @@ def ensure_precompiled(model=None, cache_dir: Path | None = None, progress=None)
   if (root / 'rejected').exists() and (root / 'rejected').read_text() == value['pickle']['sha256']:
     from openpilot.selfdrive.modeld.egpu_rejection import consume_retry_request
     requested = consume_retry_request(root, value)
-    if not (requested or retry_usb_rejection(root, value['pickle']['sha256']) or retry_output_rejection(root, value['pickle']['sha256'])):
+    if not (requested or retry_usb_rejection(root, value['pickle']['sha256']) or retry_output_rejection(root, value['pickle']['sha256']) or
+            retry_springbock_compiler_rejection(root, value)):
       from openpilot.selfdrive.modeld.egpu_worker_progress import saved_failure
       failure = saved_failure(cache_dir or model_cache_dir(), model.sha256)
       log_event('artifact_blocked', model=model.sha256, retry=False,
