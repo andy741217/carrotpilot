@@ -16,6 +16,8 @@ COMPILED_COPY_RUNTIME = 'cb9bf2cfa14746485f75b1dd89d8b7ab65011c10c8fc6c4aea4d41b
 
 
 def use_compiled_copies(manifest):
+  if manifest.get('serialization') == 'sptgpln1':
+    return True
   runtime = manifest.get('runtime')
   from openpilot.selfdrive.modeld.egpu_usb_wait import LIGHT_SPEED_2_RUNTIME_SHA
   return isinstance(runtime, dict) and runtime.get('sha256') in (COMPILED_COPY_RUNTIME, LIGHT_SPEED_2_RUNTIME_SHA)

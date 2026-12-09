@@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
 
 from openpilot.selfdrive.modeld.big_model import active_manifest, model_cache_dir, model_path
 from openpilot.selfdrive.modeld.precompiled_artifact import SERIALIZATIONS
+from openpilot.selfdrive.modeld import bcm_experiment
 from openpilot.selfdrive.modeld.egpu_usb_wait import VERIFIED_USB_RUNTIMES
 from openpilot.selfdrive.modeld.egpu_events import error_summary, log_event
 
@@ -105,6 +106,8 @@ def installed(model=None, cache_dir: Path | None = None) -> Path | None:
   if model is None:
     return None
   root = (cache_dir or model_cache_dir()) / 'precompiled' / model.sha256
+  if model.sha256 == bcm_experiment.MODEL_SHA:
+    return bcm_experiment.installed(root)
   try:
     value = json.loads((root / 'installed.json').read_text())
     validate_catalog(value, model.sha256, value['catalog_url'])
@@ -240,6 +243,8 @@ def ensure_precompiled(model=None, cache_dir: Path | None = None, progress=None)
   if model is None:
     return None
   root = (cache_dir or model_cache_dir()) / 'precompiled' / model.sha256
+  if model.sha256 == bcm_experiment.MODEL_SHA:
+    return bcm_experiment.ensure_installed(root, model_path(model, cache_dir or model_cache_dir()), download, sha256, progress)
   existing = installed(model, cache_dir)
   if existing:
     value = json.loads((root / 'installed.json').read_text())

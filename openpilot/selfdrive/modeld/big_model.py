@@ -30,10 +30,11 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from openpilot.selfdrive.modeld.big_model_status import BigModelStatusReporter
+from openpilot.selfdrive.modeld import bcm_experiment
 from openpilot.common import big_model_catalog
 
 
-DEFAULT_MANIFEST_URL = big_model_catalog.selected()['manifest_url']
+DEFAULT_MANIFEST_URL = bcm_experiment.MANIFEST_URL
 NAV_MODEL = {
   "model_id": "comma-nav-n16-afbf2e54-52205044",
   "filename": "big_driving_tinygrad.pkl",
@@ -96,6 +97,8 @@ class BigModelManifest:
 def model_cache_dir() -> Path:
   if cache_override := os.getenv("CARROT_BIG_MODEL_DIR"):
     return Path(cache_override)
+  if os.getenv("CARROT_BIG_MODEL_MANIFEST", DEFAULT_MANIFEST_URL) == bcm_experiment.MANIFEST_URL:
+    return Path("/data/media/0/carrot/bcm-test-models") if Path("/TICI").is_file() else Path.home() / ".comma" / "bcm-test-models"
   if Path("/TICI").is_file():
     return Path("/data/media/0/carrot/models")
   return Path.home() / ".comma" / "models"
@@ -149,6 +152,8 @@ def _write_state(active: BigModelManifest, previous: BigModelManifest | None, ca
 
 
 def fetch_manifest(manifest_url: str = DEFAULT_MANIFEST_URL, timeout: float = 15.0) -> BigModelManifest:
+  if manifest_url == bcm_experiment.MANIFEST_URL:
+    return BigModelManifest.from_dict(bcm_experiment.model_entry(), manifest_url)
   # Reviewed catalog pins are resolved without network and stay fixed this boot.
   for entry in big_model_catalog.catalog().values():
     if manifest_url == entry['manifest_url']:

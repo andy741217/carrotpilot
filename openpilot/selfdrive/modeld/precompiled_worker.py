@@ -62,7 +62,15 @@ def main():
     if hashlib.file_digest(f, 'sha256').hexdigest() != manifest['pickle']['sha256']:
       raise ValueError('precompiled PKL checksum mismatch')
   claim_gpu_owner()
-  runtime = pkl.parent / ('runtime-' + manifest['runtime']['sha256'][:16])
+  if manifest.get('serialization') == 'sptgpln1':
+    from openpilot.selfdrive.modeld import bcm_experiment
+    if manifest != bcm_experiment.worker_manifest():
+      raise ValueError('unexpected BCM worker manifest')
+    runtime = pkl.parent / bcm_experiment.RUNTIME_DIR
+    if not bcm_experiment.runtime_ready(runtime):
+      raise ValueError('incomplete BCM runtime')
+  else:
+    runtime = pkl.parent / ('runtime-' + manifest['runtime']['sha256'][:16])
   sys.path.insert(0, str(runtime))
   os.environ.update(DEV='USB+AMD:LLVM', GMMU='0', JIT_BATCH_SIZE='0')
   import numpy as np
