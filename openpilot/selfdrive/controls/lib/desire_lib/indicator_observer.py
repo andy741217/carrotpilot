@@ -25,28 +25,31 @@ def interpolate(x, xs, ys):
   raise ValueError('range')
 
 
-def path_direction(md, curvature):
-  """Compare curved boundary and center path at identical forward positions."""
+def path_direction(md, curvature=None):
+  """Detect a predicted turn away from the current lane before steering starts."""
   try:
-    if not math.isfinite(curvature):
-      return 0
     p = md.position
+    points = [(interpolate(t, p.t, p.x), interpolate(t, p.t, p.y))
+              for t in (0., .5, 1., 1.5, 2., 2.5)]
+    if any(x1 - x0 < .5 for (x0, _), (x1, _) in zip(points, points[1:], strict=False)):
+      return 0
     for direction, index, sign in ((1, 1, -1), (2, 2, 1)):
+      if curvature is not None and (not math.isfinite(curvature) or curvature * sign < -.002):
+        continue
       if not math.isfinite(md.laneLineProbs[index]) or md.laneLineProbs[index] < LINE_CONFIDENCE:
         continue
       line = md.laneLines[index]
-      near = [interpolate(x, line.x, line.y) for x in (5., 10., 15.)]
-      slope = (near[2]-near[0])/10.
-      lane_curvature = (near[2]-2*near[1]+near[0])/25. / (1+slope*slope)**1.5
-      if (curvature-lane_curvature)*sign <= .0001:
+      boundary = [interpolate(x, line.x, line.y) for x, _ in points]
+      margins = [sign * (y - edge) for (_, y), edge in zip(points, boundary, strict=True)]
+      if not (margins[0] < 0 and margins[1] < 0 and margins[-2] >= .05 and margins[-1] >= .15):
         continue
-      margins = []
-      for t in (1., 1.5, 2., 2.5, 3.):
-        x = interpolate(t, p.t, p.x)
-        y = interpolate(t, p.t, p.y)
-        margins.append(sign*(y-interpolate(x, line.x, line.y)))
-      # The center path starts inside, then crosses and stays across the boundary.
-      if margins[0] < 0 and margins[-1] >= .15 and margins[-2] >= .05 and margins[-1] > margins[0]+.3:
+
+      # Compare headings at the same distances. Following a curved lane does
+      # not qualify, even if the predicted path has substantial curvature.
+      relative_headings = []
+      for (x0, y0), (x1, y1), edge0, edge1 in zip(points, points[1:], boundary, boundary[1:], strict=False):
+        relative_headings.append(sign * (math.atan2(y1 - y0, x1 - x0) - math.atan2(edge1 - edge0, x1 - x0)))
+      if abs(relative_headings[0]) <= math.radians(8) and min(relative_headings[-2:]) >= math.radians(15):
         return direction
   except (AttributeError, IndexError, TypeError, ValueError):
     pass
@@ -456,8 +459,8 @@ class ModelIndicator:
             if direction:
               forecast = True
               candidate = (direction, 'model_desire')
-      if candidate is None and path_enabled and cs.vEgo >= 30/3.6:
-        direction = path_direction(md, command_curvature) if command_curvature is not None else 0
+      if candidate is None and path_enabled:
+        direction = path_direction(md, command_curvature)
         if direction:
           candidate = (direction, 'model_path')
       if candidate and candidate[1] != 'model_turn' and not adjacent_lane(cs, md, candidate[0], now):
