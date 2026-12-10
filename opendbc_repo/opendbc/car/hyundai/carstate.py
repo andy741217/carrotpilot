@@ -3789,6 +3789,11 @@ class CarState(CarStateBase):
       Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], [], CAN.CAM),
       Bus.alt: CANParser(DBC[CP.carFingerprint][Bus.pt], alt_msgs, CAN.ACAN),
     }
+    if self is not None and CP.carFingerprint in (CAR.KIA_EV6, CAR.KIA_EV6_PE) and CP.flags & HyundaiFlags.CANFD_HDA2:
+      # Optional display-only signals. A missing camera frame must not affect CAN health.
+      self.ev6_lane_camera = parsers[Bus.pt if CAN.ECAN == CAN.offset else Bus.alt]
+      self.ev6_lane_camera._add_message("CCNC_0x1B5", math.nan, ignore_counter=True)
+
     if not (ev4_navi or wrapped_navi):
       navi_parser = CANParser(CANFD_NAVI_TBT_DBC, [(CANFD_NAVI_TBT_MSG, math.nan)], CAN.ECAN)
       parsers[Bus.navi] = navi_parser

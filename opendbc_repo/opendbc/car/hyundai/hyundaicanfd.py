@@ -1054,9 +1054,44 @@ def _apply_ev6_lane_change_animation(values, CS, lat_active, model, now_nanos):
   # The OEM centered placeholder is 15/15. Let measured OEM geometry win.
   if values.get("LANELINE_LEFT_POSITION") != 15 or values.get("LANELINE_RIGHT_POSITION") != 15:
     return
+  camera_positions = _ev6_camera_lane_positions(getattr(CS, "ev6_lane_camera", None), now_nanos)
+  if camera_positions:
+    values.update(camera_positions)
+    return
   positions = _ev6_lane_line_positions(model)
   if positions is not None:
     values["LANELINE_LEFT_POSITION"], values["LANELINE_RIGHT_POSITION"] = positions
+
+
+def _ev6_camera_lane_positions(parser, now_nanos):
+  if parser is None:
+    return {}
+  name = "CCNC_0x1B5"
+  stamp = parser.ts_nanos.get(name, {}).get("COUNTER", 0)
+  if (not stamp or not 0 <= now_nanos - stamp <= 150_000_000
+      or not 0 <= parser._last_update_nanos - stamp <= 150_000_000
+      or len(parser.dat.get(0x1B5, b"")) != 32):
+    return {}
+
+  lane = parser.vl[name]
+  offsets = {}
+  for side, sign in (("LEFT", -1), ("RIGHT", 1)):
+    distance = sign * lane[f"{side}_POSITION"]
+    if lane[f"{side}_QUAL"] not in (2, 3) or distance == 0 or math.isclose(distance, 511 * 0.0039625):
+      continue
+    if not 0 < distance <= 5.0:
+      return {}
+    offsets[side] = distance
+
+  if len(offsets) == 1:
+    side, distance = next(iter(offsets.items()))
+    return {f"LANELINE_{side}_POSITION": round(15 * distance / 1.7)} if distance <= 3.4 else {}
+
+  width = sum(offsets.values())
+  if not 2.4 <= width <= 5.0:
+    return {}
+  left = round(30 * offsets["LEFT"] / width)
+  return {"LANELINE_LEFT_POSITION": left, "LANELINE_RIGHT_POSITION": 30 - left}
 
 
 def _ev6_lane_line_positions(model):
