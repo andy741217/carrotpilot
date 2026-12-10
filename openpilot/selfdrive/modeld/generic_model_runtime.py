@@ -11,15 +11,18 @@ import numpy as np
 from openpilot.selfdrive.modeld.precompiled_artifact import compile_warp, load_warp, prepare_jit
 
 
-# Captured transfers are enabled only for reviewed runtime archives.
+# Captured transfers are enabled only for explicitly selected runtime archives.
 COMPILED_COPY_RUNTIME = 'cb9bf2cfa14746485f75b1dd89d8b7ab65011c10c8fc6c4aea4d41b45a47dc51'
 SPRINGBOCK_RUNTIME_SHA = 'f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf'
+IMPALA_RUNTIME_SHA = 'da90f294c647d1b1ae745f2d92b85e3b001421605c7ac294d026ba7f54bb4bcf'
 
 
 def use_compiled_copies(manifest):
   runtime = manifest.get('runtime')
   from openpilot.selfdrive.modeld.egpu_usb_wait import LIGHT_SPEED_2_RUNTIME_SHA
-  return isinstance(runtime, dict) and runtime.get('sha256') in (COMPILED_COPY_RUNTIME, LIGHT_SPEED_2_RUNTIME_SHA, SPRINGBOCK_RUNTIME_SHA)
+  return isinstance(runtime, dict) and runtime.get('sha256') in (
+    COMPILED_COPY_RUNTIME, LIGHT_SPEED_2_RUNTIME_SHA, SPRINGBOCK_RUNTIME_SHA, IMPALA_RUNTIME_SHA,
+  )
 
 
 def compile_copy(tensor):
