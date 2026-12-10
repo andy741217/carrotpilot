@@ -39,6 +39,7 @@ class PrecompiledModelState:
       if any(process.poll() is None for process in _retiring_workers):
         raise RuntimeError('previous eGPU worker is still exiting')
     self.shared = None
+    self.response_selector = None
     self.views = {}
     self.output = None
     self.usbgpu = True
@@ -57,6 +58,9 @@ class PrecompiledModelState:
         arguments.append('--recovery')
       self.process = subprocess.Popen(arguments,
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, bufsize=0)
+      # Reuse the worker pipe registration across inference frames.
+      self.response_selector = selectors.DefaultSelector()
+      self.response_selector.register(self.process.stdout, selectors.EVENT_READ)
       info = json.loads(self._receive(110))
       self.shared = mmap.mmap(self.file.fileno(), info['size'])
       for name, spec in info['layout'].items():
@@ -76,24 +80,22 @@ class PrecompiledModelState:
       raise
 
   def _receive(self, timeout: float) -> bytes:
-    with selectors.DefaultSelector() as selector:
-      selector.register(self.process.stdout, selectors.EVENT_READ)
-      deadline, ready, value = time.monotonic() + timeout, False, b''
-      while not ready and time.monotonic() < deadline:
-        if self.recovery_cancel is not None and self.recovery_cancel.is_set():
-          raise InterruptedError('eGPU recovery cancelled')
-        if selector.select(min(.05, max(0, deadline - time.monotonic()))):
-          chunk = os.read(self.process.stdout.fileno(), 65536)
-          if not chunk:
-            raise RuntimeError(f'precompiled eGPU worker exited ({self.process.poll()})')
-          value += chunk
-          if len(value) > 128 * 1024:
-            raise RuntimeError('oversized eGPU worker response')
-          ready = value.endswith(b'\n')
-      if not ready:
-        error = TimeoutError('precompiled eGPU worker timed out')
-        error.worker_diagnostics = worker_snapshot(Path(self.file.name + '.progress'), self.process.pid)
-        raise error
+    deadline, ready, value = time.monotonic() + timeout, False, b''
+    while not ready and time.monotonic() < deadline:
+      if self.recovery_cancel is not None and self.recovery_cancel.is_set():
+        raise InterruptedError('eGPU recovery cancelled')
+      if self.response_selector.select(min(.05, max(0, deadline - time.monotonic()))):
+        chunk = os.read(self.process.stdout.fileno(), 65536)
+        if not chunk:
+          raise RuntimeError(f'precompiled eGPU worker exited ({self.process.poll()})')
+        value += chunk
+        if len(value) > 128 * 1024:
+          raise RuntimeError('oversized eGPU worker response')
+        ready = value.endswith(b'\n')
+    if not ready:
+      error = TimeoutError('precompiled eGPU worker timed out')
+      error.worker_diagnostics = worker_snapshot(Path(self.file.name + '.progress'), self.process.pid)
+      raise error
     if not value:
       raise RuntimeError(f'precompiled eGPU worker exited ({self.process.poll()})')
     if value.startswith(b'ERROR '):
@@ -164,6 +166,9 @@ class PrecompiledModelState:
     return outputs
 
   def close(self):
+    if self.response_selector is not None:
+      self.response_selector.close()
+      self.response_selector = None
     if self.process is not None:
       if self.process.poll() is None:
         # A failed worker has no recoverable GPU state. Do not spend two more
