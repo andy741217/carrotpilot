@@ -126,6 +126,7 @@ def test_precompiled_only_boot_failure_skips_local_compilation(monkeypatch, tmp_
   ({'runtime': {'sha256': 'cb9bf2cfa14746485f75b1dd89d8b7ab65011c10c8fc6c4aea4d41b45a47dc51'}}, True),
   ({'runtime': {'sha256': '96c6ecc92fe5085096cddb4a0683e10d5ed5c8693184af301cd5f21753acf2dd'}}, True),
   ({'runtime': {'sha256': 'f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf'}}, True),
+  ({'runtime': {'sha256': 'da90f294c647d1b1ae745f2d92b85e3b001421605c7ac294d026ba7f54bb4bcf'}}, True),
 ])
 def test_compiled_copies_only_select_the_verified_upstream_runtime(manifest, expected):
   from openpilot.selfdrive.modeld.generic_model_runtime import use_compiled_copies
