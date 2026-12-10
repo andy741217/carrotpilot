@@ -26,34 +26,66 @@ def interpolate(x, xs, ys):
 
 
 def path_direction(md, curvature=None):
-  """Detect a predicted turn away from the current lane before steering starts."""
+  """Confirm a predicted turn using model intent and trajectory heading."""
   try:
-    p = md.position
-    points = [(interpolate(t, p.t, p.x), interpolate(t, p.t, p.y))
-              for t in (0., .5, 1., 1.5, 2., 2.5)]
-    if any(x1 - x0 < .5 for (x0, _), (x1, _) in zip(points, points[1:], strict=False)):
+    probs = md.meta.desireState
+    left, right = probs[1], probs[2]
+    if not all(math.isfinite(value) and 0 <= value <= 1 for value in probs[:5]):
       return 0
-    for direction, index, sign in ((1, 1, -1), (2, 2, 1)):
-      if curvature is not None and (not math.isfinite(curvature) or curvature * sign < -.002):
-        continue
-      if not math.isfinite(md.laneLineProbs[index]) or md.laneLineProbs[index] < LINE_CONFIDENCE:
-        continue
-      line = md.laneLines[index]
-      boundary = [interpolate(x, line.x, line.y) for x, _ in points]
-      margins = [sign * (y - edge) for (_, y), edge in zip(points, boundary, strict=True)]
-      if not (margins[0] < 0 and margins[1] < 0 and margins[-2] >= .05 and margins[-1] >= .15):
-        continue
-
-      # Compare headings at the same distances. Following a curved lane does
-      # not qualify, even if the predicted path has substantial curvature.
-      relative_headings = []
-      for (x0, y0), (x1, y1), edge0, edge1 in zip(points, points[1:], boundary, boundary[1:], strict=False):
-        relative_headings.append(sign * (math.atan2(y1 - y0, x1 - x0) - math.atan2(edge1 - edge0, x1 - x0)))
-      if abs(relative_headings[0]) <= math.radians(8) and min(relative_headings[-2:]) >= math.radians(15):
-        return direction
+    direction = 1 if left > right else 2
+    if probs[direction] < .5 or probs[direction] <= max(probs[0], probs[3], probs[4]) or abs(left-right) < .3:
+      return 0
+    sign = -1 if direction == 1 else 1
+    if curvature is not None and (not math.isfinite(curvature) or curvature * sign < -.002):
+      return 0
+    p = md.position
+    points = [(interpolate(t, p.t, p.x), interpolate(t, p.t, p.y)) for t in (0., .5, 1., 1.5, 2., 2.5)]
+    segments = [(x1-x0, y1-y0) for (x0, y0), (x1, y1) in zip(points, points[1:], strict=False)]
+    if any(dx < .5 for dx, _ in segments):
+      return 0
+    headings = [math.atan2(dy, dx) for dx, dy in segments]
+    if abs(headings[0]) <= math.radians(8) and min(sign*h for h in headings[-2:]) >= math.radians(20):
+      return direction
   except (AttributeError, IndexError, TypeError, ValueError):
     pass
   return 0
+
+
+class PredictedTurn:
+  source = 'model_path'
+
+  def __init__(self, now, direction):
+    self.started = self.last_prediction = now
+    self.direction = direction
+    self.turn_started = False
+    self.centered_since = None
+    self.reason = 'active'
+
+  def update(self, now, cs, md):
+    angle = cs.steeringAngleDeg
+    sign = 1 if self.direction == 1 else -1
+    if not math.isfinite(angle) or now-self.started >= 12:
+      self.reason = 'timeout'
+      return False
+    if cs.steeringPressed and cs.steeringTorque * sign < 0 and angle * sign < -10:
+      self.reason = 'driver_opposite'
+      return False
+    self.turn_started |= angle * sign >= 20
+    predicted = path_direction(md)
+    if predicted == self.direction:
+      self.last_prediction = now
+    if not self.turn_started and (predicted == 3-self.direction or now-self.last_prediction >= .5):
+      self.reason = 'withdrawn'
+      return False
+    if self.turn_started and abs(angle) <= 10 and predicted != self.direction and cs.vEgo > 1/3.6:
+      if self.centered_since is None:
+        self.centered_since = now
+      elif now-self.centered_since >= .4:
+        self.reason = 'completed'
+        return False
+    else:
+      self.centered_since = None
+    return True
 
 
 def following_road_curve(md, speed, yaw_rate):
@@ -424,16 +456,21 @@ class ModelIndicator:
         self.evidence.clear()
         self.reason = 'admission'
         return
-      left, right = md.laneLines[1].y[0], md.laneLines[2].y[0]
-      old, self.previous = self.previous, (now, md.frameId, left, right)
-      if (old is None or not all(math.isfinite(v) for v in (left, right)) or not left < 0 < right or
-          not 2.5 < right-left < 4.8 or not .02 <= now-old[0] <= .15 or md.frameId <= old[1] or
-          max(abs(left-old[2]), abs(right-old[3])) > .4):
+      old = self.previous
+      left = right = math.nan
+      if desire_enabled and len(md.laneLines) >= 3 and md.laneLines[1].y and md.laneLines[2].y:
+        left, right = md.laneLines[1].y[0], md.laneLines[2].y[0]
+      self.previous = (now, md.frameId, left, right)
+      if old is None or not .02 <= now-old[0] <= .15 or md.frameId <= old[1]:
         self.candidate = None
-        self.reason = 'geometry'
         self.approach.clear()
         self.evidence.clear()
         return
+      if desire_enabled and (not all(math.isfinite(v) for v in (left, right, old[2], old[3])) or
+          not left < 0 < right or not 2.5 < right-left < 4.8 or max(abs(left-old[2]), abs(right-old[3])) > .4):
+        desire_enabled = False
+        self.evidence = deque(((stamp, hit) for stamp, hit in self.evidence if hit and hit[1] == 'model_path'),
+                              maxlen=self.evidence.maxlen)
       candidate = None
       forecast = False
       if desire_enabled and cs.vEgo >= 30/3.6:
@@ -463,7 +500,7 @@ class ModelIndicator:
         direction = path_direction(md, command_curvature)
         if direction:
           candidate = (direction, 'model_path')
-      if candidate and candidate[1] != 'model_turn' and not adjacent_lane(cs, md, candidate[0], now):
+      if candidate and candidate[1] == 'model_desire' and not adjacent_lane(cs, md, candidate[0], now):
         candidate = None
       self.evidence.append((now, candidate))
       evidence = [(t,c) for t,c in self.evidence if now-t <= .4]
@@ -474,7 +511,8 @@ class ModelIndicator:
       self.candidate = candidate
       if candidate and not opposite and len(matches) >= 4 and len(matches)*2 >= len(evidence) and now-matches[0] >= CONFIRM_SEC:
         movement = ForecastLaneMovement if forecast else Movement
-        self.active = movement(now, *candidate, cs, md)
+        self.active = (PredictedTurn(now, candidate[0]) if candidate[1] == 'model_path' else
+                       movement(now, *candidate, cs, md))
         self.request_time = now
         isolation.own(now, candidate[0])
         self.reason = candidate[1]
