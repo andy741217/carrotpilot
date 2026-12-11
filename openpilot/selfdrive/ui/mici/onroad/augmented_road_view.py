@@ -65,6 +65,7 @@ class NavigationPane:
     self.pending = None
     self.texture = None
     self.route_id = None
+    self.started_time = None
     self.route_generation = 0
     self.route = ()
     self.next_request = 0.
@@ -86,25 +87,37 @@ class NavigationPane:
         raise ValueError("oversized navigation map")
       return (".jpg" if response.headers.get_content_type() == "image/jpeg" else ".png"), data
 
-  def update(self, now, started):
+  def _set_route(self, route_id, coordinates):
+    if route_id == self.route_id:
+      return
+    if self.texture is not None:
+      rl.unload_texture(self.texture)
+      self.texture = None
+    self.route_id = route_id
+    self.route_generation += 1
+    self.route = tuple((round(p.longitude, 5), round(p.latitude, 5)) for p in coordinates)
+    self.next_request = 0.
+    self.center = None
+
+  def update(self, started, started_time):
     self.sm.update(0)
-    route = self.sm["navRoute"]
-    active = (started and self.sm.valid["navRoute"] and 0 <= now-self.sm.recv_time["navRoute"] < 5.
-              and len(route.coordinates) >= 2)
-    route_id = route.carrotRouteId if active else None
-    if active and not route.carrotRouteId:
-      route_id = (0, route.coordinates[0].latitude, route.coordinates[-1].latitude,
-                  route.coordinates[0].longitude, route.coordinates[-1].longitude)
-    if route_id != self.route_id:
-      if self.texture is not None:
-        rl.unload_texture(self.texture)
-        self.texture = None
-      self.route_id = route_id
-      self.route_generation += 1
-      self.route = tuple((round(p.longitude, 5), round(p.latitude, 5)) for p in route.coordinates) if active else ()
-      self.next_request = 0.
-      self.center = None
-    return active
+    if not started or started_time != self.started_time:
+      self._set_route(None, ())
+      self.started_time = started_time if started else None
+
+    # Route heartbeats can be delayed. Keep the split until the publisher
+    # explicitly clears the route or the current drive ends.
+    if (started and self.sm.updated["navRoute"] and self.sm.valid["navRoute"]
+        and self.sm.recv_time["navRoute"] >= started_time):
+      route = self.sm["navRoute"]
+      coordinates = route.coordinates
+      if len(coordinates) < 2:
+        self._set_route(None, ())
+      else:
+        route_id = route.carrotRouteId or (0, coordinates[0].latitude, coordinates[-1].latitude,
+                                          coordinates[0].longitude, coordinates[-1].longitude)
+        self._set_route(route_id, coordinates)
+    return self.route_id is not None
 
   def _receive_map(self):
     if self.pending is None:
@@ -376,7 +389,7 @@ class AugmentedRoadView(CameraView):
       self._switch_stream_if_needed(ui_state.sm)
       self._update_calibration()
 
-    show_map = self._navigation.update(start_draw, ui_state.started)
+    show_map = self._navigation.update(ui_state.started, ui_state.started_time)
     road_width = self.rect.width / 2 if show_map else self.rect.width - SIDE_PANEL_WIDTH
     # Create inner content area with border padding
     self._content_rect = rl.Rectangle(
