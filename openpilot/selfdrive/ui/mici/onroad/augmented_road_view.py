@@ -1,4 +1,9 @@
+import json
+import os
 import time
+from concurrent.futures import ThreadPoolExecutor
+from urllib.parse import quote, urlencode
+from urllib.request import urlopen
 import numpy as np
 import pyray as rl
 from openpilot.cereal import messaging, car, log
@@ -32,6 +37,108 @@ CALIBRATED = log.LiveCalibrationData.Status.calibrated
 ROAD_CAM = VisionStreamType.VISION_STREAM_ROAD
 WIDE_CAM = VisionStreamType.VISION_STREAM_WIDE_ROAD
 DEFAULT_DEVICE_CAMERA = DEVICE_CAMERAS["tici", "ar0231"]
+
+
+class NavigationPane:
+  """A route-scoped Mapbox preview. Network requests run outside the UI loop."""
+  def __init__(self, params):
+    self.params = params
+    self.sm = messaging.SubMaster(["navRoute", "navInstructionCarrot", "gpsLocation", "gpsLocationExternal"])
+    self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ui-nav-map")
+    self.pending = None
+    self.texture = None
+    self.route_id = None
+    self.route_generation = 0
+    self.route = ()
+    self.next_request = 0.
+    self.center = None
+    self.label = UnifiedLabel("", 20, FontWeight.DISPLAY, alignment=TextAlignment.CENTER,
+                              alignment_vertical=TextAlignmentVertical.MIDDLE)
+
+  @staticmethod
+  def fetch(token, points, center, width, height):
+    overlay = {"type": "Feature", "geometry": {"type": "LineString", "coordinates": points},
+               "properties": {"stroke": "#408dff", "stroke-width": 5}}
+    encoded = quote(json.dumps(overlay, separators=(",", ":")), safe="")
+    lon, lat = center
+    url = (f"https://api.mapbox.com/styles/v1/mapbox/dark-v11/static/geojson({encoded})/"
+           f"{lon:.5f},{lat:.5f},15.5/{width}x{height}?" + urlencode({"access_token": token}))
+    with urlopen(url, timeout=4) as response:
+      data = response.read(2_000_001)
+      if len(data) > 2_000_000:
+        raise ValueError("oversized navigation map")
+      return (".jpg" if response.headers.get_content_type() == "image/jpeg" else ".png"), data
+
+  def update(self, now, started):
+    self.sm.update(0)
+    route = self.sm["navRoute"]
+    active = (started and self.sm.valid["navRoute"] and 0 <= now-self.sm.recv_time["navRoute"] < 5.
+              and len(route.coordinates) >= 2)
+    route_id = route.carrotRouteId if active else None
+    if active and not route.carrotRouteId:
+      route_id = (0, route.coordinates[0].latitude, route.coordinates[-1].latitude,
+                  route.coordinates[0].longitude, route.coordinates[-1].longitude)
+    if route_id != self.route_id:
+      if self.texture is not None:
+        rl.unload_texture(self.texture)
+        self.texture = None
+      self.route_id = route_id
+      self.route_generation += 1
+      self.route = tuple((round(p.longitude, 5), round(p.latitude, 5)) for p in route.coordinates) if active else ()
+      self.next_request = 0.
+      self.center = None
+    return active
+
+  def render(self, rect, now):
+    if self.pending is not None and self.pending[1].done():
+      route_id, future = self.pending
+      self.pending = None
+      if route_id == self.route_generation:
+        try:
+          extension, data = future.result()
+          image = rl.load_image_from_memory(extension, data, len(data))
+          if image.data:
+            texture = rl.load_texture_from_image(image)
+            rl.unload_image(image)
+            if texture.id:
+              if self.texture is not None:
+                rl.unload_texture(self.texture)
+              self.texture = texture
+        except (OSError, ValueError):
+          # A transport exception may include the access token.
+          pass
+    if self.pending is None and now >= self.next_request:
+      self.next_request = now + 10.
+      gps = next((self.sm[k] for k in ("gpsLocationExternal", "gpsLocation")
+                  if self.sm.valid[k] and 0 <= now-self.sm.recv_time[k] < 3. and self.sm[k].hasFix), None)
+      center = (gps.longitude, gps.latitude) if gps is not None else self.route[0]
+      center = tuple(round(v, 4) for v in center)
+      if all(math.isfinite(v) for v in center) and (self.texture is None or self.center != center):
+        token = os.environ.get("MAPBOX_TOKEN") or self.params.get("MapboxPublicKey") or ""
+        if isinstance(token, bytes):
+          token = token.decode("ascii", errors="ignore")
+        if token:
+          i = min(range(len(self.route)), key=lambda idx: math.dist(self.route[idx], center))
+          points = self.route[max(0, i-8):i+36]
+          self.pending = (self.route_generation, self.executor.submit(self.fetch, token, points, center,
+                          min(1280, max(1, int(rect.width))), min(1280, max(1, int(rect.height)))))
+          self.center = center
+    rl.draw_rectangle_rec(rect, rl.Color(18, 24, 32, 255))
+    if self.texture is not None:
+      source = rl.Rectangle(0, 0, self.texture.width, self.texture.height)
+      rl.draw_texture_pro(self.texture, source, rect, rl.Vector2(0, 0), 0, rl.WHITE)
+    instruction = self.sm["navInstructionCarrot"]
+    text = "Navigation" if self.texture is not None else "Navigation map unavailable"
+    if (self.sm.valid["navInstructionCarrot"] and now-self.sm.recv_time["navInstructionCarrot"] < 3.
+        and instruction.maneuverPrimaryText):
+      distance = instruction.maneuverDistance
+      text = (f"{max(0., distance):.0f} m  " if math.isfinite(distance) else "") + instruction.maneuverPrimaryText
+    label_rect = rl.Rectangle(rect.x, rect.y, rect.width, 36)
+    rl.draw_rectangle_rec(label_rect, rl.Color(18, 24, 32, 230))
+    self.label.set_text(text)
+    rl.begin_scissor_mode(int(rect.x), int(rect.y), int(rect.width), int(rect.height))
+    self.label.render(label_rect)
+    rl.end_scissor_mode()
 
 
 class BookmarkState(IntEnum):
@@ -145,6 +252,7 @@ class AugmentedRoadView(CameraView):
     self._set_placeholder_color(rl.BLACK)
 
     self.params = Params()
+    self._navigation = NavigationPane(self.params)
     self._last_device_position = ""
     self._render_diagnostics = RenderDiagnostics('uiC4')
 
@@ -233,11 +341,13 @@ class AugmentedRoadView(CameraView):
       self._switch_stream_if_needed(ui_state.sm)
       self._update_calibration()
 
+    show_map = self._navigation.update(start_draw, ui_state.started)
+    road_width = self.rect.width / 2 if show_map else self.rect.width - SIDE_PANEL_WIDTH
     # Create inner content area with border padding
     self._content_rect = rl.Rectangle(
       self.rect.x,
       self.rect.y,
-      self.rect.width - SIDE_PANEL_WIDTH,
+      road_width,
       self.rect.height,
     )
 
@@ -297,6 +407,10 @@ class AugmentedRoadView(CameraView):
 
     # End clipping region
     rl.end_scissor_mode()
+
+    if show_map:
+      map_rect = rl.Rectangle(self.rect.x + road_width, self.rect.y, road_width, self.rect.height)
+      self._navigation.render(map_rect, start_draw)
 
     # Custom UI extension point - add custom overlays here
     # Use self._content_rect for positioning within camera bounds
