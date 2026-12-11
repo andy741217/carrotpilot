@@ -89,40 +89,60 @@ class NavigationPane:
       self.center = None
     return active
 
+  def _receive_map(self):
+    if self.pending is None:
+      return
+    generation, center, future = self.pending
+    if not future.done():
+      return
+    self.pending = None
+    if generation != self.route_generation:
+      return
+    try:
+      extension, data = future.result()
+    except (OSError, ValueError):
+      # Transport exceptions can contain the access token.
+      return
+    image = rl.load_image_from_memory(extension, data, len(data))
+    if not image.data:
+      return
+    try:
+      texture = rl.load_texture_from_image(image)
+    finally:
+      rl.unload_image(image)
+    if texture.id:
+      if self.texture is not None:
+        rl.unload_texture(self.texture)
+      self.texture = texture
+      self.center = center
+
+  def _request_map(self, rect, now):
+    if self.pending is not None or now < self.next_request:
+      return
+    self.next_request = now + 10.
+    gps = next((self.sm[k] for k in ("gpsLocationExternal", "gpsLocation")
+                if self.sm.valid[k] and 0 <= now-self.sm.recv_time[k] < 3. and self.sm[k].hasFix
+                and math.isfinite(self.sm[k].longitude) and math.isfinite(self.sm[k].latitude)), None)
+    lon, lat = (gps.longitude, gps.latitude) if gps is not None else self.route[0]
+    if not (-180 <= lon <= 180 and -85.0511 <= lat <= 85.0511):
+      return
+    center = (round(lon, 4), round(lat, 4))
+    if self.center == center:
+      return
+    token = os.environ.get("MAPBOX_TOKEN") or self.params.get("MapboxPublicKey") or ""
+    if isinstance(token, bytes):
+      token = token.decode("ascii", errors="ignore")
+    if not token:
+      return
+    nearest = min(range(len(self.route)), key=lambda i: math.dist(self.route[i], center))
+    points = self.route[max(0, nearest-8):nearest+36]
+    width, height = (min(1280, max(1, int(size))) for size in (rect.width, rect.height))
+    future = self.executor.submit(self.fetch, token, points, center, width, height)
+    self.pending = (self.route_generation, center, future)
+
   def render(self, rect, now):
-    if self.pending is not None and self.pending[1].done():
-      route_id, future = self.pending
-      self.pending = None
-      if route_id == self.route_generation:
-        try:
-          extension, data = future.result()
-          image = rl.load_image_from_memory(extension, data, len(data))
-          if image.data:
-            texture = rl.load_texture_from_image(image)
-            rl.unload_image(image)
-            if texture.id:
-              if self.texture is not None:
-                rl.unload_texture(self.texture)
-              self.texture = texture
-        except (OSError, ValueError):
-          # A transport exception may include the access token.
-          pass
-    if self.pending is None and now >= self.next_request:
-      self.next_request = now + 10.
-      gps = next((self.sm[k] for k in ("gpsLocationExternal", "gpsLocation")
-                  if self.sm.valid[k] and 0 <= now-self.sm.recv_time[k] < 3. and self.sm[k].hasFix), None)
-      center = (gps.longitude, gps.latitude) if gps is not None else self.route[0]
-      center = tuple(round(v, 4) for v in center)
-      if all(math.isfinite(v) for v in center) and (self.texture is None or self.center != center):
-        token = os.environ.get("MAPBOX_TOKEN") or self.params.get("MapboxPublicKey") or ""
-        if isinstance(token, bytes):
-          token = token.decode("ascii", errors="ignore")
-        if token:
-          i = min(range(len(self.route)), key=lambda idx: math.dist(self.route[idx], center))
-          points = self.route[max(0, i-8):i+36]
-          self.pending = (self.route_generation, self.executor.submit(self.fetch, token, points, center,
-                          min(1280, max(1, int(rect.width))), min(1280, max(1, int(rect.height)))))
-          self.center = center
+    self._receive_map()
+    self._request_map(rect, now)
     rl.draw_rectangle_rec(rect, rl.Color(18, 24, 32, 255))
     if self.texture is not None:
       source = rl.Rectangle(0, 0, self.texture.width, self.texture.height)
