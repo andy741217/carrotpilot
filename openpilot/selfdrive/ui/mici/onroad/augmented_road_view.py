@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import quote, urlencode
@@ -37,6 +38,22 @@ CALIBRATED = log.LiveCalibrationData.Status.calibrated
 ROAD_CAM = VisionStreamType.VISION_STREAM_ROAD
 WIDE_CAM = VisionStreamType.VISION_STREAM_WIDE_ROAD
 DEFAULT_DEVICE_CAMERA = DEVICE_CAMERAS["tici", "ar0231"]
+
+
+def navigation_instruction_zh_tw(instruction):
+  primary = instruction.maneuverPrimaryText.strip()
+  if not primary or re.search(r"[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]", primary):
+    directions = {
+      "left": "左轉", "right": "右轉", "slight left": "靠左", "slight right": "靠右",
+      "sharp left": "大幅左轉", "sharp right": "大幅右轉",
+      "straight": "直行", "uturn": "迴轉",
+    }
+    types = {"arrive": "抵達目的地", "roundabout": "進入圓環", "rotary": "進入圓環",
+             "exit roundabout": "離開圓環", "exit rotary": "離開圓環", "merge": "匯入車道"}
+    primary = types.get(instruction.maneuverType) or directions.get(instruction.maneuverModifier)
+    primary = primary or "依導航路線行駛"
+  distance = instruction.maneuverDistance
+  return f"{max(0., distance):.0f} 公尺　{primary}" if math.isfinite(distance) else primary
 
 
 class NavigationPane:
@@ -148,11 +165,9 @@ class NavigationPane:
       source = rl.Rectangle(0, 0, self.texture.width, self.texture.height)
       rl.draw_texture_pro(self.texture, source, rect, rl.Vector2(0, 0), 0, rl.WHITE)
     instruction = self.sm["navInstructionCarrot"]
-    text = "Navigation" if self.texture is not None else "Navigation map unavailable"
-    if (self.sm.valid["navInstructionCarrot"] and now-self.sm.recv_time["navInstructionCarrot"] < 3.
-        and instruction.maneuverPrimaryText):
-      distance = instruction.maneuverDistance
-      text = (f"{max(0., distance):.0f} m  " if math.isfinite(distance) else "") + instruction.maneuverPrimaryText
+    text = "導航" if self.texture is not None else "地圖暫時無法顯示"
+    if self.sm.valid["navInstructionCarrot"] and 0 <= now-self.sm.recv_time["navInstructionCarrot"] < 3.:
+      text = navigation_instruction_zh_tw(instruction) or text
     label_rect = rl.Rectangle(rect.x, rect.y, rect.width, 36)
     rl.draw_rectangle_rec(label_rect, rl.Color(18, 24, 32, 230))
     self.label.set_text(text)
