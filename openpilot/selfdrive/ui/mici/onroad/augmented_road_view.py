@@ -3,6 +3,7 @@ import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
 from urllib.parse import quote, urlencode
 from urllib.request import urlopen
 import numpy as np
@@ -60,7 +61,7 @@ class NavigationPane:
   """A route-scoped Mapbox preview. Network requests run outside the UI loop."""
   def __init__(self, params):
     self.params = params
-    self.sm = messaging.SubMaster(["navRoute", "navInstructionCarrot", "gpsLocation", "gpsLocationExternal"])
+    self.sm = messaging.SubMaster(["navRoute", "navInstructionCarrot", "carrotMan", "gpsLocation", "gpsLocationExternal"])
     self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ui-nav-map")
     self.pending = None
     self.texture = None
@@ -130,7 +131,7 @@ class NavigationPane:
       return
     try:
       extension, data = future.result()
-    except (OSError, ValueError):
+    except (OSError, HTTPException, ValueError):
       # Transport exceptions can contain the access token.
       return
     image = rl.load_image_from_memory(extension, data, len(data))
@@ -146,23 +147,40 @@ class NavigationPane:
       self.texture = texture
       self.center = center
 
+  def _vehicle_center(self, now):
+    carrot = self.sm["carrotMan"]
+    if (self.sm.valid["carrotMan"] and 0 <= now - self.sm.recv_time["carrotMan"] < .5
+        and 0 <= now - carrot.positionMonoTime / 1e9 < .5
+        and carrot.positionFixMonoTime > 0 and 0 <= now - carrot.positionFixMonoTime / 1e9 < 2.
+        and abs(carrot.xPosLon) <= 180 and abs(carrot.xPosLat) <= 85.0511):
+      return carrot.xPosLon, carrot.xPosLat
+
+    sources = sorted(("gpsLocationExternal", "gpsLocation"), key=self.sm.recv_time.__getitem__, reverse=True)
+    for source in sources:
+      gps = self.sm[source]
+      if (self.sm.valid[source] and 0 <= now - self.sm.recv_time[source] < 3. and gps.hasFix
+          and abs(gps.longitude) <= 180 and abs(gps.latitude) <= 85.0511):
+        return gps.longitude, gps.latitude
+    return None
+
   def _request_map(self, rect, now):
     if self.pending is not None or now < self.next_request:
       return
-    self.next_request = now + 10.
-    gps = next((self.sm[k] for k in ("gpsLocationExternal", "gpsLocation")
-                if self.sm.valid[k] and 0 <= now-self.sm.recv_time[k] < 3. and self.sm[k].hasFix
-                and math.isfinite(self.sm[k].longitude) and math.isfinite(self.sm[k].latitude)), None)
-    lon, lat = (gps.longitude, gps.latitude) if gps is not None else self.route[0]
-    if not (-180 <= lon <= 180 and -85.0511 <= lat <= 85.0511):
-      return
-    center = (round(lon, 4), round(lat, 4))
+    self.next_request = now + 3.
+    position = self._vehicle_center(now)
+    if position is None:
+      # Keep the last map during a fix gap. The route start is only an initial preview.
+      if self.texture is not None:
+        return
+      position = self.route[0]
+    center = tuple(round(value, 4) for value in position)
     if self.center == center:
       return
     token = os.environ.get("MAPBOX_TOKEN") or self.params.get("MapboxPublicKey") or ""
     if isinstance(token, bytes):
       token = token.decode("ascii", errors="ignore")
     if not token:
+      self.next_request = now + 10.
       return
     nearest = min(range(len(self.route)), key=lambda i: math.dist(self.route[i], center))
     points = self.route[max(0, nearest-8):nearest+36]
