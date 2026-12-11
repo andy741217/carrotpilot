@@ -1,13 +1,13 @@
-import json
 import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
-from urllib.parse import quote, urlencode
+from urllib.parse import urlencode
 from urllib.request import urlopen
 import numpy as np
 import pyray as rl
 from openpilot.cereal import messaging, car, log
+from openpilot.selfdrive.navigation.helpers import navigation_position
 from msgq.visionipc import VisionStreamType
 from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.selfdrive.ui.render_diagnostics import RenderDiagnostics
@@ -57,47 +57,74 @@ def navigation_instruction_zh_tw(instruction):
 
 
 class NavigationPane:
-  """A route-scoped Mapbox preview. Network requests run outside the UI loop."""
+  """Display a Mapbox basemap with live position and route overlays."""
+  ZOOM = 15.5
+  WORLD_SIZE = 512 * 2 ** ZOOM
+
   def __init__(self, params):
     self.params = params
-    self.sm = messaging.SubMaster(["navRoute", "navInstructionCarrot", "gpsLocation", "gpsLocationExternal"])
+    self.sm = messaging.SubMaster(["navRoute", "navInstructionCarrot", "carrotMan", "gpsLocation", "gpsLocationExternal"])
     self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ui-nav-map")
     self.pending = None
     self.texture = None
     self.route_id = None
     self.started_time = None
-    self.route_generation = 0
+    self.map_generation = 0
     self.route = ()
     self.next_request = 0.
     self.center = None
+    self.map_size = None
+    self.route_lines = ()
     self.label = UnifiedLabel("", 20, FontWeight.DISPLAY, alignment=TextAlignment.CENTER,
                               alignment_vertical=TextAlignmentVertical.MIDDLE)
 
-  @staticmethod
-  def fetch(token, points, center, width, height):
-    overlay = {"type": "Feature", "geometry": {"type": "LineString", "coordinates": points},
-               "properties": {"stroke": "#408dff", "stroke-width": 5}}
-    encoded = quote(json.dumps(overlay, separators=(",", ":")), safe="")
+  @classmethod
+  def fetch(cls, token, center, size):
     lon, lat = center
-    url = (f"https://api.mapbox.com/styles/v1/mapbox/dark-v11/static/geojson({encoded})/"
-           f"{lon:.5f},{lat:.5f},15.5/{width}x{height}?" + urlencode({"access_token": token}))
+    width, height = size
+    url = (f"https://api.mapbox.com/styles/v1/mapbox/dark-v11/static/"
+           f"{lon:.6f},{lat:.6f},{cls.ZOOM}/{width}x{height}?" + urlencode({"access_token": token}))
     with urlopen(url, timeout=4) as response:
       data = response.read(2_000_001)
       if len(data) > 2_000_000:
         raise ValueError("oversized navigation map")
       return (".jpg" if response.headers.get_content_type() == "image/jpeg" else ".png"), data
 
+  @classmethod
+  def _map_offset(cls, point, center):
+    lon, lat = point
+    center_lon, center_lat = center
+    dx = ((lon - center_lon + 180) % 360 - 180) / 360
+    dy = (math.asinh(math.tan(math.radians(center_lat))) -
+          math.asinh(math.tan(math.radians(lat)))) / math.tau
+    return dx * cls.WORLD_SIZE, dy * cls.WORLD_SIZE
+
+  def _project_route(self):
+    if self.center is None:
+      self.route_lines = ()
+      return
+    width, height = self.map_size
+    points = [self._map_offset(point, self.center) for point in self.route]
+    self.route_lines = tuple(
+      (x1, y1, x2, y2) for (x1, y1), (x2, y2) in zip(points, points[1:])
+      if abs(x1 - x2) < self.WORLD_SIZE / 2
+      and min(x1, x2) <= width / 2 and max(x1, x2) >= -width / 2
+      and min(y1, y2) <= height / 2 and max(y1, y2) >= -height / 2
+    )
+
   def _set_route(self, route_id, coordinates):
     if route_id == self.route_id:
       return
-    if self.texture is not None:
-      rl.unload_texture(self.texture)
-      self.texture = None
     self.route_id = route_id
-    self.route_generation += 1
-    self.route = tuple((round(p.longitude, 5), round(p.latitude, 5)) for p in coordinates)
-    self.next_request = 0.
-    self.center = None
+    self.route = tuple((p.longitude, p.latitude) for p in coordinates)
+    if route_id is None:
+      if self.texture is not None:
+        rl.unload_texture(self.texture)
+        self.texture = None
+      self.map_generation += 1
+      self.next_request = 0.
+      self.center = self.map_size = None
+    self._project_route()
 
   def update(self, started, started_time):
     self.sm.update(0)
@@ -122,7 +149,7 @@ class NavigationPane:
   def _receive_map(self):
     if self.pending is None:
       return
-    generation, center, future = self.pending
+    generation, center, size, future = self.pending
     if not future.done():
       return
     self.pending = None
@@ -145,38 +172,52 @@ class NavigationPane:
         rl.unload_texture(self.texture)
       self.texture = texture
       self.center = center
+      self.map_size = size
+      self._project_route()
 
-  def _request_map(self, rect, now):
-    if self.pending is not None or now < self.next_request:
+  def _request_map(self, rect, now, position):
+    if self.pending is not None or now < self.next_request or position is None:
       return
-    self.next_request = now + 10.
-    gps = next((self.sm[k] for k in ("gpsLocationExternal", "gpsLocation")
-                if self.sm.valid[k] and 0 <= now-self.sm.recv_time[k] < 3. and self.sm[k].hasFix
-                and math.isfinite(self.sm[k].longitude) and math.isfinite(self.sm[k].latitude)), None)
-    lon, lat = (gps.longitude, gps.latitude) if gps is not None else self.route[0]
-    if not (-180 <= lon <= 180 and -85.0511 <= lat <= 85.0511):
-      return
-    center = (round(lon, 4), round(lat, 4))
-    if self.center == center:
-      return
+    center = (round(position.longitude, 6), round(position.latitude, 6))
+    size = tuple(min(1280, max(1, int(pixels))) for pixels in (rect.width, rect.height))
+    if self.center is not None and size == self.map_size:
+      dx, dy = self._map_offset(center, self.center)
+      if abs(dx) < size[0] / 6 and abs(dy) < size[1] / 6:
+        return
     token = os.environ.get("MAPBOX_TOKEN") or self.params.get("MapboxPublicKey") or ""
     if isinstance(token, bytes):
       token = token.decode("ascii", errors="ignore")
     if not token:
+      self.next_request = now + 10.
       return
-    nearest = min(range(len(self.route)), key=lambda i: math.dist(self.route[i], center))
-    points = self.route[max(0, nearest-8):nearest+36]
-    width, height = (min(1280, max(1, int(size))) for size in (rect.width, rect.height))
-    future = self.executor.submit(self.fetch, token, points, center, width, height)
-    self.pending = (self.route_generation, center, future)
+    self.next_request = now + 3.
+    future = self.executor.submit(self.fetch, token, center, size)
+    self.pending = (self.map_generation, center, size, future)
+
+  def _draw_map(self, rect, position):
+    source = rl.Rectangle(0, 0, self.texture.width, self.texture.height)
+    rl.draw_texture_pro(self.texture, source, rect, rl.Vector2(0, 0), 0, rl.WHITE)
+    width, height = self.map_size
+    scale_x, scale_y = rect.width / width, rect.height / height
+    center_x, center_y = rect.x + rect.width / 2, rect.y + rect.height / 2
+    color = rl.Color(64, 141, 255, 255)
+    for x1, y1, x2, y2 in self.route_lines:
+      rl.draw_line_ex(rl.Vector2(center_x + x1 * scale_x, center_y + y1 * scale_y),
+                      rl.Vector2(center_x + x2 * scale_x, center_y + y2 * scale_y), 5, color)
+    if position is not None:
+      dx, dy = self._map_offset((position.longitude, position.latitude), self.center)
+      marker = rl.Vector2(center_x + dx * scale_x, center_y + dy * scale_y)
+      rl.draw_circle_v(marker, 8, rl.WHITE)
+      rl.draw_circle_v(marker, 6, color)
 
   def render(self, rect, now):
+    position = navigation_position(self.sm)
     self._receive_map()
-    self._request_map(rect, now)
+    self._request_map(rect, now, position)
     rl.draw_rectangle_rec(rect, rl.Color(18, 24, 32, 255))
+    rl.begin_scissor_mode(int(rect.x), int(rect.y), int(rect.width), int(rect.height))
     if self.texture is not None:
-      source = rl.Rectangle(0, 0, self.texture.width, self.texture.height)
-      rl.draw_texture_pro(self.texture, source, rect, rl.Vector2(0, 0), 0, rl.WHITE)
+      self._draw_map(rect, position)
     instruction = self.sm["navInstructionCarrot"]
     text = "導航" if self.texture is not None else "地圖暫時無法顯示"
     if self.sm.valid["navInstructionCarrot"] and 0 <= now-self.sm.recv_time["navInstructionCarrot"] < 3.:
@@ -184,7 +225,6 @@ class NavigationPane:
     label_rect = rl.Rectangle(rect.x, rect.y, rect.width, 36)
     rl.draw_rectangle_rec(label_rect, rl.Color(18, 24, 32, 230))
     self.label.set_text(text)
-    rl.begin_scissor_mode(int(rect.x), int(rect.y), int(rect.width), int(rect.height))
     self.label.render(label_rect)
     rl.end_scissor_mode()
 
