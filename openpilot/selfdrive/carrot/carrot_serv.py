@@ -1,6 +1,7 @@
 import fcntl
 import json
 import math
+import re
 import os
 import socket
 import struct
@@ -35,6 +36,23 @@ ROUNDABOUT_GUIDANCE = {
   0x45: ("left", {"ko": "회전교차로 좌측 방향 출구", "en": "Roundabout exit to the left", "zh": "环岛左侧出口"}),
   0x66: ("", {"ko": "회전교차로 통과", "en": "Continue through roundabout", "zh": "通过环岛"}),
 }
+
+def localize_turn_prompt(text, maneuver_type, modifier):
+  """Translate Korean navigation prompts from their structured maneuver."""
+  if not re.search(r"[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]", text):
+    return text
+  side = {"left": "左", "right": "右"}.get(modifier)
+  if side and maneuver_type in ("fork", "off ramp"):
+    return side + ("側分岔" if maneuver_type == "fork" else "側出口")
+  return {
+    "arrive": "抵達目的地", "roundabout": "進入圓環", "rotary": "進入圓環",
+    "exit roundabout": "離開圓環", "exit rotary": "離開圓環",
+    "on ramp": "駛入匝道", "merge": "匯入車道", "notification": "導航提醒",
+  }.get(maneuver_type) or {
+    "left": "左轉", "right": "右轉", "slight left": "靠左", "slight right": "靠右",
+    "sharp left": "大幅左轉", "sharp right": "大幅右轉", "uturn": "迴轉", "straight": "直行",
+  }.get(modifier, "依導航路線行駛")
+
 
 nav_type_mapping = {
   12: ("turn", "left", 1),
@@ -2158,7 +2176,14 @@ class CarrotServ:
     msg.carrotMan.vehicleNaviAtcActive = self.vehicle_navi_tbt_active
     msg.carrotMan.vTurnSpeed = int(vturn_speed)
     msg.carrotMan.szPosRoadName = f"{self.szPosRoadName} {self.debugText}".strip()
-    msg.carrotMan.szTBTMainText = self.szTBTMainText
+    if self.vehicle_navi_tbt_active:
+      turn_type, turn_modifier = self._vehicle_navi_tbt_maneuver(
+        getattr(self, "vehicle_navi_tbt_display_type", 0), self.xTurnInfo)
+    else:
+      turn_type, turn_modifier, _ = nav_type_mapping.get(self.nTBTTurnType, ("invalid", "", -1))
+      if turn_type == "invalid":
+        turn_type, turn_modifier = self._vehicle_navi_tbt_maneuver(0, self.xTurnInfo)
+    msg.carrotMan.szTBTMainText = localize_turn_prompt(self.szTBTMainText, turn_type, turn_modifier)
     msg.carrotMan.desiredSpeed = int(desired_speed)
     msg.carrotMan.desiredSource = source
     vehicle_navi_active, vehicle_navi_speed, vehicle_navi_section_active = self._vehicle_navigation_display(CS)
@@ -2278,6 +2303,10 @@ class CarrotServ:
       if self.active_kisa_count > 0:
         inst.navInstructionCarrot.speedLimit = self.nRoadLimitSpeed / 3.6 if self.nRoadLimitSpeed > 0 else 0
 
+    if inst.valid:
+      instruction = inst.navInstructionCarrot
+      instruction.maneuverPrimaryText = localize_turn_prompt(
+        instruction.maneuverPrimaryText, instruction.maneuverType, instruction.maneuverModifier)
     pm.send('navInstructionCarrot', inst)
 
   def _update_system_time(self, epoch_time_remote, timezone_remote):
