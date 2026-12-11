@@ -535,9 +535,7 @@ class HudRenderer(Widget):
     time_block_right = time_x
 
     if show_date_time != 0:
-      weekdays_ko = ["일", "월", "화", "수", "목", "금", "토"]
-      # Python weekday(): 월=0 ... 일=6 이라서 C tm_wday 스타일로 변환
-      weekday = weekdays_ko[(now.weekday() + 1) % 7]
+      weekday = "一二三四五六日"[now.weekday()]
 
       time_text = now.strftime("%H:%M")
       date_text = now.strftime(f"%m-%d({weekday})")
