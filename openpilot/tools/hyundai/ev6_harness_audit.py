@@ -9,7 +9,7 @@ import zstandard
 
 from opendbc.can import CANParser
 from opendbc.car.can_definitions import CanData
-from opendbc.car.hyundai.hyundaicanfd import CanBus
+from opendbc.car.hyundai.hyundaicanfd import CanBus, hkg_can_fd_checksum
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.values import CAR, HyundaiFlags
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
@@ -21,6 +21,7 @@ def inspect(path: Path) -> dict:
     data = reader.read()
 
   counts = Counter()
+  adrv_counts = Counter()
   packets = []
   unknown_events = can_events = 0
   for event in log.Event.read_multiple_bytes(data):
@@ -30,11 +31,20 @@ def inspect(path: Path) -> dict:
       # Fork-specific payload types can be absent from the sunnypilot schema.
       unknown_events += 1
       continue
+    if service == 'sendcan' and event.valid:
+      for frame in event.sendcan:
+        if frame.address == 0x1ea and len(frame.dat) == 32:
+          adrv_counts['host_tx', frame.src] += 1
     if service != 'can' or not event.valid:
       continue
     can_events += 1
     received = []
     for frame in event.can:
+      if frame.address == 0x1ea and len(frame.dat) == 32:
+        data_bytes = bytearray(frame.dat)
+        adrv_counts['recorded_can', frame.src] += 1
+        if int.from_bytes(data_bytes[:2], 'little') != hkg_can_fd_checksum(frame.address, None, data_bytes):
+          adrv_counts['checksum_mismatch', frame.src] += 1
       # Exclude forwarded frames and TX echoes from the receive fingerprint.
       if 0 <= frame.src <= 2:
         counts[frame.src, frame.address, len(frame.dat)] += 1
@@ -92,6 +102,8 @@ def inspect(path: Path) -> dict:
           if signals[prefix + 'QUAL_LEVEL'] > 0:
             corner_counts['slots_with_quality'] += 1
   return {
+    'adrv_0x1ea': [{'source': source, 'bus': bus, 'frames': count}
+                   for (source, bus), count in sorted(adrv_counts.items())],
     'corner_radar_replay': dict(corner_counts),
     'corner_radar_frames': [{'bus': bus, 'address': hex(address), 'length': length, 'count': count}
                             for (bus, address, length), count in sorted(counts.items()) if 0x180 <= address <= 0x184],
