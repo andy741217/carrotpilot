@@ -1059,3 +1059,205 @@ def test_corner_radar_detail_mode_still_obeys_display_budget() -> None:
 
   assert len(displayed) == cluster_scene.CORNER_RADAR_DISPLAY_POINT_LIMIT
   assert len({point.label for point in displayed}) == len(displayed)
+
+
+def _display_vehicle(**changes) -> VehicleBox:
+  values = {
+    "confidence": 0.5,
+    "label": "V",
+    "source": "modelV2.leadsV3",
+  }
+  values.update(changes)
+  return cluster_scene.vehicle_box(0.0, 20.0, 0.0, 3.6, (70, 78, 88), False, **values)
+
+
+def test_vehicle_display_alpha_fusion_corner_and_intermediate() -> None:
+  fusion = _display_vehicle(source="radarState", primary=True, confidence=0.1, fusion_locked=True)
+  assert cluster_scene.vehicle_is_fusion_locked(fusion)
+  assert cluster_scene.vehicle_display_alpha(fusion) == 255
+  assert cluster_scene.vehicle_display_alpha(fusion, marker=True) == 255
+
+  # A vision detection corroborated by a radar point is fusion-locked even
+  # without the explicit flag.
+  merged = _display_vehicle(source="modelV2.leadsV3+radar:R1", primary=True, confidence=0.1)
+  assert cluster_scene.vehicle_is_fusion_locked(merged)
+  assert cluster_scene.vehicle_display_alpha(merged) == 255
+
+  for source, label in (
+    ("cornerRadar", "C1"),
+    ("carState", "LF"),
+    ("carState", "RR"),
+    ("CAN 0x162", "RF"),
+    ("CAN 0x1ea", "LR"),
+  ):
+    corner = _display_vehicle(source=source, label=label, confidence=1.0)
+    assert cluster_scene.vehicle_is_corner_radar_only(corner), (source, label)
+    assert cluster_scene.vehicle_display_alpha(corner) == cluster_scene.VEHICLE_CORNER_RADAR_ALPHA
+    assert cluster_scene.vehicle_display_alpha(corner, marker=True) == cluster_scene.VEHICLE_CORNER_RADAR_ALPHA
+
+  # Vision-only and front-radar-only keep the confidence-based alpha.
+  vision = _display_vehicle(primary=True, confidence=0.5)
+  assert not cluster_scene.vehicle_is_fusion_locked(vision)
+  assert cluster_scene.vehicle_display_alpha(vision) == int(92 + 163 * 0.5)
+  assert cluster_scene.vehicle_display_alpha(vision, marker=True) == int(80 + 150 * 0.5)
+  front_radar = _display_vehicle(source="radarState", primary=True, confidence=0.5)
+  assert not cluster_scene.vehicle_is_fusion_locked(front_radar)
+  assert cluster_scene.vehicle_display_alpha(front_radar) == int(92 + 163 * 0.5)
+  live_track = _display_vehicle(source="liveTracks", confidence=0.5)
+  assert not cluster_scene.vehicle_is_corner_radar_only(live_track)
+  assert cluster_scene.vehicle_display_alpha(live_track) == int(92 + 163 * 0.5)
+
+
+def test_vehicle_display_alpha_precedence() -> None:
+  # Fusion confirmation, primary, and cut-in all win over corner translucency.
+  corner_fusion = _display_vehicle(source="cornerRadar", confidence=1.0, fusion_locked=True)
+  assert not cluster_scene.vehicle_is_corner_radar_only(corner_fusion)
+  assert cluster_scene.vehicle_display_alpha(corner_fusion) == 255
+  corner_primary = _display_vehicle(source="cornerRadar", confidence=0.5, primary=True)
+  assert not cluster_scene.vehicle_is_corner_radar_only(corner_primary)
+  assert cluster_scene.vehicle_display_alpha(corner_primary) == int(92 + 163 * 0.5)
+  corner_cut_in = _display_vehicle(source="cornerRadar", confidence=0.5, cut_in=True)
+  assert not cluster_scene.vehicle_is_corner_radar_only(corner_cut_in)
+  assert cluster_scene.vehicle_display_alpha(corner_cut_in) == 255
+
+  # Warning wins over both fusion white and corner translucency.
+  fusion_warning = _display_vehicle(
+    source="radarState", primary=True, confidence=0.1, fusion_locked=True,
+    warning=True, absolute_speed_kph=-30.0,
+  )
+  assert cluster_scene.vehicle_display_alpha(fusion_warning) == 255
+  assert cluster_renderer.vehicle_warning_rgb(fusion_warning) == cluster_renderer.RED
+  corner_warning = _display_vehicle(source="cornerRadar", confidence=1.0, warning=True)
+  assert cluster_scene.vehicle_display_alpha(corner_warning) == 255
+  assert cluster_renderer.vehicle_warning_rgb(corner_warning) == cluster_renderer.AMBER
+
+
+def test_vehicle_display_colors_white_and_warning() -> None:
+  fusion = cluster_renderer.vehicle_with_display_colors(
+    _display_vehicle(source="radarState", primary=True, confidence=0.1, fusion_locked=True), marker=True,
+  )
+  assert fusion.body_color == (255, 255, 255, 255)
+  assert fusion.top_highlight == (255, 255, 255, 255)
+
+  corner = cluster_renderer.vehicle_with_display_colors(
+    _display_vehicle(source="carState", label="LF", confidence=1.0), marker=True,
+  )
+  assert corner.body_color == (255, 255, 255, cluster_scene.VEHICLE_CORNER_RADAR_ALPHA)
+  assert corner.side_color[3] == cluster_scene.VEHICLE_CORNER_RADAR_ALPHA
+
+  warning_box = cluster_scene.vehicle_box(
+    0.0, 20.0, 0.0, 3.6, cluster_renderer.RED, False,
+    source="cornerRadar", confidence=1.0, warning=True, absolute_speed_kph=-30.0,
+  )
+  warning = cluster_renderer.vehicle_with_display_colors(warning_box, marker=True)
+  assert warning.body_color == (*cluster_renderer.RED, 255)
+
+  vision = cluster_renderer.vehicle_with_display_colors(_display_vehicle(primary=True, confidence=0.5), marker=True)
+  assert vision.body_color == (70, 78, 88, int(80 + 150 * 0.5))
+
+  ego = _display_vehicle(source="", confidence=1.0)
+  assert cluster_renderer.vehicle_with_display_colors(ego) is ego
+
+
+def test_fusion_lock_propagates_through_merges() -> None:
+  model = DetectedVehicle("M1", 30.0, 0.0, source="modelV2.leadsV3", primary=True)
+  radar = DetectedVehicle("L1", 30.0, 0.0, source="radarState", primary=True)
+  assert cluster_scene.merge_detected_vehicle_for_display(model, radar).fusion_locked
+  assert cluster_scene.merge_detected_vehicle_for_display(radar, model).fusion_locked
+
+  corner = DetectedVehicle("LF", 10.0, -3.6, source="carState")
+  assert not cluster_scene.merge_detected_vehicle_for_display(corner, radar).fusion_locked
+
+  state = _cluster_state()
+  point = RadarPoint("R1", 30.0, 0.0, "liveTracks", relative_speed_mps=0.0)
+  merged_model = cluster_scene.detected_vehicles_with_merged_radar((model,), (point,), state)[0]
+  assert merged_model.fusion_locked
+  corner_point = RadarPoint("C1", 10.0, -3.6, "cornerRadar", relative_speed_mps=0.0)
+  merged_corner = cluster_scene.detected_vehicles_with_merged_radar((corner,), (corner_point,), state)[0]
+  assert not merged_corner.fusion_locked
+
+
+def test_radar_state_lead_fusion_lock() -> None:
+  from cluster_route_replay import lead_is_fusion_locked
+
+  assert lead_is_fusion_locked(SimpleNamespace(radar=True, modelProb=0.9))
+  assert lead_is_fusion_locked(SimpleNamespace(radar=True, modelProb=0.40))
+  # Radar-only leads publish modelProb=0.03; vision-only leads have no radar.
+  assert not lead_is_fusion_locked(SimpleNamespace(radar=True, modelProb=0.03))
+  assert not lead_is_fusion_locked(SimpleNamespace(radar=False, modelProb=0.9))
+  assert not lead_is_fusion_locked(SimpleNamespace())
+
+
+def _model_tint(monkeypatch, vehicle: VehicleBox, *, clean: bool):
+  renderer = object.__new__(ClusterUiRenderer)
+  renderer._vehicle_model = object()
+  renderer._other_vehicle_models = [object()]
+  renderer._other_vehicle_names = ["other"]
+  renderer._cutin_hold = None
+  paints = []
+  tints = []
+  monkeypatch.setattr(cluster_renderer, "clean_ui_enabled", lambda: clean)
+  monkeypatch.setattr(renderer, "_set_other_paint", lambda index, color: paints.append(color) or True)
+  monkeypatch.setattr(cluster_renderer.rl, "rl_disable_backface_culling", lambda: None, raising=False)
+  monkeypatch.setattr(cluster_renderer.rl, "rl_enable_backface_culling", lambda: None, raising=False)
+  monkeypatch.setattr(cluster_renderer.rl, "draw_model_ex", lambda *_args: tints.append(_args[-1]), raising=False)
+  renderer._draw_vehicle_model(vehicle)
+  assert len(tints) == 1
+  tint = tints[0]
+  return paints, (tint.r, tint.g, tint.b, tint.a)
+
+
+def test_vehicle_model_tint_non_clean(monkeypatch) -> None:
+  _, tint = _model_tint(
+    monkeypatch,
+    _display_vehicle(source="radarState", primary=True, confidence=0.1, fusion_locked=True),
+    clean=False,
+  )
+  assert tint == (255, 255, 255, 255)
+
+  _, tint = _model_tint(
+    monkeypatch,
+    _display_vehicle(source="cornerRadar", confidence=1.0),
+    clean=False,
+  )
+  assert tint == (255, 255, 255, cluster_scene.VEHICLE_CORNER_RADAR_ALPHA)
+
+  _, tint = _model_tint(monkeypatch, _display_vehicle(primary=True, confidence=0.5), clean=False)
+  assert tint == (255, 255, 255, int(92 + 163 * 0.5))
+
+  _, tint = _model_tint(
+    monkeypatch,
+    _display_vehicle(source="cornerRadar", confidence=1.0, cut_in=True),
+    clean=False,
+  )
+  assert tint == (*cluster_renderer.VEHICLE_CUTIN_TINT, 255)
+
+
+def test_vehicle_model_tint_clean(monkeypatch) -> None:
+  paints, tint = _model_tint(
+    monkeypatch,
+    _display_vehicle(source="radarState", primary=True, confidence=0.1, fusion_locked=True),
+    clean=True,
+  )
+  assert paints == [cluster_renderer.WHITE]
+  assert tint == (255, 255, 255, 255)
+
+  paints, tint = _model_tint(
+    monkeypatch,
+    _display_vehicle(source="carState", label="LF", confidence=1.0),
+    clean=True,
+  )
+  assert paints == [cluster_renderer.WHITE]
+  assert tint == (255, 255, 255, cluster_scene.VEHICLE_CORNER_RADAR_ALPHA)
+
+  paints, tint = _model_tint(monkeypatch, _display_vehicle(primary=True, confidence=0.5), clean=True)
+  assert paints == [None]
+  assert tint == (255, 255, 255, int(92 + 163 * 0.5))
+
+  warning_box = cluster_scene.vehicle_box(
+    0.0, 20.0, 0.0, 3.6, cluster_renderer.AMBER, False,
+    source="carState", label="LF", confidence=1.0, warning=True,
+  )
+  paints, tint = _model_tint(monkeypatch, warning_box, clean=True)
+  assert paints == [cluster_renderer.AMBER]
+  assert tint == (255, 255, 255, 255)

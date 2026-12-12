@@ -102,6 +102,10 @@ from cluster_scene import (
     build_cluster_scene,
     clean_ui_enabled,
     cluster_scene_state_key,
+    vehicle_display_alpha,
+    vehicle_has_warning,
+    vehicle_is_corner_radar_only,
+    vehicle_is_fusion_locked,
 )
 from cluster_system_monitor import SystemStats, SystemStatsSampler
 from cluster_vehicle_models import ego_model_name
@@ -962,6 +966,59 @@ def vehicle_source_is_front_radar(source: str) -> bool:
 
 def vehicle_source_is_radar_track(source: str) -> bool:
     return source in ("radarPoint", "liveTracks", "cornerRadar") or "+radar:" in source
+
+
+def vehicle_warning_rgb(vehicle: VehicleBox) -> tuple[int, int, int] | None:
+    """Warning colour for a vehicle, or None when it has no warning state.
+
+    The scene marks oncoming/cross-traffic/cut-in vehicles with the warning
+    flag and red/amber body colours; source-colour mode can also paint a
+    body red/amber, so the RGB alone is not treated as a warning.
+    """
+    if not vehicle_has_warning(vehicle):
+        return None
+    if vehicle.cut_in:
+        return VEHICLE_CUTIN_TINT
+    body_rgb = tuple(vehicle.body_color[:3])
+    if body_rgb in (tuple(RED), tuple(AMBER)):
+        return body_rgb
+    if vehicle.absolute_speed_kph is not None and vehicle.absolute_speed_kph < 0.0:
+        return RED
+    return AMBER
+
+
+def vehicle_with_display_colors(vehicle: VehicleBox, *, marker: bool = False) -> VehicleBox:
+    """Apply the fusion/corner/warning colour semantics to a box/marker.
+
+    Fusion-locked vehicles are solid white, corner-radar-only vehicles are
+    translucent white, warning vehicles keep their warning colour fully
+    opaque, and everything else keeps its existing colours at the
+    confidence-based alpha. The ego vehicle is unchanged.
+    """
+    if not vehicle.source and not vehicle.primary and not vehicle.cut_in and not vehicle_is_fusion_locked(vehicle):
+        return vehicle
+    alpha = vehicle_display_alpha(vehicle, marker=marker)
+    if vehicle_warning_rgb(vehicle) is None and (vehicle_is_fusion_locked(vehicle) or vehicle_is_corner_radar_only(vehicle)):
+        return replace(
+            vehicle,
+            body_color=(255, 255, 255, alpha),
+            side_color=(222, 226, 232, alpha),
+            rear_color=(205, 211, 219, alpha),
+            top_highlight=(255, 255, 255, alpha),
+            outline_color=(70, 76, 84, alpha),
+        )
+
+    def with_alpha(color: tuple[int, int, int] | tuple[int, int, int, int], cap: int = 255) -> tuple[int, int, int, int]:
+        return color[0], color[1], color[2], min(alpha, cap)
+
+    return replace(
+        vehicle,
+        body_color=with_alpha(vehicle.body_color),
+        side_color=with_alpha(vehicle.side_color),
+        rear_color=with_alpha(vehicle.rear_color),
+        top_highlight=with_alpha(vehicle.top_highlight, 235),
+        outline_color=with_alpha(vehicle.outline_color, 235),
+    )
 
 
 def world_label_scale(distance_m: float) -> float:
@@ -4509,11 +4566,6 @@ class ClusterUiRenderer:
         self._draw_vehicle_box(vehicle)
 
     def _draw_vehicle_marker(self, vehicle: VehicleBox) -> None:
-        alpha = int(80 + 150 * clamp(vehicle.confidence, 0.0, 1.0))
-
-        def with_alpha(color: tuple[int, int, int] | tuple[int, int, int, int]) -> tuple[int, int, int, int]:
-            return color[0], color[1], color[2], alpha
-
         marker_height_m = max(0.42, vehicle.height_m * 0.45)
         marker_base_z = max(0.0, vehicle.center.z - vehicle.height_m * 0.5)
 
@@ -4523,13 +4575,8 @@ class ClusterUiRenderer:
             width_m=max(0.55, vehicle.width_m * 0.68),
             length_m=max(1.05, vehicle.length_m * 0.64),
             height_m=marker_height_m,
-            body_color=with_alpha(vehicle.body_color),
-            side_color=with_alpha(vehicle.side_color),
-            rear_color=with_alpha(vehicle.rear_color),
-            top_highlight=with_alpha(vehicle.top_highlight),
-            outline_color=with_alpha(vehicle.outline_color),
         )
-        self._draw_vehicle_box(marker_vehicle)
+        self._draw_vehicle_box(marker_vehicle, marker=True)
 
     def _draw_radar_point(self, point: RadarPointMarker) -> None:
         side_m = max(0.16, point.radius_m * 1.75)
@@ -4690,12 +4737,21 @@ class ClusterUiRenderer:
                                vehicle.height_m * SIDE_VEHICLE_MODEL_SCALE)
         try:
             rl.rl_disable_backface_culling()
-            alpha = int(92 + 163 * clamp(vehicle.confidence, 0.0, 1.0))
+            # Fusion-locked solid white, corner-radar-only translucent
+            # white, warning opaque, everything else confidence alpha.
+            alpha = vehicle_display_alpha(vehicle)
+            warning_rgb = vehicle_warning_rgb(vehicle)
+            fusion_or_corner = vehicle_is_fusion_locked(vehicle) or vehicle_is_corner_radar_only(vehicle)
             model = self._vehicle_model
             if not clean_ui_enabled():
-                tint = rl_color(vehicle.body_color) if vehicle.source == "radarPoint" else rl_color(WHITE, alpha)
+                if warning_rgb is not None:
+                    tint = rl_color(warning_rgb, alpha)
+                elif fusion_or_corner or vehicle.source != "radarPoint":
+                    tint = rl_color(WHITE, alpha)
+                else:
+                    tint = rl_color(tuple(vehicle.body_color[:3]), alpha)
             elif vehicle.source == "radarPoint":
-                tint = rl_color(vehicle.body_color)
+                tint = rl_color(warning_rgb if warning_rgb is not None else tuple(vehicle.body_color[:3]), alpha)
             elif is_ego:
                 model, _ = self._ego_model(vehicle.model_name)
                 tint = rl_color(WHITE, alpha)
@@ -4718,18 +4774,27 @@ class ClusterUiRenderer:
                         hold[1], hold[2] = vehicle.center.x, vehicle.longitudinal_m
                         held = hold[0] > now
                 model = self._other_vehicle_models[index]
-                body_rgb = tuple(vehicle.body_color[:3])
-                warning = VEHICLE_CUTIN_TINT if held else None
-                if vehicle.cut_in:
-                    warning = VEHICLE_CUTIN_TINT
-                elif body_rgb in (tuple(RED), tuple(AMBER)):
-                    warning = body_rgb  # oncoming / crossing traffic keeps its warning colour
-                ghost = (warning is None and not vehicle.primary and not vehicle.cut_in
+                warning = VEHICLE_CUTIN_TINT if held else warning_rgb
+                if held:
+                    alpha = 255
+                # The other-vehicle body paint is gunmetal by default, so a
+                # white tint alone would not read as white: fusion/corner
+                # vehicles repaint the body white and carry the solid /
+                # translucent distinction in the tint alpha. Warning
+                # repaint wins over both.
+                paint = warning if warning is not None else (WHITE if fusion_or_corner else None)
+                ghost = (paint is None and not vehicle.primary and not vehicle.cut_in
                          and vehicle.confidence < SIDE_VEHICLE_MODEL_MIN_CONFIDENCE)
-                if self._set_other_paint(index, warning) or warning is None:
-                    tint = rl_color(CLEAN_GHOST_TINT if ghost else WHITE)  # warning colour repaints the body in the shader
+                if self._set_other_paint(index, paint) or paint is None:
+                    tint = rl_color(CLEAN_GHOST_TINT if ghost else WHITE, alpha)
+                elif warning is not None:
+                    tint = rl_color(warning, alpha)  # unlit fallback: multiply
                 else:
-                    tint = rl_color(warning)  # unlit fallback: multiply
+                    tint = rl_color(WHITE, alpha)
+            elif warning_rgb is not None:
+                tint = rl_color(warning_rgb, alpha)
+            elif fusion_or_corner:
+                tint = rl_color(WHITE, alpha)
             else:
                 tint = rl_color(VEHICLE_OTHER_TINT, alpha)
             rl.draw_model_ex(model, position, rotation_axis, yaw_deg, scale, tint)
@@ -4911,7 +4976,8 @@ class ClusterUiRenderer:
             self.height - bottom * sy,
         )
 
-    def _draw_vehicle_box(self, vehicle: VehicleBox) -> None:
+    def _draw_vehicle_box(self, vehicle: VehicleBox, *, marker: bool = False) -> None:
+        vehicle = vehicle_with_display_colors(vehicle, marker=marker)
         half_width = vehicle.width_m * 0.5
         half_length = vehicle.length_m * 0.5
         z0 = 0.035

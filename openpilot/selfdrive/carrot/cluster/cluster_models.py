@@ -301,6 +301,9 @@ class DetectedVehicle:
     x_std_m: float | None = None
     y_std_m: float | None = None
     radar_track_id: int | None = None
+    # Vision and radar have been associated for this target (see
+    # cluster_scene.vehicle_is_fusion_locked for the display semantics).
+    fusion_locked: bool = False
 
 
 @dataclass(frozen=True, slots=True)

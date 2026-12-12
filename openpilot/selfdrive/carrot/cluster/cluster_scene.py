@@ -104,6 +104,11 @@ RADAR_FRONT_DETECTED_MERGE_LATERAL_M = 2.25
 RADAR_TRACK_DISPLAY_LATERAL_INSET_M = 0.35
 RADAR_MERGED_SOURCE_TAG = "+radar:"
 CORNER_RADAR_LABELS = frozenset(("LF", "RF", "LR", "RR"))
+# Vehicle icon display semantics: a radar+vision fusion-locked target is
+# solid white, a corner-radar-only vehicle is translucent white, and every
+# other vehicle keeps the existing confidence-based alpha.
+VEHICLE_FUSION_LOCKED_ALPHA = 255
+VEHICLE_CORNER_RADAR_ALPHA = 128
 CORNER_RADAR_HEADING_COMPONENT_MIN_MPS = 0.5
 CORNER_RADAR_EGO_LATERAL_COMP_MAX_MPS = 3.5
 CORNER_RADAR_EGO_LATERAL_COMP_GAIN = 0.25
@@ -242,6 +247,10 @@ class VehicleBox:
     cut_in: bool = False
     primary: bool = False
     annotate: bool = False
+    fusion_locked: bool = False
+    # Oncoming / cross-traffic / cut-in: warning colours win over the
+    # fusion-white and corner-translucent treatments.
+    warning: bool = False
     model_key: int = -1  # Radar track id (stable surrounding model choice)
     model_name: str = "cybertruck"
 
@@ -2100,6 +2109,10 @@ def detected_vehicles_with_merged_radar(
                 ttc_s=vehicle.ttc_s
                 if vehicle.ttc_s is not None
                 else ttc_from_relative_speed(vehicle.longitudinal_m, point.relative_speed_mps),
+                # A vision detection corroborated by a radar point is
+                # fusion-locked; a corner summary filled in by another
+                # radar point is still radar-only.
+                fusion_locked=vehicle.fusion_locked or vehicle_source_is_vision(vehicle.source),
             )
         )
     return tuple(merged)
@@ -2194,6 +2207,85 @@ def vehicle_source_is_radar_track(source: str) -> bool:
     return source in ("radarPoint", "liveTracks", "cornerRadar") or RADAR_MERGED_SOURCE_TAG in source
 
 
+def vehicle_source_is_vision(source: str) -> bool:
+    base_source = vehicle_source_base(source)
+    return base_source.startswith("modelV2") or vehicle_source_is_camera(source)
+
+
+def vehicle_source_is_radar(source: str) -> bool:
+    # ADAS corner summaries (carState / CAN 0x162 / 0x1ea) are corner-radar
+    # reports relayed by the car, so they count as radar evidence here.
+    return (
+        vehicle_source_is_front_radar(source)
+        or vehicle_source_is_adas(source)
+        or vehicle_source_base(source) in ("radarPoint", "liveTracks", "cornerRadar")
+    )
+
+
+def detected_vehicle_is_fusion_locked(vehicle: DetectedVehicle) -> bool:
+    """Vision and radar have been associated for this target.
+
+    The explicit flag is set where the association is known: a radarState
+    lead whose radar track is corroborated by the vision model
+    (lead.radar and modelProb above the vision-lead threshold, set in
+    cluster_route_replay), a vision detection merged with a radar point
+    (the "+radar:" source tag), and display merges of a vision detection
+    with a radar detection of the same front vehicle. A primary flag or a
+    radar track id alone does not imply fusion: radar-only leads are also
+    primary.
+    """
+    return vehicle.fusion_locked or (
+        vehicle_source_is_vision(vehicle.source) and RADAR_MERGED_SOURCE_TAG in vehicle.source
+    )
+
+
+def vehicle_is_fusion_locked(vehicle: VehicleBox) -> bool:
+    return vehicle.fusion_locked or (
+        vehicle_source_is_vision(vehicle.source) and RADAR_MERGED_SOURCE_TAG in vehicle.source
+    )
+
+
+def vehicle_is_corner_radar_only(vehicle: VehicleBox) -> bool:
+    """Detected by corner radar alone, with no higher-priority state.
+
+    Fusion confirmation, becoming the primary lead, or cutting in all win
+    over the translucent corner treatment so a real target is never dimmed.
+    """
+    if vehicle_is_fusion_locked(vehicle) or vehicle.primary or vehicle.cut_in:
+        return False
+    if vehicle_source_base(vehicle.source) == "cornerRadar":
+        return True
+    return vehicle.label in CORNER_RADAR_LABELS and vehicle_source_is_adas(vehicle.source)
+
+
+def vehicle_has_warning(vehicle: VehicleBox) -> bool:
+    return (
+        vehicle.warning
+        or vehicle.cut_in
+        or (
+            vehicle.absolute_speed_kph is not None
+            and vehicle.absolute_speed_kph <= -RADAR_MOVING_VEHICLE_MIN_SPEED_KPH
+        )
+    )
+
+
+def vehicle_display_alpha(vehicle: VehicleBox, *, marker: bool = False) -> int:
+    """Alpha for a vehicle icon/model under the source-based semantics.
+
+    Warning and fusion-locked vehicles are fully opaque, corner-radar-only
+    vehicles are translucent, and everything else (vision-only, front
+    radar-only, side tracks) keeps the confidence-based alpha it had
+    before: markers used 80 + 150 * confidence, models/boxes used
+    92 + 163 * confidence.
+    """
+    if vehicle_has_warning(vehicle) or vehicle_is_fusion_locked(vehicle):
+        return VEHICLE_FUSION_LOCKED_ALPHA
+    if vehicle_is_corner_radar_only(vehicle):
+        return VEHICLE_CORNER_RADAR_ALPHA
+    confidence = clamp(vehicle.confidence, 0.0, 1.0)
+    return int(80 + 150 * confidence) if marker else int(92 + 163 * confidence)
+
+
 def merge_detected_vehicle_for_display(base: DetectedVehicle, other: DetectedVehicle) -> DetectedVehicle:
     return replace(
         base,
@@ -2209,6 +2301,15 @@ def merge_detected_vehicle_for_display(base: DetectedVehicle, other: DetectedVeh
         x_std_m=base.x_std_m if base.x_std_m is not None else other.x_std_m,
         y_std_m=base.y_std_m if base.y_std_m is not None else other.y_std_m,
         radar_track_id=base.radar_track_id if base.radar_track_id is not None else other.radar_track_id,
+        # Merging a vision detection with a radar detection of the same
+        # front vehicle is exactly the fusion association; the merged
+        # source string alone (which prefers the radar source) would lose it.
+        fusion_locked=(
+            detected_vehicle_is_fusion_locked(base)
+            or detected_vehicle_is_fusion_locked(other)
+            or (vehicle_source_is_vision(base.source) and vehicle_source_is_radar(other.source))
+            or (vehicle_source_is_radar(base.source) and vehicle_source_is_vision(other.source))
+        ),
     )
 
 
@@ -2314,6 +2415,9 @@ def radar_vehicle_box(
 ) -> VehicleBox:
     confidence = radar_vehicle_confidence(point)
     alpha = int(92 + 163 * confidence)
+    warning = radar_point_is_oncoming(point, state) or radar_point_is_cross_traffic(
+        point, lateral_speed_offset_mps,
+    )
     if radar_point_is_oncoming(point, state):
         body_color = RED
     elif radar_point_is_cross_traffic(point, lateral_speed_offset_mps):
@@ -2348,6 +2452,9 @@ def radar_vehicle_box(
         absolute_speed_kph=radar_point_absolute_speed_kph(point, state),
         acceleration_mps2=point.relative_accel_mps2,
         annotate=False,
+        # A single radar point (or merged radar points) has no vision
+        # association, so it is never fusion-locked by itself.
+        warning=warning,
     )
 
 
@@ -2851,6 +2958,8 @@ def vehicle_box(
     cut_in: bool = False,
     primary: bool = False,
     annotate: bool = False,
+    fusion_locked: bool = False,
+    warning: bool = False,
     x_offset_m: float = 0.0,
     center_x_m_override: float | None = None,
     center_z_m_offset: float = 0.0,
@@ -2910,6 +3019,8 @@ def vehicle_box(
         cut_in=cut_in,
         primary=primary,
         annotate=annotate,
+        fusion_locked=fusion_locked,
+        warning=warning,
         model_key=model_key,
     )
 
@@ -3861,6 +3972,18 @@ def build_cluster_scene(
                 cut_in=detected.cut_in,
                 primary=detected.primary,
                 annotate=vehicle_badge_has_special_info(detected),
+                fusion_locked=detected_vehicle_is_fusion_locked(detected),
+                warning=(
+                    detected.cut_in
+                    or (
+                        detected.absolute_speed_kph is not None
+                        and detected.absolute_speed_kph <= -RADAR_MOVING_VEHICLE_MIN_SPEED_KPH
+                    )
+                    or (
+                        detected.lateral_speed_mps is not None
+                        and abs(detected.lateral_speed_mps) >= RADAR_CROSS_TRAFFIC_MIN_LATERAL_SPEED_MPS
+                    )
+                ),
                 center_x_m_override=detected.lateral_m + relative_scene_x_offset_m,
                 center_z_m_offset=DETECTED_VEHICLE_DISPLAY_HEIGHT_OFFSET_M,
                 model_key=detected.radar_track_id if detected.radar_track_id is not None else -1,

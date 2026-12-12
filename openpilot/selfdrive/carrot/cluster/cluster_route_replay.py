@@ -106,6 +106,10 @@ class DbcSignalSpec:
 
 
 MODEL_LEAD_MIN_PROB = 0.50
+# Matches VISION_LEAD_MIN_PROB in carrot/radar_motion/primary.py: below it a
+# radarState lead is radar-only (modelProb is published as 0.03 there), at or
+# above it the vision model corroborates the radar track.
+FUSION_LEAD_MIN_MODEL_PROB = 0.40
 RADAR_POINT_STALE_S = 0.25
 CORNER_DETECTION_STALE_S = 0.8
 RADAR_MIN_LONGITUDINAL_M = 0.0
@@ -2302,6 +2306,7 @@ class RouteLogParser:
                     primary=True,
                     ttc_s=ttc_from_relative_speed(d_rel, relative_speed_mps),
                     radar_track_id=track_id,
+                    fusion_locked=lead_is_fusion_locked(lead),
                 )
             )
         for lead in recorded_cutin_leads:
@@ -2344,6 +2349,7 @@ class RouteLogParser:
                     primary=True,
                     ttc_s=ttc_from_relative_speed(d_rel, relative_speed_mps),
                     radar_track_id=track_id,
+                    fusion_locked=lead_is_fusion_locked(lead),
                 )
             )
         self.radar_detections = tuple(detections)
@@ -5291,6 +5297,13 @@ def finite_float(value: Any) -> float | None:
 def safe_optional_float(obj: Any, name: str) -> float | None:
     value = safe_float(obj, name, math.nan)
     return None if math.isnan(value) else value
+
+
+def lead_is_fusion_locked(lead: Any) -> bool:
+    """A radarState lead locked by both radar and the vision model."""
+    return bool(safe_get(lead, "radar", False)) and safe_float(
+        lead, "modelProb", 0.0,
+    ) >= FUSION_LEAD_MIN_MODEL_PROB
 
 
 def tpms_info_from_car_state(car_state: Any) -> TpmsInfo:
