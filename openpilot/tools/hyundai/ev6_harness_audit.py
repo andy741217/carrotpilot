@@ -9,6 +9,7 @@ import zstandard
 
 from opendbc.can import CANParser
 from opendbc.car.can_definitions import CanData
+from opendbc.car.hyundai.ev6_adrv import ADRV_CLUSTER_ADDRESS, ADRV_CLUSTER_LENGTH, apply_lane_curvature
 from opendbc.car.hyundai.hyundaicanfd import CanBus, hkg_can_fd_checksum
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.values import CAR, HyundaiFlags
@@ -22,6 +23,7 @@ def inspect(path: Path) -> dict:
 
   counts = Counter()
   adrv_counts = Counter()
+  adrv_templates = []
   packets = []
   unknown_events = can_events = 0
   for event in log.Event.read_multiple_bytes(data):
@@ -33,18 +35,20 @@ def inspect(path: Path) -> dict:
       continue
     if service == 'sendcan' and event.valid:
       for frame in event.sendcan:
-        if frame.address == 0x1ea and len(frame.dat) == 32:
+        if frame.address == ADRV_CLUSTER_ADDRESS and len(frame.dat) == ADRV_CLUSTER_LENGTH:
           adrv_counts['host_tx', frame.src] += 1
     if service != 'can' or not event.valid:
       continue
     can_events += 1
     received = []
     for frame in event.can:
-      if frame.address == 0x1ea and len(frame.dat) == 32:
+      if frame.address == ADRV_CLUSTER_ADDRESS and len(frame.dat) == ADRV_CLUSTER_LENGTH:
         data_bytes = bytearray(frame.dat)
         adrv_counts['recorded_can', frame.src] += 1
         if int.from_bytes(data_bytes[:2], 'little') != hkg_can_fd_checksum(frame.address, None, data_bytes):
           adrv_counts['checksum_mismatch', frame.src] += 1
+        elif 0 <= frame.src <= 2:
+          adrv_templates.append((frame.src, bytes(frame.dat)))
       # Exclude forwarded frames and TX echoes from the receive fingerprint.
       if 0 <= frame.src <= 2:
         counts[frame.src, frame.address, len(frame.dat)] += 1
@@ -87,6 +91,21 @@ def inspect(path: Path) -> dict:
   relevant = (0x50, 0x110, 0x12a, 0x1a0, 0x161, 0x162, 0x165, 0x16a, 0x1ea, 0x1cf, 0x1aa, 0x3c1)
   acan = cases[0]['buses']['acan']
   group1_counts = {hex(address): counts[acan, address, 32] for address in range(0x210, 0x220)}
+  camera = cases[0]['buses']['camera']
+  adrv_replay = Counter()
+  for bus, template in adrv_templates:
+    if bus != camera:
+      continue
+    adrv_replay['templates'] += 1
+    for angle, fields in ((-18.0, 0x15), (0.0, 0), (18.0, 6)):
+      payload = apply_lane_curvature(template, angle)
+      if (payload[2:26] != template[2:26] or payload[27:] != template[27:]
+          or payload[26] & 0xe0 != template[26] & 0xe0 or payload[26] & 0x1f != fields):
+        raise ValueError('EV6 ADRV curvature encoding changed fields outside its mask')
+      if int.from_bytes(payload[:2], 'little') != hkg_can_fd_checksum(ADRV_CLUSTER_ADDRESS, None, bytearray(payload)):
+        raise ValueError('Invalid EV6 ADRV replay checksum')
+      adrv_replay['verified_payloads'] += 1
+
   corner_addresses = range(0x180, 0x185)
   corner_counts = Counter()
   if all(counts[acan, address, 32] for address in corner_addresses):
@@ -102,6 +121,7 @@ def inspect(path: Path) -> dict:
           if signals[prefix + 'QUAL_LEVEL'] > 0:
             corner_counts['slots_with_quality'] += 1
   return {
+    'adrv_curvature_replay': dict(adrv_replay),
     'adrv_0x1ea': [{'source': source, 'bus': bus, 'frames': count}
                    for (source, bus), count in sorted(adrv_counts.items())],
     'corner_radar_replay': dict(corner_counts),
