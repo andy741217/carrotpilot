@@ -1122,8 +1122,12 @@ def _normalize_cluster_corner_objects(values, *, ccnc=False):
       values[key] = 3
 
 
-def _fill_ev6_side_objects(values, radar_state):
+EV6_SIDE_OBJECT_HOLD_NS = 200_000_000
+
+
+def _fill_ev6_side_objects(values, radar_state, held_objects, now_nanos):
   if radar_state is None:
+    held_objects.clear()
     return
 
   for side, leads in (("L", radar_state.leadsLeft), ("R", radar_state.leadsRight)):
@@ -1136,6 +1140,7 @@ def _fill_ev6_side_objects(values, radar_state):
       distance = f"{prefix}_DETECT_DISTANCE"
       lateral = f"{prefix}_DETECT_LATERAL"
       if values[detect] or values[distance]:
+        held_objects.pop(prefix, None)
         continue
 
       # Stable corner radar track IDs start at 1000. A clipped zero from
@@ -1148,9 +1153,18 @@ def _fill_ev6_side_objects(values, radar_state):
       )
       lead = min(candidates, key=lambda lead: abs(lead.dRel), default=None)
       if lead is not None:
-        values[detect] = 1
-        values[distance] = abs(lead.dRel)
-        values[lateral] = abs(lead.yRel)
+        geometry = (abs(lead.dRel), abs(lead.yRel))
+        if now_nanos is not None:
+          held_objects[prefix] = (now_nanos, geometry)
+      else:
+        last = held_objects.get(prefix)
+        if last is None or now_nanos is None or not 0 <= now_nanos - last[0] < EV6_SIDE_OBJECT_HOLD_NS:
+          held_objects.pop(prefix, None)
+          continue
+        _, geometry = last
+
+      values[detect] = 1
+      values[distance], values[lateral] = geometry
 
 
 def _convert_ccnc_front_box_to_car(values):
@@ -1388,6 +1402,12 @@ def create_ccnc_messages(CP, packer, CAN, frame, CC, CS, hud_control,
   lane_line_check = create_ccnc_messages._lane_line_check
   cluster_display = create_ccnc_messages._cluster_display
   car = getattr(CP, "carFingerprint", None)
+  ev6_side_display = cluster_display and enable_corner_radar > 0 and car in (CAR.KIA_EV6, CAR.KIA_EV6_PE) and CS.out.canValid
+  if ev6_side_display:
+    if not hasattr(CS, "ev6_side_display_objects"):
+      CS.ev6_side_display_objects = {}
+  elif hasattr(CS, "ev6_side_display_objects"):
+    CS.ev6_side_display_objects.clear()
   desire, _ = _get_desire_and_lane_changing(md)
 
   if CP.flags & HyundaiFlags.CAMERA_SCC.value:
@@ -1671,8 +1691,8 @@ def create_ccnc_messages(CP, packer, CAN, frame, CC, CS, hud_control,
         if ev6_cluster:
           _apply_ev6_lane_change_animation(values, CS, lat_active, md, now_nanos)
         _normalize_cluster_corner_objects(values)
-        if cluster_display and enable_corner_radar > 0 and car in (CAR.KIA_EV6, CAR.KIA_EV6_PE) and CS.out.canValid:
-          _fill_ev6_side_objects(values, getattr(CS, "radarState", None))
+        if ev6_side_display:
+          _fill_ev6_side_objects(values, getattr(CS, "radarState", None), CS.ev6_side_display_objects, now_nanos)
 
         ret.append(packer.make_can_msg("ADRV_0x1ea", CAN.ECAN, values, rx_counter = rx_counter))
 
