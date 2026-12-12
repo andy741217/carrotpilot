@@ -51,6 +51,7 @@ def inspect(path: Path) -> dict:
     cases.append({
       'requested_openpilot_longitudinal': alpha_long,
       'openpilot_longitudinal': cp.openpilotLongitudinalControl,
+      'radar_unavailable': cp.radarUnavailable,
       'camera_scc': bool(cp.flags & HyundaiFlags.CANFD_CAMERA_SCC),
       'sunnypilot_ccnc': bool(cp_sp.flags & HyundaiFlagsSP.CCNC),
       'lka_steering': bool(cp.flags & HyundaiFlags.CANFD_LKA_STEER_MSG),
@@ -58,7 +59,14 @@ def inspect(path: Path) -> dict:
       'safety': [{'model': str(config.safetyModel), 'param': config.safetyParam} for config in cp.safetyConfigs],
     })
   relevant = (0x50, 0x110, 0x12a, 0x1a0, 0x161, 0x162, 0x165, 0x16a, 0x1ea, 0x1cf, 0x1aa, 0x3c1)
+  acan = cases[0]['buses']['acan']
+  group1_counts = {hex(address): counts[acan, address, 32] for address in range(0x210, 0x220)}
   return {
+    'front_radar': {
+      'group1_bus': acan,
+      'group1_32_byte_frames_by_address': group1_counts,
+      'legacy_track_frames': sum(count for (_, address, _), count in counts.items() if 0x500 <= address <= 0x51f),
+    },
     'received_can_events': can_events,
     'events_unknown_to_schema': unknown_events,
     'observed_frames': [{'bus': bus, 'address': hex(address), 'length': length, 'count': count}
