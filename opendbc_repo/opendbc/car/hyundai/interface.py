@@ -211,6 +211,11 @@ class CarInterface(CarInterfaceBase):
       if 0x53E in fingerprint[2]:
         ret.flags |= HyundaiFlagsSP.HAS_LKAS12.value
 
+    if (candidate == CAR.KIA_EV6 and stock_cp.flags & HyundaiFlags.EV6_FRONT_RADAR
+        and CAN.ECAN == 0 and CAN.CAM == 2 and not lka_steering and not ret.flags & HyundaiFlagsSP.CCNC
+        and fingerprint[CAN.ECAN].get(0x125) == 16):
+      stock_cp.safetyConfigs[-1].safetyParam |= HyundaiSafetyFlags.EV6_ADRV_CLUSTER.value
+
     if ret.flags & HyundaiFlagsSP.CCNC and not lka_steering:
       ret.safetyParam |= HyundaiSafetyFlagsSP.CCNC
 

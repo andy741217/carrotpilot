@@ -200,6 +200,7 @@ static void can_rx(uint8_t can_number) {
     mpu_safety_open();
     int bus_fwd_num = safety_fwd_hook(bus_number, to_push.addr);
     safety_rx_invalid += safety_rx_hook(&to_push) ? 0U : 1U;
+    hyundai_ev6_adrv_observe(&to_push, microsecond_timer_get());
     mpu_safety_close();
     if (bus_fwd_num >= 0) {
       CANPacket_t to_send;
@@ -212,6 +213,9 @@ static void can_rx(uint8_t can_number) {
       to_send.bus = to_push.bus;
       to_send.data_len_code = to_push.data_len_code;
       (void)memcpy(to_send.data, to_push.data, dlc_to_len[to_push.data_len_code]);
+      mpu_safety_open();
+      hyundai_ev6_adrv_update_forward(&to_send, bus_fwd_num, microsecond_timer_get());
+      mpu_safety_close();
       can_set_checksum(&to_send);
 
       can_send(&to_send, bus_fwd_num, true);

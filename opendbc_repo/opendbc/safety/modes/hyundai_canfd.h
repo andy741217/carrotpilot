@@ -68,6 +68,52 @@ static uint32_t hyundai_canfd_get_checksum(const CANPacket_t *msg) {
   return chksum;
 }
 
+#define HYUNDAI_PARAM_CANFD_EV6_ADRV_CLUSTER 1024U
+
+static bool hyundai_ev6_adrv_angle_valid;
+static uint32_t hyundai_ev6_adrv_angle_ts;
+static uint8_t hyundai_ev6_adrv_curvature;
+
+static bool hyundai_ev6_adrv_enabled(void) {
+  return (safety_setup.current_safety_mode == SAFETY_HYUNDAI_CANFD) &&
+         GET_FLAG(safety_setup.current_safety_param, HYUNDAI_PARAM_CANFD_EV6_ADRV_CLUSTER) &&
+         safety_setup.hyundai_camera_scc && safety_setup.hyundai_longitudinal &&
+         !safety_setup.hyundai_canfd_lka_steer_msg && !safety_setup.hyundai_ccnc;
+}
+
+static inline void hyundai_ev6_adrv_observe(const CANPacket_t *msg, uint32_t now) {
+  if (hyundai_ev6_adrv_enabled() && msg_matches(msg, 0x125U, 0U) && !msg->extended && (GET_LEN(msg) == 16U)) {
+    hyundai_ev6_adrv_angle_valid = hyundai_canfd_get_checksum(msg) == (hyundai_common_canfd_compute_checksum(msg) ^ 0x041DU);
+    if (hyundai_ev6_adrv_angle_valid) {
+      int angle = to_signed(GET_BYTES_LE(msg, 3, 2), 16);
+      unsigned int magnitude = (unsigned int)(angle < 0 ? -angle : angle);
+      unsigned int steps = magnitude / 30U;
+      unsigned int remainder = magnitude % 30U;
+      // Match the host encoder's round-to-nearest, ties-to-even rule.
+      if ((remainder > 15U) || ((remainder == 15U) && ((steps % 2U) != 0U))) {
+        steps++;
+      }
+      steps = steps > 15U ? 15U : steps;
+      hyundai_ev6_adrv_curvature = (angle < 0 && steps > 0U) ? (uint8_t)(steps + 15U) : (uint8_t)steps;
+      hyundai_ev6_adrv_angle_ts = now;
+    }
+  }
+}
+
+static inline void hyundai_ev6_adrv_update_forward(CANPacket_t *msg, int destination_bus, uint32_t now) {
+  if (hyundai_ev6_adrv_enabled() && (destination_bus == 0) && msg_matches(msg, 0x1EAU, 2U) &&
+      !msg->extended && (GET_LEN(msg) == 32U)) {
+    hyundai_ev6_adrv_angle_valid = hyundai_ev6_adrv_angle_valid && ((now - hyundai_ev6_adrv_angle_ts) <= 100000U);
+    if (safety.controls_allowed && hyundai_ev6_adrv_angle_valid &&
+        (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg))) {
+      msg->data[26] = (msg->data[26] & 0xE0U) | hyundai_ev6_adrv_curvature;
+      uint32_t crc = hyundai_common_canfd_compute_checksum(msg);
+      msg->data[0] = (uint8_t)crc;
+      msg->data[1] = (uint8_t)(crc >> 8U);
+    }
+  }
+}
+
 static void hyundai_canfd_rx_hook(const CANPacket_t *msg) {
   const unsigned pt_bus = safety_setup.hyundai_canfd_lka_steer_msg ? 1U : 0U;
   const unsigned int scc_bus = safety_setup.hyundai_camera_scc ? 2U : pt_bus;
@@ -219,6 +265,7 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
 }
 
 static safety_config hyundai_canfd_init(uint16_t param) {
+  hyundai_ev6_adrv_angle_valid = false;
   const uint16_t HYUNDAI_PARAM_CANFD_LKA_STEER_MSG_ALT = 128;
   const uint16_t HYUNDAI_PARAM_CANFD_ALT_BUTTONS = 32;
 
