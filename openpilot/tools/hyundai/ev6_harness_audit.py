@@ -10,6 +10,7 @@ import zstandard
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.interface import CarInterface
 from opendbc.car.hyundai.values import CAR, HyundaiFlags
+from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
 from openpilot.cereal import log
 
 
@@ -45,11 +46,13 @@ def inspect(path: Path) -> dict:
   cases = []
   for alpha_long in (False, True):
     cp = CarInterface.get_params(CAR.KIA_EV6, fingerprint, [], alpha_long, False, False)
+    cp_sp = CarInterface.get_params_sp(cp, CAR.KIA_EV6, fingerprint, [], alpha_long, False, False)
     buses = CanBus(cp)
     cases.append({
       'requested_openpilot_longitudinal': alpha_long,
       'openpilot_longitudinal': cp.openpilotLongitudinalControl,
       'camera_scc': bool(cp.flags & HyundaiFlags.CANFD_CAMERA_SCC),
+      'sunnypilot_ccnc': bool(cp_sp.flags & HyundaiFlagsSP.CCNC),
       'lka_steering': bool(cp.flags & HyundaiFlags.CANFD_LKA_STEER_MSG),
       'buses': {'ecan': buses.ECAN, 'acan': buses.ACAN, 'camera': buses.CAM},
       'safety': [{'model': str(config.safetyModel), 'param': config.safetyParam} for config in cp.safetyConfigs],

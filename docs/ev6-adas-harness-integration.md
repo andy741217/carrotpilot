@@ -41,16 +41,19 @@ SP safety modes.
   results. Verify stock cruise first and test alpha longitudinal separately.
 - **Carrot instrument cluster.** The recorded EV6 uses the ADRV display path.
   Instrument messages depend on Carrot template decoding, counters and
-  firmware forwarding. The presence of a Camera SCC flag alone does not
-  establish ownership or replacement behavior for those messages.
+  firmware forwarding. This capture includes ADRV 0x1ea on the camera bus.
+  Sunnypilot recognizes Camera SCC, but does not set its CCNC flag because
+  the capture does not include its expected 0x161/0x162 pair.
 - **Corner radar and radar tracks.** The Carrot DBCs and track outputs need to
   be mapped to sunnypilot's radar interface before they can feed production
   planning. Validate decoded readings and freshness before any lead-selection
   changes.
-- **ATC and Panda/SPAS.** Carrot navigation and model indicator policies,
-  driver override, lamp feedback and the Panda output state machine are
-  separate from harness detection. Their interfaces and safety expectations
-  require dedicated integration and verification.
+- **Navigation ATC.** If brought over, integrate route guidance separately
+  from physical indicator output. Preserve sunnypilot's existing indicator
+  behavior.
+
+Carrot's Panda/SPAS automatic indicator output is outside this branch's
+scope. The recorded indicator settings describe the reference vehicle.
 
 The branch currently contains the passive audit only. Acceptance requires
 host and Panda safety tests plus parked device verification. The capture
