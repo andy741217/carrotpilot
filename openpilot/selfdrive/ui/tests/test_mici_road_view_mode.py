@@ -1,5 +1,7 @@
 """Exercise the real C4 mode/render methods without native display dependencies."""
 import ast
+import math
+import re
 from enum import Enum
 from pathlib import Path
 from types import SimpleNamespace
@@ -246,3 +248,65 @@ def test_navigation_page_sits_between_road_and_debug():
   calls = [node.func.attr for node in ast.walk(render)
            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)]
   assert calls.index("_update_navigation_page") < calls.index("_render")
+
+
+def _navigation_label(primary, maneuver_type, modifier, distance=178.0):
+  tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+  func = next(node for node in tree.body
+              if isinstance(node, ast.FunctionDef) and node.name == "navigation_instruction_zh_tw")
+  namespace = {"math": math, "re": re}
+  exec(compile(ast.fix_missing_locations(ast.Module(body=[func], type_ignores=[])), str(SOURCE), "exec"), namespace)
+  instruction = SimpleNamespace(maneuverPrimaryText=primary, maneuverType=maneuver_type,
+                                maneuverModifier=modifier, maneuverDistance=distance)
+  return namespace["navigation_instruction_zh_tw"](instruction)
+
+
+@pytest.mark.parametrize("primary,maneuver_type,modifier,expected", (
+  # Road name gains the turn direction instead of discarding it.
+  ("中正路 / 226", "turn", "right", "178 公尺　右轉 中正路 / 226"),
+  ("中正路", "turn", "left", "178 公尺　左轉 中正路"),
+  ("中正路", "turn", "slight left", "178 公尺　靠左 中正路"),
+  ("中正路", "turn", "sharp right", "178 公尺　大幅右轉 中正路"),
+  ("中正路", "turn", "uturn", "178 公尺　迴轉 中正路"),
+  ("中正路", "continue", "straight", "178 公尺　直行 中正路"),
+  ("中正路", "end of road", "left", "178 公尺　左轉 中正路"),
+  ("中正路", "fork", "slight right", "178 公尺　右側分岔 中正路"),
+  ("中正路", "off ramp", "left", "178 公尺　左側出口 中正路"),
+  ("中正路", "on ramp", "slight right", "178 公尺　駛入匝道 中正路"),
+  ("中正路", "merge", "slight left", "178 公尺　匯入車道 中正路"),
+  ("中正路", "roundabout", "slight right", "178 公尺　進入圓環 中正路"),
+  ("中正路", "exit rotary", "right", "178 公尺　離開圓環 中正路"),
+  ("中正路226號", "arrive", "straight", "178 公尺　抵達 中正路226號"),
+  # No usable road name: direction phrase only, as before.
+  ("", "turn", "right", "178 公尺　右轉"),
+  ("우회전", "turn", "right", "178 公尺　右轉"),
+  ("", "arrive", "straight", "178 公尺　抵達目的地"),
+  ("", "invalid", "", "178 公尺　依導航路線行駛"),
+  # Upstream already replaced the text with a direction phrase: no doubling.
+  ("右轉", "turn", "right", "178 公尺　右轉"),
+  ("靠左", "fork", "slight left", "178 公尺　靠左"),
+  ("左側出口", "off ramp", "left", "178 公尺　左側出口"),
+  ("右轉 中正路", "turn", "right", "178 公尺　右轉 中正路"),
+  # Unknown maneuver or notification: keep the source text as-is.
+  ("中正路", "invalid", "", "178 公尺　中正路"),
+  ("中正路", "", "", "178 公尺　中正路"),
+  ("前方施工", "notification", "straight", "178 公尺　前方施工"),
+))
+def test_navigation_label_includes_turn_direction(primary, maneuver_type, modifier, expected):
+  assert _navigation_label(primary, maneuver_type, modifier) == expected
+
+
+def test_navigation_label_without_finite_distance():
+  assert _navigation_label("中正路", "turn", "right", distance=math.inf) == "右轉 中正路"
+
+
+def test_navigation_label_chars_are_in_font_atlas():
+  tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+  func = next(node for node in tree.body
+              if isinstance(node, ast.FunctionDef) and node.name == "navigation_instruction_zh_tw")
+  label_chars = {char for node in ast.walk(func) if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                 for char in node.value if "\u4e00" <= char <= "\u9fff"}
+  fonts = ast.parse((SOURCE.parents[3] / "assets" / "fonts" / "process.py").read_text(encoding="utf-8"))
+  atlas = next(node.value.value for node in fonts.body if isinstance(node, ast.Assign)
+               and any(isinstance(target, ast.Name) and target.id == "C4_NAVIGATION_CHARS" for target in node.targets))
+  assert label_chars <= set(atlas)

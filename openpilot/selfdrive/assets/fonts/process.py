@@ -14,7 +14,7 @@ EXTRA_CHARS = "–‑✓×°§•X⚙✕◀▶✔⌫⇧␣○●↳çêüñ–�
 UNIFONT_LANGUAGES = {"th", "zh-CHT", "zh-CHS", "ko", "ja"}
 KR_FONTS = {"KaiGenGothicKR-Bold"}
 # The C4 map panel uses these fixed Traditional Chinese labels outside gettext.
-C4_NAVIGATION_CHARS = "導航地圖暫時無法顯示　公尺左右轉靠大幅直行迴抵達目的進入離開圓環匯車道依路線駛"
+C4_NAVIGATION_CHARS = "導航地圖暫時無法顯示　公尺左右轉靠大幅直行迴抵達目的進入離開圓環匯車道依路線駛側分岔出口匝提醒"
 
 C4_INDICATOR_CHARS = '一不中亮他件位作側偵備傳入內其到前功動即反右合向周回型始完將對導左已度彎待徑成或手持接控換操收效斷方明時更未束條模次求測準無燈牙盲相確符等結維線置能與航藍裝認請變距路車輸轉近返送速逾道遙邊閉開間關雙離靠駕駛點'
 

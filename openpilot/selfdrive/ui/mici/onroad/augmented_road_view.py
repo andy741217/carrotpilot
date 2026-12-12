@@ -43,18 +43,41 @@ DEFAULT_DEVICE_CAMERA = DEVICE_CAMERAS["tici", "ar0231"]
 
 def navigation_instruction_zh_tw(instruction):
   primary = instruction.maneuverPrimaryText.strip()
+  maneuver_type = instruction.maneuverType
+  modifier = instruction.maneuverModifier
+  directions = {
+    "left": "左轉", "right": "右轉", "slight left": "靠左", "slight right": "靠右",
+    "sharp left": "大幅左轉", "sharp right": "大幅右轉",
+    "straight": "直行", "uturn": "迴轉",
+  }
+  side = "左" if modifier.endswith("left") else "右" if modifier.endswith("right") else None
+  types = {"arrive": "抵達目的地", "roundabout": "進入圓環", "rotary": "進入圓環",
+           "exit roundabout": "離開圓環", "exit rotary": "離開圓環", "merge": "匯入車道",
+           "on ramp": "駛入匝道", "notification": "導航提醒"}
+  if maneuver_type == "fork" and side:
+    phrase = side + "側分岔"
+  elif maneuver_type == "off ramp" and side:
+    phrase = side + "側出口"
+  else:
+    phrase = types.get(maneuver_type) or directions.get(modifier)
+
   if not primary or re.search(r"[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]", primary):
-    directions = {
-      "left": "左轉", "right": "右轉", "slight left": "靠左", "slight right": "靠右",
-      "sharp left": "大幅左轉", "sharp right": "大幅右轉",
-      "straight": "直行", "uturn": "迴轉",
-    }
-    types = {"arrive": "抵達目的地", "roundabout": "進入圓環", "rotary": "進入圓環",
-             "exit roundabout": "離開圓環", "exit rotary": "離開圓環", "merge": "匯入車道"}
-    primary = types.get(instruction.maneuverType) or directions.get(instruction.maneuverModifier)
-    primary = primary or "依導航路線行駛"
+    # No usable road name: the direction phrase is the whole label.
+    text = phrase or "依導航路線行駛"
+  elif phrase is None or maneuver_type == "notification":
+    # Unknown maneuver, or a notification whose text already says it all:
+    # keep the source text rather than inventing a direction.
+    text = primary
+  elif primary in {*directions.values(), *types.values(), "左側分岔", "右側分岔",
+                   "左側出口", "右側出口", "依導航路線行駛"} or primary.startswith((phrase + " ", phrase + "　")):
+    # Upstream already replaced the text with a direction phrase.
+    text = primary
+  elif maneuver_type == "arrive":
+    text = f"抵達 {primary}"
+  else:
+    text = f"{phrase} {primary}"
   distance = instruction.maneuverDistance
-  return f"{max(0., distance):.0f} 公尺　{primary}" if math.isfinite(distance) else primary
+  return f"{max(0., distance):.0f} 公尺　{text}" if math.isfinite(distance) else text
 
 
 class NavigationPane:
