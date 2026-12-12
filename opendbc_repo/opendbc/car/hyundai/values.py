@@ -150,6 +150,7 @@ class HyundaiFlags(IntFlag):
   ALT_LIMITS_2 = 2 ** 26
 
   HAS_BSM = 2 ** 27  # blind spot monitoring
+  EV6_FRONT_RADAR = 2 ** 28
 
 
 @dataclass

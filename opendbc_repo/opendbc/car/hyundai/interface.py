@@ -1,7 +1,7 @@
 from opendbc.car import Bus, get_safety_config, structs, uds
 from opendbc.car.hyundai.hyundaicanfd import CanBus
 from opendbc.car.hyundai.values import HyundaiFlags, CAR, DBC, HyundaiSafetyFlags
-from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR
+from opendbc.car.hyundai.radar_interface import EV6_FRONT_RADAR_ADDRESSES, RADAR_START_ADDR
 from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.disable_ecu import disable_ecu
 from opendbc.car.hyundai.carcontroller import CarController
@@ -134,6 +134,11 @@ class CarInterface(CarInterfaceBase):
 
     ret.radarUnavailable = RADAR_START_ADDR not in fingerprint[1] or Bus.radar not in DBC[ret.carFingerprint]
     ret.openpilotLongitudinalControl = alpha_long and ret.alphaLongitudinalAvailable
+    if (ret.openpilotLongitudinalControl and candidate == CAR.KIA_EV6 and ret.flags & HyundaiFlags.CANFD_CAMERA_SCC
+        and fingerprint[CAN.CAM].get(0x1ea) == 32
+        and all(fingerprint[CAN.ACAN].get(addr) == 32 for addr in EV6_FRONT_RADAR_ADDRESSES)):
+      ret.flags |= HyundaiFlags.EV6_FRONT_RADAR.value
+      ret.radarUnavailable = False
     ret.pcmCruise = not ret.openpilotLongitudinalControl
     ret.longitudinalActuatorDelay = 0.5
 
