@@ -73,6 +73,16 @@ static uint32_t hyundai_canfd_get_checksum(const CANPacket_t *msg) {
 static bool hyundai_ev6_adrv_angle_valid;
 static uint32_t hyundai_ev6_adrv_angle_ts;
 static uint8_t hyundai_ev6_adrv_curvature;
+static uint8_t hyundai_ev6_adrv_lane_change;
+static uint32_t hyundai_ev6_adrv_lane_change_ts;
+
+typedef struct {
+  uint16_t distance;
+  uint8_t lateral;
+  uint32_t ts;
+} HyundaiEv6CornerDisplay;
+
+static HyundaiEv6CornerDisplay hyundai_ev6_corner[5][2];
 
 static bool hyundai_ev6_adrv_enabled(void) {
   return (safety_setup.current_safety_mode == SAFETY_HYUNDAI_CANFD) &&
@@ -81,7 +91,79 @@ static bool hyundai_ev6_adrv_enabled(void) {
          !safety_setup.hyundai_canfd_lka_steer_msg && !safety_setup.hyundai_ccnc;
 }
 
+static inline void hyundai_ev6_adrv_set_lane_change(uint16_t direction, uint32_t now) {
+  if (hyundai_ev6_adrv_enabled()) {
+    hyundai_ev6_adrv_lane_change_ts = now;
+    hyundai_ev6_adrv_lane_change = (direction == 3U || direction == 4U) ? (uint8_t)direction : 0U;
+  }
+}
+
+static void hyundai_ev6_adrv_observe_corner(const CANPacket_t *msg, uint32_t now) {
+  const unsigned int index = msg->addr - 0x180U;
+  hyundai_ev6_corner[index][0].distance = 0U;
+  hyundai_ev6_corner[index][1].distance = 0U;
+  if (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg)) {
+    for (unsigned int slot = 0U; slot < 2U; slot++) {
+      const unsigned int offset = slot * 16U;
+      const unsigned int distance = GET_BYTES_LE(msg, 8 + offset, 2) & 0x1FFFU;
+      const int lateral = (int)((GET_BYTES_LE(msg, 9 + offset, 3) >> 6U) & 0xFFFU) - 2048;
+      const unsigned int abs_lateral = (unsigned int)(lateral < 0 ? -lateral : lateral);
+      const unsigned int quality = msg->data[3U + offset] & 0x7FU;
+      const unsigned int speed = (GET_BYTES_LE(msg, 11 + offset, 3) >> 3U) & 0xFFFU;
+      if ((quality > 0U) && (quality <= 100U) && (speed > 20U) &&
+          (distance > 4U) && (distance <= 1200U) && (abs_lateral >= 28U) && (abs_lateral <= 126U)) {
+        HyundaiEv6CornerDisplay *object = &hyundai_ev6_corner[index][slot];
+        object->distance = (uint16_t)((distance + 1U) / 2U);
+        object->lateral = (uint8_t)((abs_lateral + 1U) / 2U);
+        // Bit 7 identifies the right side. The magnitude uses only bits 0–6.
+        if (lateral < 0) {
+          object->lateral |= 0x80U;
+        }
+        object->ts = now;
+      }
+    }
+  }
+}
+
+static void hyundai_ev6_adrv_render_corner(CANPacket_t *msg, uint32_t now) {
+  for (unsigned int side = 0U; side < 2U; side++) {
+    HyundaiEv6CornerDisplay nearest = {0};
+    for (unsigned int index = 0U; index < 5U; index++) {
+      for (unsigned int slot = 0U; slot < 2U; slot++) {
+        HyundaiEv6CornerDisplay *object = &hyundai_ev6_corner[index][slot];
+        if ((now - object->ts) > 100000U) {
+          object->distance = 0U;
+        }
+        if ((object->distance != 0U) && ((object->lateral >> 7U) == side) &&
+            ((nearest.distance == 0U) || (object->distance < nearest.distance))) {
+          nearest = *object;
+        }
+      }
+    }
+
+    // Preserve any front object already populated by the OEM cluster message.
+    if ((nearest.distance != 0U) && (side == 0U) &&
+        ((GET_BYTES_LE(msg, 5, 3) & 0x1FFC0U) == 0U) && ((msg->data[9] & 7U) == 0U)) {
+      msg->data[5] |= (uint8_t)(nearest.distance << 6U);
+      msg->data[6] = (uint8_t)(nearest.distance >> 2U);
+      msg->data[7] |= (uint8_t)(nearest.distance >> 10U);
+      msg->data[8] = (msg->data[8] & 0x80U) | (nearest.lateral & 0x7FU);
+      msg->data[9] |= 1U;
+    } else if ((nearest.distance != 0U) && (side == 1U) &&
+               ((GET_BYTES_LE(msg, 9, 2) & 0x3FF8U) == 0U) && ((msg->data[12] & 7U) == 0U)) {
+      msg->data[9] |= (uint8_t)(nearest.distance << 3U);
+      msg->data[10] |= (uint8_t)(nearest.distance >> 5U);
+      msg->data[11] = (msg->data[11] & 0x80U) | (nearest.lateral & 0x7FU);
+      msg->data[12] |= 1U;
+    }
+  }
+}
+
 static inline void hyundai_ev6_adrv_observe(const CANPacket_t *msg, uint32_t now) {
+  if (hyundai_ev6_adrv_enabled() && !msg->extended && (GET_LEN(msg) == 32U) &&
+      (msg->bus == 1U) && (msg->addr >= 0x180U) && (msg->addr <= 0x184U)) {
+    hyundai_ev6_adrv_observe_corner(msg, now);
+  }
   if (hyundai_ev6_adrv_enabled() && msg_matches(msg, 0x125U, 0U) && !msg->extended && (GET_LEN(msg) == 16U)) {
     hyundai_ev6_adrv_angle_valid = hyundai_canfd_get_checksum(msg) == (hyundai_common_canfd_compute_checksum(msg) ^ 0x041DU);
     if (hyundai_ev6_adrv_angle_valid) {
@@ -107,6 +189,13 @@ static inline void hyundai_ev6_adrv_update_forward(CANPacket_t *msg, int destina
     if (safety.controls_allowed && hyundai_ev6_adrv_angle_valid &&
         (hyundai_canfd_get_checksum(msg) == hyundai_common_canfd_compute_checksum(msg))) {
       msg->data[26] = (msg->data[26] & 0xE0U) | hyundai_ev6_adrv_curvature;
+      if ((now - hyundai_ev6_adrv_lane_change_ts) > 250000U) {
+        hyundai_ev6_adrv_lane_change = 0U;
+      }
+      if (((msg->data[4] & 7U) <= 2U) && ((msg->data[5] & 0x38U) == 0U) && ((msg->data[25] & 0xF0U) == 0U)) {
+        msg->data[5] |= (uint8_t)(hyundai_ev6_adrv_lane_change << 3U);
+      }
+      hyundai_ev6_adrv_render_corner(msg, now);
       uint32_t crc = hyundai_common_canfd_compute_checksum(msg);
       msg->data[0] = (uint8_t)crc;
       msg->data[1] = (uint8_t)(crc >> 8U);
@@ -266,6 +355,11 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
 
 static safety_config hyundai_canfd_init(uint16_t param) {
   hyundai_ev6_adrv_angle_valid = false;
+  hyundai_ev6_adrv_lane_change = 0U;
+  for (unsigned int index = 0U; index < 5U; index++) {
+    hyundai_ev6_corner[index][0].distance = 0U;
+    hyundai_ev6_corner[index][1].distance = 0U;
+  }
   const uint16_t HYUNDAI_PARAM_CANFD_LKA_STEER_MSG_ALT = 128;
   const uint16_t HYUNDAI_PARAM_CANFD_ALT_BUTTONS = 32;
 

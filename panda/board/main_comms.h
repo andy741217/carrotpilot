@@ -421,6 +421,14 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
         UNUSED(ret);
       }
       break;
+    // **** 0xfa: set EV6 ADRV display-only lane change direction
+    case 0xfa:
+      ENTER_CRITICAL();
+      mpu_safety_open();
+      hyundai_ev6_adrv_set_lane_change(req->param1, microsecond_timer_get());
+      mpu_safety_close();
+      EXIT_CRITICAL();
+      break;
     // **** 0xfc: set CAN FD non-ISO mode
     case 0xfc:
       if (req->param1 < PANDA_CAN_CNT) {

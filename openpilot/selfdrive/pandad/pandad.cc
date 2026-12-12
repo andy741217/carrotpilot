@@ -358,7 +358,7 @@ void pandad_run(Panda *panda) {
   std::thread send_thread(can_send_thread, panda, fake_send);
 
   RateKeeper rk("pandad", 100);
-  SubMaster sm({"selfdriveState", "deviceState", "selfdriveStateSP"});
+  SubMaster sm({"selfdriveState", "deviceState", "selfdriveStateSP", "carParams", "carState", "carControl", "modelV2"});
   PubMaster pm({"can", "pandaStates", "peripheralState"});
   PandaSafety panda_safety(panda);
   bool engaged = false;
@@ -386,6 +386,28 @@ void pandad_run(Panda *panda) {
       always_offroad = panda_safety.getOffroadMode();
       process_panda_state(panda, &pm, engaged, engaged_mads, is_onroad, spoofing_started, always_offroad);
       panda_safety.configureSafetyMode(is_onroad);
+      constexpr uint16_t EV6_ADRV_CLUSTER = 1024U;
+      auto safety_configs = sm["carParams"].getCarParams().getSafetyConfigs();
+      if (is_onroad && safety_configs.size() > 0 &&
+          (safety_configs[safety_configs.size() - 1].getSafetyParam() & EV6_ADRV_CLUSTER)) {
+        uint16_t direction = 0;
+        const uint64_t now = nanos_since_boot();
+        const auto model_time = sm["modelV2"].getLogMonoTime();
+        const auto car_state = sm["carState"].getCarState();
+        const auto meta = sm["modelV2"].getModelV2().getMeta();
+        if (engaged && sm.allAliveAndValid({"modelV2", "carState", "carControl"}) &&
+            sm["carControl"].getCarControl().getLatActive() && now >= model_time && now - model_time <= 200000000U &&
+            car_state.getCanValid() && !car_state.getSteeringPressed() && !car_state.getStockAeb() && !car_state.getStockFcw() &&
+            (meta.getLaneChangeState() == cereal::LaneChangeState::LANE_CHANGE_STARTING ||
+             meta.getLaneChangeState() == cereal::LaneChangeState::LANE_CHANGE_FINISHING)) {
+          if (meta.getLaneChangeDirection() == cereal::LaneChangeDirection::LEFT && !car_state.getLeftBlindspot()) {
+            direction = 3;
+          } else if (meta.getLaneChangeDirection() == cereal::LaneChangeDirection::RIGHT && !car_state.getRightBlindspot()) {
+            direction = 4;
+          }
+        }
+        panda->set_ev6_lane_change_display(direction);
+      }
     }
 
     // Send out peripheralState at 2Hz
