@@ -12,9 +12,30 @@ from openpilot.selfdrive.ui.mici.layouts.onboarding import OnboardingWindow
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.scroller import Scroller
 from openpilot.system.ui.lib.application import gui_app
+from openpilot.system.ui.lib.scroll_panel2 import ScrollState
 from openpilot.selfdrive.ui.mici.onroad.debug_plot import DebugPlot
 
 ONROAD_DELAY = 2.5  # seconds
+
+
+def navigation_page_scroll(active: bool, was_visible: bool, offset: float, page_width: float) -> tuple[float, bool]:
+  """Scroll adjustment when the navigation page appears or disappears.
+
+  Pages are [alerts, home, road, (navigation), debug], so the road page
+  sits at offset -2 * page_width. Inserting/removing navigation shifts the
+  debug page by one page; return an offset delta that keeps a user who is
+  on (or swiping past halfway to) debug in place, and flag a user left on
+  the vanished navigation page so they can be returned to the road page
+  instead of snapping onto debug.
+  """
+  if active == was_visible or page_width <= 0:
+    return 0.0, False
+  road_offset = -2 * page_width
+  if active:
+    return (-page_width if offset < road_offset - page_width / 2 else 0.0), False
+  if offset < road_offset - 1.5 * page_width:
+    return page_width, False
+  return 0.0, offset < road_offset - page_width / 2
 
 
 class MiciMainLayout(Scroller):
@@ -33,19 +54,24 @@ class MiciMainLayout(Scroller):
     self._alerts_layout = MiciOffroadAlerts()
     self._settings_layout = SettingsLayout()
     self._onroad_layout = AugmentedRoadView(bookmark_callback=self._on_bookmark_clicked)
+    self._navigation_layout = self._onroad_layout.navigation_layout
     self._debug_layout = DebugPlot()
     self._show_plot_mode = 0
     self._in_plot_mode = False
 
     # Initialize widget rects
-    for widget in (self._home_layout, self._settings_layout, self._alerts_layout, self._onroad_layout, self._debug_layout):
+    for widget in (self._home_layout, self._settings_layout, self._alerts_layout, self._onroad_layout,
+                   self._navigation_layout, self._debug_layout):
       # TODO: set parent rect and use it if never passed rect from render (like in Scroller)
       widget.set_rect(rl.Rectangle(0, 0, gui_app.width, gui_app.height))
 
+    # Swipe left from the road page to navigation (only present while a
+    # route is active), then on to debug; swipe right to go back.
     self._scroller.add_widgets([
       self._alerts_layout,
       self._home_layout,
       self._onroad_layout,
+      self._navigation_layout,
       self._debug_layout,
     ])
     self._scroller.set_reset_scroll_at_show(False)
@@ -131,7 +157,41 @@ class MiciMainLayout(Scroller):
     layout_x = int(layout.rect.x)
     self._scroller.scroll_to(layout_x, smooth=True)
 
+  def _update_navigation_page(self):
+    was_visible = self._navigation_layout.is_visible
+    active = self._onroad_layout.update_navigation()
+    if active == was_visible:
+      return
+
+    page_width = self._rect.width
+    panel = self._scroller.scroll_panel
+    delta, return_to_road = navigation_page_scroll(active, was_visible, panel.get_offset(), page_width)
+    if delta:
+      panel.set_offset(panel.get_offset() + delta)
+
+    # Keep an in-flight auto-scroll aimed at the same page (e.g. plot mode
+    # heading to debug) and continuous with the shifted offset.
+    target, block_interrupt, block_widget_interaction = self._scroller._scrolling_to
+    target_delta = 0.0
+    if target is not None:
+      self._scroller._scrolling_to_filter.x += delta
+      target_delta, _ = navigation_page_scroll(active, was_visible, target, page_width)
+      if target_delta:
+        self._scroller._scrolling_to = (target + target_delta, block_interrupt, block_widget_interaction)
+
+    if return_to_road and not self._in_plot_mode and not target_delta:
+      if panel.state in (ScrollState.PRESSED, ScrollState.MANUAL_SCROLL):
+        # A smooth scroll would be cancelled by the finger still down and
+        # the snap could land on debug; put the road page back directly.
+        panel.set_offset(-2 * page_width)
+        self._scroller._scrolling_to = (None, False, False)
+      else:
+        self._scroll_to(self._onroad_layout)
+
   def _render(self, _):
+    # Update route state every frame so the navigation page appears and
+    # disappears with the route even while it is off-screen.
+    self._update_navigation_page()
     if not self._setup:
       if self._alerts_layout.active_alerts() > 0:
         self._scroller.scroll_to(self._alerts_layout.rect.x)

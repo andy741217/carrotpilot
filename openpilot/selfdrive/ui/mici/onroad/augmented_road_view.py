@@ -71,6 +71,7 @@ class NavigationPane:
     self.route = ()
     self.next_request = 0.
     self.center = None
+    self._prefetched_generation = -1
     self.label = UnifiedLabel("", 20, FontWeight.DISPLAY, alignment=TextAlignment.CENTER,
                               alignment_vertical=TextAlignmentVertical.MIDDLE)
 
@@ -106,8 +107,8 @@ class NavigationPane:
       self._set_route(None, ())
       self.started_time = started_time if started else None
 
-    # Route heartbeats can be delayed. Keep the split until the publisher
-    # explicitly clears the route or the current drive ends.
+    # Route heartbeats can be delayed. Keep the navigation page until the
+    # publisher explicitly clears the route or the current drive ends.
     if (started and self.sm.updated["navRoute"] and self.sm.valid["navRoute"]
         and self.sm.recv_time["navRoute"] >= started_time):
       route = self.sm["navRoute"]
@@ -188,6 +189,16 @@ class NavigationPane:
     future = self.executor.submit(self.fetch, token, points, center, width, height)
     self.pending = (self.route_generation, center, future)
 
+  def prefetch(self, rect, now):
+    # Fetch the first map for a route while its page is off-screen so the
+    # first swipe does not land on a blank page. Refreshes wait until the
+    # page is actually rendered, avoiding downloads nobody is looking at.
+    self._receive_map()
+    if self.texture is None and self.pending is None and self._prefetched_generation != self.route_generation:
+      self._request_map(rect, now)
+      if self.pending is not None:
+        self._prefetched_generation = self.route_generation
+
   def render(self, rect, now):
     self._receive_map()
     self._request_map(rect, now)
@@ -205,6 +216,44 @@ class NavigationPane:
     rl.begin_scissor_mode(int(rect.x), int(rect.y), int(rect.width), int(rect.height))
     self.label.render(label_rect)
     rl.end_scissor_mode()
+
+
+class NavigationLayout(Widget):
+  """Full-page navigation, paged after the road view in the main scroller.
+
+  Shares the road view's alert and side-panel renderers so their animation
+  and state stay continuous across pages instead of restarting on a swipe.
+  """
+
+  def __init__(self, navigation, alert_renderer, driver_state_renderer, traffic_light, confidence_ball):
+    super().__init__()
+    self._navigation = navigation
+    self._alert_renderer = alert_renderer
+    self._driver_state_renderer = driver_state_renderer
+    self._traffic_light = traffic_light
+    self._confidence_ball = confidence_ball
+    self.set_visible(False)
+
+  def _content_rect(self):
+    return rl.Rectangle(self.rect.x, self.rect.y, self.rect.width - SIDE_PANEL_WIDTH, self.rect.height)
+
+  def prefetch(self):
+    if self.rect.width > SIDE_PANEL_WIDTH:
+      self._navigation.prefetch(self._content_rect(), time.monotonic())
+
+  def _render(self, _):
+    content_rect = self._content_rect()
+    self._navigation.render(content_rect, time.monotonic())
+    rl.draw_rectangle_rounded_lines_ex(content_rect, 0.2 * 1.02, 10, 50, rl.BLACK)
+
+    # Alerts must stay visible on the navigation page, not just the road page.
+    alert_to_render, _ = self._alert_renderer.will_render()
+    if ui_state.started:
+      self._alert_renderer.render(content_rect)
+    self._driver_state_renderer.draw_onroad(self.rect, alert_to_render is not None)
+    self._traffic_light.render(self.rect)
+    if not self._traffic_light.is_visible():
+      self._confidence_ball.render(self.rect)
 
 
 class BookmarkState(IntEnum):
@@ -347,6 +396,8 @@ class AugmentedRoadView(CameraView):
     self._driver_state_renderer = DriverPreview(compact=True)
     self._confidence_ball = ConfidenceBall()
     self._traffic_light = TrafficLight()
+    self.navigation_layout = NavigationLayout(self._navigation, self._alert_renderer, self._driver_state_renderer,
+                                              self._traffic_light, self._confidence_ball)
     self._offroad_label = UnifiedLabel("start the car to\nuse openpilot", 54, FontWeight.DISPLAY,
                                        text_color=rl.Color(255, 255, 255, int(255 * 0.9)),
                                        alignment=TextAlignment.CENTER,
@@ -376,6 +427,14 @@ class AugmentedRoadView(CameraView):
 
   def set_cluster_hud_connected(self, connected: bool, show_camera: bool = False) -> None:
     self._suppress_camera_for_cluster = connected and not show_camera
+
+  def update_navigation(self) -> bool:
+    """Keep the navigation page's route state current while it is off-screen."""
+    active = self._navigation.update(ui_state.started, ui_state.started_time)
+    self.navigation_layout.set_visible(active)
+    if active:
+      self.navigation_layout.prefetch()
+    return active
 
   def _update_state(self):
     super()._update_state()
@@ -407,8 +466,9 @@ class AugmentedRoadView(CameraView):
       self._switch_stream_if_needed(ui_state.sm)
       self._update_calibration()
 
-    show_map = self._navigation.update(ui_state.started, ui_state.started_time)
-    road_width = self.rect.width / 2 if show_map else self.rect.width - SIDE_PANEL_WIDTH
+    # Navigation is its own page after this one; the road view stays full
+    # width (less the side panel) whether or not a route is active.
+    road_width = self.rect.width - SIDE_PANEL_WIDTH
     # Create inner content area with border padding
     self._content_rect = rl.Rectangle(
       self.rect.x,
@@ -473,10 +533,6 @@ class AugmentedRoadView(CameraView):
 
     # End clipping region
     rl.end_scissor_mode()
-
-    if show_map:
-      map_rect = rl.Rectangle(self.rect.x + road_width, self.rect.y, road_width, self.rect.height)
-      self._navigation.render(map_rect, start_draw)
 
     # Custom UI extension point - add custom overlays here
     # Use self._content_rect for positioning within camera bounds

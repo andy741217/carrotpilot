@@ -1,5 +1,6 @@
 """Exercise the real C4 mode/render methods without native display dependencies."""
 import ast
+from enum import Enum
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -8,6 +9,7 @@ import pytest
 
 
 SOURCE = Path(__file__).parents[1] / "mici" / "onroad" / "augmented_road_view.py"
+MAIN_SOURCE = Path(__file__).parents[1] / "mici" / "layouts" / "main.py"
 
 
 class CameraBase:
@@ -21,7 +23,7 @@ def screen():
   cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "AugmentedRoadView")
   cls.bases = [ast.Name(id="CameraBase", ctx=ast.Load())]
   cls.body = [node for node in cls.body if isinstance(node, ast.FunctionDef)
-              and node.name in ("_road_view_mode", "_render", "set_cluster_hud_connected")]
+              and node.name in ("_road_view_mode", "_render", "set_cluster_hud_connected", "update_navigation")]
   state = SimpleNamespace(started=True, show_model_view=0, show_brightness_ratio=1.0, started_time=100.0, sm={})
   rl = Mock()
   rl.Rectangle.side_effect = lambda x, y, width, height: SimpleNamespace(x=x, y=y, width=width, height=height)
@@ -98,3 +100,149 @@ def test_render_combinations_preserve_alerts_and_cluster_preference(screen, mode
   view._hud_renderer.render.assert_called_once()
   view._alert_renderer.render.assert_called_once()
   view._driver_state_renderer.draw_onroad.assert_called_once()
+  # Navigation is a separate page now; the road view never shrinks to half.
+  assert view._content_rect.width == view.rect.width - 80
+
+
+@pytest.mark.parametrize("active", (True, False))
+def test_update_navigation_controls_page_visibility(screen, active):
+  view, state, _ = screen
+  view._navigation = Mock()
+  view._navigation.update.return_value = active
+  view.navigation_layout = Mock()
+  assert view.update_navigation() is active
+  view._navigation.update.assert_called_once_with(state.started, state.started_time)
+  view.navigation_layout.set_visible.assert_called_once_with(active)
+  assert view.navigation_layout.prefetch.call_count == int(active)
+
+
+class _Widget:
+  def __init__(self):
+    self.rect = SimpleNamespace(x=0, y=0, width=0, height=0)
+    self._visible = True
+
+  @property
+  def is_visible(self):
+    return self._visible
+
+  def set_visible(self, visible):
+    self._visible = visible
+
+
+def _navigation_layout():
+  tree = ast.parse(SOURCE.read_text(encoding="utf-8"))
+  cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "NavigationLayout")
+  cls.bases = [ast.Name(id="_Widget", ctx=ast.Load())]
+  rl = Mock()
+  rl.Rectangle.side_effect = lambda x, y, width, height: SimpleNamespace(x=x, y=y, width=width, height=height)
+  namespace = {"_Widget": _Widget, "rl": rl, "SIDE_PANEL_WIDTH": 60,
+               "time": SimpleNamespace(monotonic=lambda: 100.0),
+               "ui_state": SimpleNamespace(started=True)}
+  exec(compile(ast.fix_missing_locations(ast.Module(body=[cls], type_ignores=[])), str(SOURCE), "exec"), namespace)
+  parts = [Mock() for _ in range(5)]
+  layout = namespace["NavigationLayout"](*parts)
+  layout.rect = SimpleNamespace(x=540, y=0, width=540, height=960)
+  return layout, parts
+
+
+def test_navigation_page_is_full_width_and_keeps_alerts():
+  layout, (navigation, alert, driver, traffic, confidence) = _navigation_layout()
+  assert not layout.is_visible  # hidden until a route is active
+  alert.will_render.return_value = (object(), False)
+  traffic.is_visible.return_value = False
+  layout._render(None)
+  map_rect, now = navigation.render.call_args.args
+  assert (map_rect.x, map_rect.width, now) == (540, 480, 100.0)
+  alert.render.assert_called_once_with(map_rect)
+  driver.draw_onroad.assert_called_once_with(layout.rect, True)
+  traffic.render.assert_called_once_with(layout.rect)
+  confidence.render.assert_called_once_with(layout.rect)
+
+
+def _main_namespace():
+  tree = ast.parse(MAIN_SOURCE.read_text(encoding="utf-8"))
+  helper = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "navigation_page_scroll")
+  cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "MiciMainLayout")
+  cls.bases = [ast.Name(id="object", ctx=ast.Load())]
+  cls.body = [node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "_update_navigation_page"]
+
+  class ScrollState(Enum):
+    STEADY = 0
+    PRESSED = 1
+    MANUAL_SCROLL = 2
+    AUTO_SCROLL = 3
+
+  namespace = {"ScrollState": ScrollState}
+  exec(compile(ast.fix_missing_locations(ast.Module(body=[helper, cls], type_ignores=[])), str(MAIN_SOURCE), "exec"), namespace)
+  return namespace, tree
+
+
+# Page width 540: alerts 0, home -540, road -1080, navigation -1620, debug -2160.
+@pytest.mark.parametrize("active,was_visible,offset,expected", (
+  (True, False, -1080, (0.0, False)),    # route starts while on road: no jump
+  (True, False, -1620, (-540, False)),   # route starts while on debug: keep debug in place
+  (False, True, -1080, (0.0, False)),    # route ends while on road: no jump
+  (False, True, -1620, (0.0, True)),     # route ends while on navigation: back to road
+  (False, True, -2160, (540, False)),    # route ends while on debug: keep debug in place
+  (True, True, -1620, (0.0, False)),
+  (False, False, -1620, (0.0, False)),
+))
+def test_navigation_page_scroll(active, was_visible, offset, expected):
+  namespace, _ = _main_namespace()
+  assert namespace["navigation_page_scroll"](active, was_visible, offset, 540) == expected
+
+
+def _main_layout(active, was_visible, offset, state_name="STEADY"):
+  namespace, _ = _main_namespace()
+  layout = namespace["MiciMainLayout"]()
+  layout._rect = SimpleNamespace(width=540)
+  layout._in_plot_mode = False
+  layout._navigation_layout = SimpleNamespace(is_visible=was_visible)
+  layout._onroad_layout = Mock()
+  layout._onroad_layout.update_navigation.return_value = active
+  panel = Mock()
+  panel.get_offset.return_value = offset
+  panel.state = namespace["ScrollState"][state_name]
+  layout._scroller = SimpleNamespace(scroll_panel=panel, _scrolling_to=(None, False, False),
+                                     _scrolling_to_filter=SimpleNamespace(x=offset))
+  layout._scroll_to = Mock()
+  return layout, panel
+
+
+def test_route_ending_on_navigation_page_returns_to_road():
+  layout, panel = _main_layout(active=False, was_visible=True, offset=-1620)
+  layout._update_navigation_page()
+  layout._scroll_to.assert_called_once_with(layout._onroad_layout)
+  panel.set_offset.assert_not_called()
+
+
+def test_route_ending_mid_swipe_puts_road_page_back_directly():
+  layout, panel = _main_layout(active=False, was_visible=True, offset=-1500, state_name="MANUAL_SCROLL")
+  layout._update_navigation_page()
+  panel.set_offset.assert_called_once_with(-1080)
+  layout._scroll_to.assert_not_called()
+
+
+@pytest.mark.parametrize("active,was_visible,offset,expected", (
+  (True, False, -1620, -2160),   # navigation inserted before debug
+  (False, True, -2160, -1620),   # navigation removed before debug
+))
+def test_navigation_page_change_keeps_debug_page_in_place(active, was_visible, offset, expected):
+  layout, panel = _main_layout(active=active, was_visible=was_visible, offset=offset)
+  layout._update_navigation_page()
+  panel.set_offset.assert_called_once_with(expected)
+  layout._scroll_to.assert_not_called()
+
+
+def test_navigation_page_sits_between_road_and_debug():
+  tree = ast.parse(MAIN_SOURCE.read_text(encoding="utf-8"))
+  cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "MiciMainLayout")
+  init = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "__init__")
+  add_widgets = next(node for node in ast.walk(init)
+                     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_widgets")
+  pages = [elt.attr for elt in add_widgets.args[0].elts]
+  assert pages == ["_alerts_layout", "_home_layout", "_onroad_layout", "_navigation_layout", "_debug_layout"]
+  render = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "_render")
+  calls = [node.func.attr for node in ast.walk(render)
+           if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)]
+  assert calls.index("_update_navigation_page") < calls.index("_render")
