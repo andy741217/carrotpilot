@@ -38,6 +38,23 @@ def navigation_page_scroll(active: bool, was_visible: bool, offset: float, page_
   return 0.0, offset < road_offset - page_width / 2
 
 
+def on_navigation_page(offset: float, page_width: float, swiping: bool = False) -> bool:
+  """Whether the user is on the navigation page (which must be visible).
+
+  With navigation present the pages sit at offsets alerts 0, home
+  -page_width, road -2 * page_width, navigation -3 * page_width and debug
+  -4 * page_width, so navigation is the closest page between the halfway
+  points to road and debug. While a finger is down between road and
+  navigation the user is still choosing, so that counts too; the snap on
+  release settles on whichever page they actually picked.
+  """
+  if page_width <= 0:
+    return False
+  if -3.5 * page_width <= offset < -2.5 * page_width:
+    return True
+  return swiping and -3.5 * page_width <= offset < -2 * page_width
+
+
 class MiciMainLayout(Scroller):
   def __init__(self):
     super().__init__(snap_items=True, spacing=0, pad=0, scroll_indicator=False, edge_shadows=False)
@@ -157,6 +174,36 @@ class MiciMainLayout(Scroller):
     layout_x = int(layout.rect.x)
     self._scroller.scroll_to(layout_x, smooth=True)
 
+  def _user_on_navigation_page(self) -> bool:
+    # A pushed widget (settings, dialogs) on top means the user is not
+    # looking at the navigation page even if it is underneath.
+    if not self._navigation_layout.is_visible or gui_app.get_active_widget() is not self:
+      return False
+    panel = self._scroller.scroll_panel
+    swiping = panel.state in (ScrollState.PRESSED, ScrollState.MANUAL_SCROLL)
+    if on_navigation_page(panel.get_offset(), self._rect.width, swiping):
+      return True
+    target = self._scroller._scrolling_to[0]
+    return target is not None and on_navigation_page(target, self._rect.width)
+
+  def _auto_return_to_road(self):
+    """Auto-return to the road page, unless the user picked navigation.
+
+    Road vs navigation is a manual choice while a route is active: driving
+    starting, leaving standstill, or an interactive timeout must not yank
+    the user off the navigation page. Every other page (home, alerts,
+    settings, debug) keeps the existing auto-return behavior.
+    """
+    if self._user_on_navigation_page():
+      # Drop an in-flight auto-scroll to the road page so it cannot finish
+      # the yank after the user has swiped to navigation.
+      target = self._scroller._scrolling_to[0]
+      page_width = self._rect.width
+      if target is not None and page_width > 0 and -2.5 * page_width < target <= -1.5 * page_width:
+        self._scroller._scrolling_to = (None, False, False)
+      return
+    gui_app.pop_widgets_to(self, lambda: self._scroll_to(self._onroad_layout))
+
   def _update_navigation_page(self):
     was_visible = self._navigation_layout.is_visible
     active = self._onroad_layout.update_navigation()
@@ -224,7 +271,7 @@ class MiciMainLayout(Scroller):
 
     # FIXME: these two pops can interrupt user interacting in the settings
     if self._onroad_time_delay is not None and rl.get_time() - self._onroad_time_delay >= ONROAD_DELAY:
-      gui_app.pop_widgets_to(self, lambda: self._scroll_to(self._onroad_layout))
+      self._auto_return_to_road()
       self._onroad_time_delay = None
 
     if ui_state.started:
@@ -243,10 +290,11 @@ class MiciMainLayout(Scroller):
           self._in_plot_mode = False
           self._scroll_to(self._onroad_layout)
 
-    # When car leaves standstill, pop nav stack and scroll to onroad
+    # When car leaves standstill, pop nav stack and scroll to onroad,
+    # unless the user manually chose the navigation page
     CS = ui_state.sm["carState"]
     if not CS.standstill and self._prev_standstill:
-      gui_app.pop_widgets_to(self, lambda: self._scroll_to(self._onroad_layout))
+      self._auto_return_to_road()
     self._prev_standstill = CS.standstill
 
   def _on_interactive_timeout(self):
@@ -255,9 +303,9 @@ class MiciMainLayout(Scroller):
       return
 
     if ui_state.started:
-      # Don't pop if at standstill
+      # Don't pop if at standstill, or if the user chose navigation
       if not ui_state.sm["carState"].standstill:
-        gui_app.pop_widgets_to(self, lambda: self._scroll_to(self._onroad_layout))
+        self._auto_return_to_road()
     else:
       # Screen turns off on timeout offroad, so pop immediately without animation
       gui_app.pop_widgets_to(self, instant=True)

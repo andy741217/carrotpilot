@@ -163,10 +163,13 @@ def test_navigation_page_is_full_width_and_keeps_alerts():
 
 def _main_namespace():
   tree = ast.parse(MAIN_SOURCE.read_text(encoding="utf-8"))
-  helper = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "navigation_page_scroll")
+  helpers = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+             and node.name in ("navigation_page_scroll", "on_navigation_page")]
   cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "MiciMainLayout")
   cls.bases = [ast.Name(id="object", ctx=ast.Load())]
-  cls.body = [node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "_update_navigation_page"]
+  cls.body = [node for node in cls.body if isinstance(node, ast.FunctionDef)
+              and node.name in ("_update_navigation_page", "_user_on_navigation_page", "_auto_return_to_road",
+                                "_handle_transitions", "_on_interactive_timeout")]
 
   class ScrollState(Enum):
     STEADY = 0
@@ -174,8 +177,17 @@ def _main_namespace():
     MANUAL_SCROLL = 2
     AUTO_SCROLL = 3
 
-  namespace = {"ScrollState": ScrollState}
-  exec(compile(ast.fix_missing_locations(ast.Module(body=[helper, cls], type_ignores=[])), str(MAIN_SOURCE), "exec"), namespace)
+  gui_app = Mock()
+  gui_app.widget_in_stack.return_value = False
+  gui_app.pop_widgets_to.side_effect = lambda widget, callback=None, instant=False: callback() if callback else None
+  params = Mock()
+  params.get_int.return_value = 0
+  params.get_bool.return_value = False
+  ui_state = SimpleNamespace(started=True, params=params, show_camera_with_cluster=False,
+                             sm={"carState": SimpleNamespace(standstill=False)})
+  namespace = {"ScrollState": ScrollState, "gui_app": gui_app, "ui_state": ui_state,
+               "rl": SimpleNamespace(get_time=lambda: 100.0), "ONROAD_DELAY": 2.5}
+  exec(compile(ast.fix_missing_locations(ast.Module(body=[*helpers, cls], type_ignores=[])), str(MAIN_SOURCE), "exec"), namespace)
   return namespace, tree
 
 
@@ -199,6 +211,13 @@ def _main_layout(active, was_visible, offset, state_name="STEADY"):
   layout = namespace["MiciMainLayout"]()
   layout._rect = SimpleNamespace(width=540)
   layout._in_plot_mode = False
+  layout._prev_onroad = True
+  layout._prev_standstill = False
+  layout._onroad_time_delay = None
+  layout._show_plot_mode = 0
+  layout._home_layout = Mock()
+  layout._debug_layout = Mock()
+  layout._onboarding_window = Mock()
   layout._navigation_layout = SimpleNamespace(is_visible=was_visible)
   layout._onroad_layout = Mock()
   layout._onroad_layout.update_navigation.return_value = active
@@ -208,6 +227,9 @@ def _main_layout(active, was_visible, offset, state_name="STEADY"):
   layout._scroller = SimpleNamespace(scroll_panel=panel, _scrolling_to=(None, False, False),
                                      _scrolling_to_filter=SimpleNamespace(x=offset))
   layout._scroll_to = Mock()
+  layout._gui_app = namespace["gui_app"]
+  layout._gui_app.get_active_widget.return_value = layout
+  layout._ui_state = namespace["ui_state"]
   return layout, panel
 
 
@@ -234,6 +256,112 @@ def test_navigation_page_change_keeps_debug_page_in_place(active, was_visible, o
   layout._update_navigation_page()
   panel.set_offset.assert_called_once_with(expected)
   layout._scroll_to.assert_not_called()
+
+
+
+# Road vs navigation is a manual choice: auto-return must not yank the user
+# off the navigation page, but every other page keeps auto-returning.
+@pytest.mark.parametrize("offset,swiping,expected", (
+  (0, False, False),        # alerts
+  (-540, False, False),     # home
+  (-1080, False, False),    # road
+  (-1350, False, False),    # halfway road/navigation: not chosen yet
+  (-1351, False, True),
+  (-1620, False, True),     # navigation
+  (-1890, False, True),     # halfway navigation/debug
+  (-1891, False, False),
+  (-2160, False, False),    # debug
+  (-1200, True, True),      # finger down, swiping road -> navigation
+  (-1080, True, False),     # finger down on road, not swiping yet
+  (-900, True, False),      # swiping home -> road
+))
+def test_on_navigation_page(offset, swiping, expected):
+  namespace, _ = _main_namespace()
+  assert namespace["on_navigation_page"](offset, 540, swiping) == expected
+  assert not namespace["on_navigation_page"](offset, 0, swiping)
+
+
+def test_leaving_standstill_keeps_manual_navigation_page():
+  layout, _ = _main_layout(active=True, was_visible=True, offset=-1620)
+  layout._prev_standstill = True
+  layout._handle_transitions()
+  layout._gui_app.pop_widgets_to.assert_not_called()
+  layout._scroll_to.assert_not_called()
+
+
+@pytest.mark.parametrize("offset", (0, -540, -2160))  # alerts, home, debug
+def test_leaving_standstill_still_returns_from_other_pages(offset):
+  layout, _ = _main_layout(active=True, was_visible=True, offset=offset)
+  layout._prev_standstill = True
+  layout._handle_transitions()
+  layout._gui_app.pop_widgets_to.assert_called_once()
+  layout._scroll_to.assert_called_once_with(layout._onroad_layout)
+
+
+def test_leaving_standstill_mid_swipe_to_navigation_is_manual():
+  layout, _ = _main_layout(active=True, was_visible=True, offset=-1200, state_name="MANUAL_SCROLL")
+  layout._prev_standstill = True
+  layout._handle_transitions()
+  layout._gui_app.pop_widgets_to.assert_not_called()
+  layout._scroll_to.assert_not_called()
+
+
+def test_pushed_widget_over_navigation_still_auto_returns():
+  layout, _ = _main_layout(active=True, was_visible=True, offset=-1620)
+  layout._gui_app.get_active_widget.return_value = Mock()  # settings on top
+  layout._prev_standstill = True
+  layout._handle_transitions()
+  layout._gui_app.pop_widgets_to.assert_called_once()
+  layout._scroll_to.assert_called_once_with(layout._onroad_layout)
+
+
+def test_interactive_timeout_keeps_manual_navigation_page():
+  layout, _ = _main_layout(active=True, was_visible=True, offset=-1620)
+  layout._on_interactive_timeout()
+  layout._gui_app.pop_widgets_to.assert_not_called()
+  layout._scroll_to.assert_not_called()
+
+
+@pytest.mark.parametrize("offset,visible", ((-540, True), (-2160, True), (-1620, False)))
+def test_interactive_timeout_still_returns_from_other_pages(offset, visible):
+  # -1620 with navigation hidden is the debug page, not navigation.
+  layout, _ = _main_layout(active=visible, was_visible=visible, offset=offset)
+  layout._on_interactive_timeout()
+  layout._gui_app.pop_widgets_to.assert_called_once()
+  layout._scroll_to.assert_called_once_with(layout._onroad_layout)
+
+
+@pytest.mark.parametrize("offset,expected_calls", ((-1620, 0), (-540, 1)))
+def test_onroad_start_delay_respects_manual_navigation_page(offset, expected_calls):
+  layout, _ = _main_layout(active=True, was_visible=True, offset=offset)
+  layout._onroad_time_delay = 0.0
+  layout._ui_state.sm["carState"].standstill = True
+  layout._handle_transitions()
+  assert layout._onroad_time_delay is None
+  assert layout._gui_app.pop_widgets_to.call_count == expected_calls
+  assert layout._scroll_to.call_count == expected_calls
+
+
+def test_manual_navigation_cancels_in_flight_auto_scroll_to_road():
+  layout, _ = _main_layout(active=True, was_visible=True, offset=-1620)
+  layout._scroller._scrolling_to = (-1080, False, False)
+  layout._on_interactive_timeout()
+  assert layout._scroller._scrolling_to == (None, False, False)
+  layout._scroll_to.assert_not_called()
+
+
+def test_plot_mode_transitions_unchanged_from_navigation_page():
+  layout, _ = _main_layout(active=True, was_visible=True, offset=-1620)
+  layout._ui_state.sm["carState"].standstill = True
+  layout._ui_state.params.get_int.return_value = 1
+  layout._handle_transitions()
+  layout._scroll_to.assert_called_once_with(layout._debug_layout)
+
+  layout._scroll_to.reset_mock()
+  layout._ui_state.params.get_int.return_value = 0
+  layout._in_plot_mode = True
+  layout._handle_transitions()
+  layout._scroll_to.assert_called_once_with(layout._onroad_layout)
 
 
 def test_navigation_page_sits_between_road_and_debug():
