@@ -309,7 +309,7 @@ class HudRenderer(Widget):
     from openpilot.common.indicator_display import draw as draw_indicator
     badge_width = min(500, rect.width * .62)
     draw_indicator(rect.x + (rect.width-badge_width)/2, rect.y+rect.height*.16,
-                   badge_width, self._font_display, 26 if rect.width > 1200 else 19)
+                   badge_width, self._font_display, 26 if rect.width > 1200 else 19, traditional_chinese=True)
 
   def _paint(self, rect: rl.Rectangle) -> None:
 

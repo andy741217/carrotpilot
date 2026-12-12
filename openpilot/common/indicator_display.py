@@ -29,6 +29,65 @@ REASONS = {'confirming': '조건 확인 중', 'approach': '턴 지점 접근', '
 STATES = {'prepare': '준비', 'request': '점등 요청', 'confirmed': '점등 확인', 'ended': '종료'}
 
 
+ZH_TW_ORIGINS = {
+  'turn': '導航轉彎',
+  'lane': 'ATC 變換車道',
+  'tbt': '導航靠右',
+  'manual': '駕駛靠近車道線',
+  'manual_turn': '手動轉彎',
+  'model_path': '模型路徑',
+  'model_desire': '模型變換車道',
+  'model_turn': '模型轉彎',
+  'bluetooth': '藍牙遙控',
+}
+
+ZH_TW_REASONS = {
+  'confirming': '確認條件中',
+  'approach': '接近轉彎點',
+  'turning': '轉彎中',
+  'boundary': '接近車道線',
+  'waiting_conditions': '等待車道與周邊條件',
+  'front': '等待前車距離與相對速度符合條件',
+  'bsd': '偵測到右側盲點',
+  'admission': '確認傳送條件中',
+  'inputs': '等待輸入',
+  'peer': '等待接收裝置確認',
+  'completed': '已完成',
+  'returned': '返回車道內',
+  'geometry': '車道位置不明',
+  'relabel': '車道位置變更',
+  'driver_opposite': '駕駛反向轉向',
+  'driver': '駕駛操作',
+  'driver_override': '駕駛操作',
+  'route_or_distance': '路線或距離條件已結束',
+  'route': '路線條件已結束',
+  'timeout': '維持時間已到',
+  'cancelled': '請求結束',
+  'ended': '請求結束',
+  'disabled': '功能關閉',
+  'start': '開始條件已結束',
+  'atc': '其他 ATC 動作',
+  'start_timeout': '等待變換車道逾時',
+  'isolation': '等待前一次方向燈結束',
+  'turn_started': '開始轉彎',
+  'maneuver': '變換車道條件已結束',
+  'interrupted': '變換車道中斷',
+  'route_jump': '路線距離變更',
+  'invalid': '輸入無效',
+  'active': '維持中',
+  'waiting': '等待開始',
+  'changing': '變換車道中',
+  'finishing': '即將完成變換車道',
+  'trigger': '條件已符合',
+}
+
+ZH_TW_STATES = {
+  'prepare': '準備',
+  'request': '請求亮燈',
+  'confirmed': '已確認亮燈',
+  'ended': '結束',
+}
+
 def clean(value, now):
   try:
     stamp = value['stamp']
@@ -66,7 +125,12 @@ def current():
   return _reader.read()
 
 
-def lines(value):
+def lines(value, *, traditional_chinese=False):
+  if traditional_chinese:
+    direction = '左' if value['direction'] == 'left' else '右'
+    lamp = {'left': '左燈亮', 'right': '右燈亮', 'both': '雙燈亮', 'off': '未亮', 'unknown': '未確認'}[value['lamp']]
+    return (f"{direction} · {ZH_TW_ORIGINS[value['origin']]} · {ZH_TW_STATES[value['state']]}",
+            f"{ZH_TW_REASONS[value['reason']]} / {lamp}")
   direction = '좌' if value['direction'] == 'left' else '우'
   lamp = {'left': '좌 ON', 'right': '우 ON', 'both': '양쪽 ON', 'off': 'OFF', 'unknown': '미확인'}[value['lamp']]
   return (f"{direction} · {ORIGINS[value['origin']]} · {STATES[value['state']]}",
@@ -76,7 +140,7 @@ def lines(value):
 _widths = {}
 
 
-def draw(x, y, width, font, size):
+def draw(x, y, width, font, size, *, traditional_chinese=False):
   value = current()
   if value is None:
     return
@@ -85,7 +149,7 @@ def draw(x, y, width, font, size):
             'confirmed': (100, 240, 150), 'ended': (190, 190, 190)}
   color = rl.Color(*colors[value['state']], 255)
   rl.draw_rectangle(int(x), int(y), int(width), int(size*2.7), rl.Color(0, 0, 0, 180))
-  for i, text in enumerate(lines(value)):
+  for i, text in enumerate(lines(value, traditional_chinese=traditional_chinese)):
     # Keep the same bounded two-line badge on C3, C4 and the narrow USB panel.
     key = (id(font), text, size)
     if key not in _widths:

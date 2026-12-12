@@ -218,10 +218,11 @@ def test_generated_and_source_fonts_cover_jamo_and_common_symbols(korean_rendere
   r = korean_renderer
   font_dir = UI_DIR.parents[1] / "selfdrive/assets/fonts"
   tree = ast.parse((font_dir / "process.py").read_text(encoding="utf-8"))
-  extra = next(n for n in tree.body if isinstance(n, ast.Assign) and
-               any(isinstance(t, ast.Name) and t.id == "EXTRA_CHARS" for t in n.targets))
+  constants = [n for n in tree.body if isinstance(n, ast.Assign) and
+               any(isinstance(t, ast.Name) and t.id in {"EXTRA_CHARS", "C4_NAVIGATION_CHARS", "C4_INDICATOR_CHARS"}
+                   for t in n.targets)]
   scope = {"_languages": dict}
-  exec(compile(ast.Module(body=[extra], type_ignores=[]), "process.py", "exec"), scope)
+  exec(compile(ast.Module(body=constants, type_ignores=[]), "process.py", "exec"), scope)
   load_definitions(font_dir / "process.py", scope, {"_char_sets"})
   base, generated = map(set, scope["_char_sets"]())
 
