@@ -238,9 +238,13 @@ def main(demo=False):
 
   params = Params()
   usbgpu_pkl_path = usbgpu_compiled_path()
+  sunny_model_key = None
   try:
     from openpilot.selfdrive.modeld import offline_egpu_library
-    sunny_big = offline_egpu_library.selected_backend(model_cache_dir()) == 'sunnypilot-tinygrad-v1'
+    model_cache = model_cache_dir()
+    sunny_big = offline_egpu_library.selected_backend(model_cache) == 'sunnypilot-tinygrad-v1'
+    if sunny_big:
+      sunny_model_key = offline_egpu_library.effective(model_cache)
   except (OSError, ValueError, TypeError, KeyError, AttributeError):
     sunny_big = False
   _compiled = usbgpu_pkl_path is not None
@@ -314,7 +318,7 @@ def main(demo=False):
         try:
           if sunny_big:
             from openpilot.selfdrive.modeld.sunny_runner import SunnyModelState
-            usbgpu_model = SunnyModelState(vipc_client_main.width, vipc_client_main.height, 'etcw')
+            usbgpu_model = SunnyModelState(vipc_client_main.width, vipc_client_main.height, sunny_model_key)
           elif precompiled:
             from openpilot.selfdrive.modeld.precompiled_runner import PrecompiledModelState
             usbgpu_model = PrecompiledModelState(vipc_client_main.width, vipc_client_main.height, usbgpu_pkl_path)

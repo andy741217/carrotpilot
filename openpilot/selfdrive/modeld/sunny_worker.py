@@ -6,7 +6,7 @@ import sys
 import threading
 import time
 
-from openpilot.common import etcw_model_package as library
+from openpilot.common import sunny_model_package as library
 
 
 def watch_parent(pid):
@@ -19,21 +19,22 @@ def load_engine(key, w, h, validate_device=None):
   entry = library.catalog()[key]
   model = library.model_file(key)
   big = entry['big']
-  warp = library.warp_directory() / f"{'big_' if big else ''}driving_warp_{w}x{h}_tinygrad.pkl"
+  warp = library.warp_directory(key) / f"{'big_' if big else ''}driving_warp_{w}x{h}_tinygrad.pkl"
   # Host-sampled profiles do not load the separate stock GPU warp.
-  if library.digest(model) != entry['sha256'] or ('camera_view' not in entry and library.digest(warp) != library.WARPS[warp.name][0]):
+  if library.digest(model) != entry['sha256'] or ('camera_view' not in entry and
+                                                  library.digest(warp) != library.warp_records(key)[warp.name][0]):
     raise ValueError('sunnypilot model or camera kernel checksum mismatch')
   if big:
     from openpilot.selfdrive.modeld.precompiled_worker import claim_gpu_owner
     from openpilot.selfdrive.modeld.egpu_power import configure_chestnut_power
     claim_gpu_owner()
     configure_chestnut_power()
-  sys.path.insert(0, str(library.runtime()))
+  sys.path.insert(0, str(library.runtime(key)))
   os.environ.update(DEV='USB+AMD:LLVM' if big else 'QCOM', GMMU='0', JIT_BATCH_SIZE='0')
   from tinygrad import Device
   import tinygrad
   from pathlib import Path
-  if not Path(tinygrad.__file__).resolve().is_relative_to(library.runtime().resolve()):
+  if not Path(tinygrad.__file__).resolve().is_relative_to(library.runtime(key).resolve()):
     raise RuntimeError('Incorrect tinygrad runtime')
   from openpilot.sunnypilot.modeld_v2.helpers import load_model, patch_fetch_fw
   patch_fetch_fw()
@@ -48,8 +49,9 @@ def load_engine(key, w, h, validate_device=None):
   if 'camera_view' in entry:
     from openpilot.sunnypilot.modeld_v2.tw_runtime import create_engine
     return create_engine(model, entry, int(w), int(h), Device[device])
-  jits = load_model(str(model), extend=fused_with_warp(int(w), int(h), big))
-  adapter = get_model_adapter(jits, int(w), int(h), device, device, jits['metadata'].get('warp_dev',device), big)
+  jits = load_model(str(model), extend=fused_with_warp(int(w), int(h), big, key))
+  adapter = get_model_adapter(jits, int(w), int(h), device, device, jits['metadata'].get('warp_dev',device), big,
+                              library_key=key)
   return Inference(adapter, entry)
 
 

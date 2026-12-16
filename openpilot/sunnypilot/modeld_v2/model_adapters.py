@@ -10,7 +10,7 @@ import io
 from openpilot.sunnypilot.modeld_v2.helpers import _MetadataUnpickler
 import numpy as np
 
-from openpilot.common.etcw_model_package import warp_directory
+from openpilot.common import sunny_model_package
 from openpilot.sunnypilot.modeld_v2.frame_fusion import pack_layout, SPLIT_FRAMES
 from openpilot.sunnypilot.modeld_v2.helpers import load_model
 from openpilot.sunnypilot.modeld_v2.runtime_queues import (POLICY_INPUTS, derive_frame_skip,
@@ -29,12 +29,14 @@ def input_view(buffer: Buffer, shape: tuple[int, ...], dtype: DType, offset: int
 
 
 class BaseModelAdapter:
-  def __init__(self, jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=False):
+  def __init__(self, jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=False,
+               library_key=sunny_model_package.LEGACY_KEY):
     self.jits = jits
     self.DEV = model_device
     self.QUEUE_DEV = queue_device
     self.WARP_DEV = warp_device
     self.chestnut = chestnut
+    self.library_key = library_key
     self.cam_w = cam_w
     self.cam_h = cam_h
     self._combined_model_type = 'supercombo'
@@ -66,7 +68,7 @@ class BaseModelAdapter:
       return self.jits[(self.cam_w, self.cam_h)]
 
     warp_name = f'{"big_" if self.chestnut else ""}driving_warp_{self.cam_w}x{self.cam_h}_tinygrad.pkl'
-    warp = load_model(str(warp_directory() / warp_name))
+    warp = load_model(str(sunny_model_package.warp_directory(self.library_key) / warp_name))
     self.warp_frame_size = warp['input_specs']['input_frame'][0][1]
     return warp['run']
 
@@ -221,8 +223,11 @@ class NativeTinygradAdapter(BaseModelAdapter):
     return self.outputs['outputs']
 
 
-def get_model_adapter(jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=False):
+def get_model_adapter(jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=False,
+                      library_key=sunny_model_package.LEGACY_KEY):
   if 'input_specs' in jits:
-    return NativeTinygradAdapter(jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=chestnut)
+    return NativeTinygradAdapter(jits, cam_w, cam_h, model_device, queue_device, warp_device,
+                                 chestnut=chestnut, library_key=library_key)
   else:
-    return LegacyModelAdapter(jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=chestnut)
+    return LegacyModelAdapter(jits, cam_w, cam_h, model_device, queue_device, warp_device,
+                              chestnut=chestnut, library_key=library_key)

@@ -185,8 +185,10 @@ def active_usbgpu_compiled_path() -> Path | None:
   try:
     from openpilot.selfdrive.modeld import offline_egpu_library
     if offline_egpu_library.selected_backend(cache) == 'sunnypilot-tinygrad-v1':
-      from openpilot.common import etcw_model_package as etcw
-      return etcw.model_file(cache) if etcw.is_installed(cache) and model.sha256 == etcw.MODEL_SHA256 else None
+      from openpilot.common import sunny_model_package as sunny
+      key = offline_egpu_library.effective(cache)
+      pinned = sunny.manifest(cache, key)
+      return sunny.model_file(key, cache) if sunny.is_installed(cache, key) and model.sha256 == pinned.sha256 else None
   except (OSError, ValueError, TypeError, KeyError, AttributeError):
     return None
   from openpilot.selfdrive.modeld.precompiled_model import installed
@@ -206,8 +208,9 @@ def usbgpu_compile_pending() -> bool:
   try:
     from openpilot.selfdrive.modeld import offline_egpu_library
     if offline_egpu_library.selected_backend(cache) == 'sunnypilot-tinygrad-v1':
-      from openpilot.common import etcw_model_package as etcw
-      return not etcw.is_installed(cache)
+      from openpilot.common import sunny_model_package as sunny
+      key = offline_egpu_library.effective(cache)
+      return not sunny.is_installed(cache, key)
   except (OSError, ValueError, TypeError, KeyError, AttributeError):
     return True
   from openpilot.selfdrive.modeld.precompiled_model import installed

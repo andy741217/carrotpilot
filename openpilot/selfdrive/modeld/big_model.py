@@ -350,8 +350,10 @@ def active_model_compiled() -> bool:
   try:
     from openpilot.selfdrive.modeld import offline_egpu_library as library
     if library.selected_backend(model_cache_dir()) == 'sunnypilot-tinygrad-v1':
-      from openpilot.common import etcw_model_package as etcw
-      return etcw.is_installed(model_cache_dir()) and manifest.sha256 == etcw.MODEL_SHA256
+      from openpilot.common import sunny_model_package as sunny
+      cache = model_cache_dir()
+      key = library.effective(cache)
+      return sunny.is_installed(cache, key) and manifest.sha256 == sunny.manifest(cache, key).sha256
   except (OSError, ValueError, TypeError, KeyError, AttributeError):
     return False
   from openpilot.selfdrive.modeld.precompiled_model import installed

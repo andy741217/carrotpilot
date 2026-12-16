@@ -258,10 +258,13 @@ eGPU와 Jetson에 같은 선택이 적용되며 내부 모델은 CD210으로 고
 모델은 엔진 준비 시간이 추가로 필요합니다. 연결된 eGPU에는 공식 사전 컴파일 PKL을
 다운로드하며, 모델 자체를 다시 컴파일하지 않습니다.
 
-ETCW는 eGPU 선택 목록에 표시되는 오프라인 패키지입니다. ETCW 지원이 설치되고
-다섯 패키지 파일을 ETCW 라이브러리 폴더에 복사해야 목록에 나타납니다. Chestnut
-AMD USB eGPU가 필요하며 comma에서만 실행되고 Jetson에는 적용되지 않습니다.
-설정 후 ETCW를 선택하고 불러올 때 네트워크 연결은 필요하지 않습니다.
+Sunny runtime 패키지는 검증된 다섯 파일을 모델 라이브러리 아래 고유한 폴더에
+복사하면 eGPU 선택 목록에 자동으로 나타납니다. PKL, `manifest.json`,
+`precompiled.json`, `runtime.tar.gz`, `precompiled-runtime.tar.gz`가 필요합니다.
+ETCW가 한 예입니다. Chestnut AMD USB eGPU가 필요하며 comma에서만 실행되고
+Jetson에는 적용되지 않습니다. 설정 후 패키지를 선택하고 불러올 때 네트워크
+연결은 필요하지 않습니다. 새 모델은 지원되는 runtime과 하드웨어에 맞게 먼저
+확인하고 패키징해야 합니다.
 
 `NOO 지원`은 경로 영상과 내비게이션 입력을 받는 모델이라는 표시입니다. 현재 N16이
 지원하며 Flip Flop, Light speed, Light speed 2는 지원하지 않습니다. 이 표시는 경로 입력의 현재 유효성이나

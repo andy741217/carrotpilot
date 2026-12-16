@@ -9,7 +9,7 @@ import itertools
 import math
 from functools import partial
 
-from openpilot.common.etcw_model_package import warp_directory
+from openpilot.common import sunny_model_package
 from openpilot.sunnypilot.modeld_v2.helpers import _dtype, read_parts
 
 SPLIT_FRAMES = ("big_frame", "frame")
@@ -31,8 +31,10 @@ class _Blobs:  # the model's and the warp's blobs as one address space, for a pa
     return self.blobs[index][span.start - self.starts[index]:span.stop - self.starts[index]]
 
 
-def fused_with_warp(cam_w: int, cam_h: int, chestnut: bool):  # load_model's extend: a native model runs upload, warp and model as one submit
-  return partial(frame_part, f"{warp_directory()}/{'big_' if chestnut else ''}driving_warp_{cam_w}x{cam_h}_tinygrad.pkl")
+def fused_with_warp(cam_w: int, cam_h: int, chestnut: bool,
+                    key=sunny_model_package.LEGACY_KEY):  # load_model's extend: run warp and model as one submit
+  warp_dir = sunny_model_package.warp_directory(key)
+  return partial(frame_part, f"{warp_dir}/{'big_' if chestnut else ''}driving_warp_{cam_w}x{cam_h}_tinygrad.pkl")
 
 
 def frame_part(warp_path: str | None, parts: dict, extras: dict) -> dict:

@@ -12,7 +12,7 @@ import time
 
 import numpy as np
 
-from openpilot.common import etcw_model_package as catalog
+from openpilot.common import sunny_model_package as catalog
 from openpilot.selfdrive.modeld.egpu_events import log_event
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 

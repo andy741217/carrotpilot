@@ -33,21 +33,20 @@ def package(cache, key):
     metadata = Path(pm.__file__).with_name('springbock_precompiled.json') if key == DEFAULT else root / 'installed.json'
     sources = (bm.model_path(model, cache), root / 'runtime.tar.gz')
     name = 'Springbock' if key == DEFAULT else entries[key]['name']
-  elif key == 'etcw':
-    from openpilot.common import etcw_model_package as etcw
-    pin, _ = etcw.read_metadata(cache)
-    base = f'https://offline.invalid/{key}/'
-    model = bm.BigModelManifest.from_dict({**pin, 'url': base + pin['filename']})
-    root = etcw.directory(cache)
+  elif _is_sunny_package(cache, key):
+    from openpilot.common import sunny_model_package as sunny
+    pin, _ = sunny.read_metadata(cache, key)
+    model = sunny.manifest(cache, key)
+    root = sunny.directory(cache, key)
     sources = (root / model.filename, root / 'runtime.tar.gz', root / 'precompiled-runtime.tar.gz')
-    value = {'backend': 'sunnypilot-tinygrad-v1',
+    value = {'backend': sunny.BACKEND, 'package_key': key,
              'model': {'size': model.size, 'sha256': model.sha256},
-             'runtime': {'sha256': etcw.RUNTIME_ARCHIVE_SHA256},
-             'warp': {'sha256': etcw.WARP_ARCHIVE_SHA256}}
-    for path, size in zip(sources, (model.size, etcw.RUNTIME_ARCHIVE_SIZE, etcw.WARP_ARCHIVE_SIZE), strict=True):
+             'runtime': {'sha256': pin['runtime']['sha256']},
+             'warp': {'sha256': pin['precompiled_runtime']['sha256']}}
+    for path, size in zip(sources, (model.size, pin['runtime']['size'], pin['precompiled_runtime']['size']), strict=True):
       if path.is_symlink() or not path.is_file() or path.stat().st_size != size:
-        raise ValueError(f'Missing or incomplete ETCW package file: {path.name}')
-    return etcw.MODEL_NAME, model, value, sources
+        raise ValueError(f'Missing or incomplete sunnypilot package file: {path.name}')
+    return pin['name'], model, value, sources
   else:
     directory = cache / 'library' / key
     if directory.is_symlink() or directory.resolve().parent != (cache / 'library').absolute():
@@ -83,6 +82,16 @@ def _selected(cache):
   return catalog.read_json(cache / 'egpu-selection.json').get('selected', DEFAULT)
 
 
+def _is_sunny_package(cache, key):
+  from openpilot.common.sunny_model_package import BACKEND, LEGACY_KEY
+  if key == LEGACY_KEY:
+    return True
+  try:
+    return _json(cache / 'library' / key / 'manifest.json').get('backend') == BACKEND
+  except (OSError, ValueError, TypeError, AttributeError):
+    return False
+
+
 def boot_selection(cache):
   state = catalog.read_json(cache / 'egpu-boot-selection.json')
   return state if state.get('boot') == catalog.boot_id() else {}
@@ -101,7 +110,7 @@ def selected_backend(cache):
 
 def _identity(model, value):
   if value.get('backend') == 'sunnypilot-tinygrad-v1':
-    return [model.model_id, model.sha256, value['runtime']['sha256'], value['warp']['sha256']]
+    return [value['package_key'], model.model_id, model.sha256, value['runtime']['sha256'], value['warp']['sha256']]
   return [model.model_id, model.sha256, model.url, value['runtime']['sha256']]
 
 
@@ -172,8 +181,9 @@ def install(cache):
   from openpilot.selfdrive.modeld import precompiled_model as pm
   _, model, value, sources = boot_package(cache)
   if value.get('backend') == 'sunnypilot-tinygrad-v1':
-    from openpilot.common import etcw_model_package as etcw
-    etcw.install(cache)
+    from openpilot.common import sunny_model_package as sunny
+    key = boot_selection(cache)['selected']
+    sunny.install(cache, key)
     destination = bm.model_path(model, cache)
     _install(sources[0], destination, value['model'])
     state = bm.read_state(cache)

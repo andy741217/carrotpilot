@@ -53,12 +53,13 @@ def build_usbgpu_model(spinner: Spinner) -> bool:
   try:
     from openpilot.selfdrive.modeld import offline_egpu_library
     sunny_backend = offline_egpu_library.selected_backend(model_cache_dir()) == 'sunnypilot-tinygrad-v1'
+    sunny_model_key = offline_egpu_library.effective(model_cache_dir()) if sunny_backend else None
   except (OSError, ValueError, TypeError, KeyError, AttributeError):
     sunny_backend = False
   if sunny_backend:
     if not usbgpu_present():
       write_big_model_status(model_cache_dir(), "waiting_for_ignition",
-                             detail="ETCW package selected; waiting for Chestnut USB eGPU", **status_values)
+                             detail="Sunny runtime package selected; waiting for Chestnut USB eGPU", **status_values)
       return True
     try:
       from openpilot.selfdrive.modeld.precompiled_validation import camera_sizes, device_context
@@ -68,15 +69,16 @@ def build_usbgpu_model(spinner: Spinner) -> bool:
       except (OSError, ValueError, KeyError, TypeError):
         device = ''
       for width, height in camera_sizes(device):
-        spinner.update(f"USB eGPU big model\nChecking ETCW runtime at {width}x{height}")
-        model = SunnyModelState(width, height, 'etcw')
+        spinner.update(f"USB eGPU big model\nChecking Sunny runtime at {width}x{height}")
+        model = SunnyModelState(width, height, sunny_model_key)
         model.close()
-      write_big_model_status(model_cache_dir(), "compiled", detail="ETCW runtime smoke check passed", **status_values)
-      print("Using pinned ETCW tinygrad runtime and verified camera warps")
+      write_big_model_status(model_cache_dir(), "compiled", detail="Sunny runtime smoke check passed", **status_values)
+      print("Using the package's pinned tinygrad runtime and verified camera warps")
       return True
     except Exception as exc:
-      write_big_model_status(model_cache_dir(), "error", detail=f"ETCW runtime check failed: {exc}"[:2000], **status_values)
-      print(f"ETCW runtime check failed; using the internal model: {exc}")
+      detail = f"Sunny runtime check failed: {exc}"[:2000]
+      write_big_model_status(model_cache_dir(), "error", detail=detail, **status_values)
+      print(f"Sunny runtime check failed; using the internal model: {exc}")
       return False
   # Only ONNX models can fall back to local SCons compilation.
   fallback = 'internal model' if manifest.precompiled_only else 'local compiler'
