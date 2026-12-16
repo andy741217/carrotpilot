@@ -55,6 +55,16 @@ def adjacent_corner_targets(points):
   return targets
 
 
+def lead_tracking_color(lead, radar_points):
+  if not lead.present or not lead.modelProb > 0.5:
+    return None
+  if not lead.radar:
+    return (65, 165, 255)
+  if any(point.trackId == lead.radarTrackId and str(point.radarSource) == "frontRadar" for point in radar_points):
+    return (255, 210, 40)
+  return None
+
+
 class LeadVehicle:
   def __init__(self):
     self.bar = np.empty((0, 2), dtype=np.float32)
@@ -174,6 +184,14 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
       self._draw_lane_lines()
       self._draw_path()
       self.blendful.draw(self._rect)
+
+    if render_lead_indicator and sm.alive["radarState"] and ui_state.received_since_started("radarState"):
+      radar_points = ()
+      if (sm.alive["radarTracks"] and sm.valid["radarTracks"] and ui_state.received_since_started("radarTracks")):
+        radar_points = sm["radarTracks"].points
+      color = lead_tracking_color(lead_one, radar_points)
+      if color is not None:
+        self._draw_tracking_box(lead_one, color)
 
     if render_lead_indicator:
       self._update_lead_bars(sm)
@@ -295,6 +313,29 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
       draw_polygon(self._rect, path_pts, gradient=_faded(self._path_gradient, self._visible))
     else:
       draw_polygon(self._rect, path_pts, rl.Color(255, 255, 255, round(30 * self._visible)))
+
+  def _draw_tracking_box(self, lead, color):
+    path = self._path.raw_points
+    distance = float(lead.dRel) + RADAR_TO_CAMERA
+    lateral = -float(lead.yRel) + self._camera_offset
+    if len(path) < 2 or not np.isfinite(lateral) or not 2.0 <= distance <= MAX_DRAW_DISTANCE:
+      return
+
+    ground = np.interp(distance, path[:, 0], path[:, 2]) + self._path_offset_z
+    corners = np.array([[distance, lateral + dy, ground + dz]
+                        for dy in (-0.9, 0.9) for dz in (-1.5, 0.0)])
+    projected = self._car_space_transform @ corners.T
+    if not np.isfinite(projected).all() or not (projected[2] > 0.1).all():
+      return
+
+    pixels = (projected[:2] / projected[2]).T + self._draw_offset()
+    left, top = pixels.min(axis=0)
+    right, bottom = pixels.max(axis=0)
+    rect = self._rect
+    left, right = max(left, rect.x), min(right, rect.x + rect.width)
+    top, bottom = max(top, rect.y), min(bottom, rect.y + rect.height)
+    if right > left and bottom > top:
+      rl.draw_rectangle_lines_ex(rl.Rectangle(left, top, right - left, bottom - top), 3, rl.Color(*color, 255))
 
   def _draw_lead_indicator(self):
     offset = self._draw_offset()
