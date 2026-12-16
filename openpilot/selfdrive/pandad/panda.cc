@@ -115,8 +115,8 @@ void Panda::set_power_saving(bool power_saving) {
 }
 
 
-void Panda::set_ev6_lane_change_display(uint16_t direction) {
-  handle->control_write(0xfa, direction, 0);
+void Panda::set_ev6_lane_display(uint16_t direction, uint16_t lane_position) {
+  handle->control_write(0xfa, direction, lane_position);
 }
 
 void Panda::send_heartbeat(bool engaged, bool engaged_mads) {

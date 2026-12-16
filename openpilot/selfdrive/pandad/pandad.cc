@@ -1,9 +1,11 @@
 #include "selfdrive/pandad/pandad.h"
 
+#include <algorithm>
 #include <array>
 #include <bitset>
 #include <cassert>
 #include <cerrno>
+#include <cmath>
 #include <memory>
 #include <thread>
 #include <utility>
@@ -391,22 +393,38 @@ void pandad_run(Panda *panda) {
       if (is_onroad && safety_configs.size() > 0 &&
           (safety_configs[safety_configs.size() - 1].getSafetyParam() & EV6_ADRV_CLUSTER)) {
         uint16_t direction = 0;
+        uint16_t lane_position = 0;
         const uint64_t now = nanos_since_boot();
         const auto model_time = sm["modelV2"].getLogMonoTime();
         const auto car_state = sm["carState"].getCarState();
-        const auto meta = sm["modelV2"].getModelV2().getMeta();
+        const auto model = sm["modelV2"].getModelV2();
+        const auto meta = model.getMeta();
         if (engaged && sm.allAliveAndValid({"modelV2", "carState", "carControl"}) &&
             sm["carControl"].getCarControl().getLatActive() && now >= model_time && now - model_time <= 200000000U &&
-            car_state.getCanValid() && !car_state.getSteeringPressed() && !car_state.getStockAeb() && !car_state.getStockFcw() &&
-            (meta.getLaneChangeState() == cereal::LaneChangeState::LANE_CHANGE_STARTING ||
-             meta.getLaneChangeState() == cereal::LaneChangeState::LANE_CHANGE_FINISHING)) {
-          if (meta.getLaneChangeDirection() == cereal::LaneChangeDirection::LEFT && !car_state.getLeftBlindspot()) {
-            direction = 3;
-          } else if (meta.getLaneChangeDirection() == cereal::LaneChangeDirection::RIGHT && !car_state.getRightBlindspot()) {
-            direction = 4;
+            car_state.getCanValid() && !car_state.getSteeringPressed() && !car_state.getStockAeb() && !car_state.getStockFcw()) {
+          const auto lines = model.getLaneLines();
+          const auto probs = model.getLaneLineProbs();
+          if (lines.size() >= 3 && probs.size() >= 3 && probs[1] >= 0.5f && probs[2] >= 0.5f &&
+              lines[1].getY().size() > 0 && lines[2].getY().size() > 0) {
+            const float left = lines[1].getY()[0];
+            const float right = lines[2].getY()[0];
+            const float width = right - left;
+            if (std::isfinite(left) && std::isfinite(right) && std::abs(left) <= 5.0f && std::abs(right) <= 5.0f &&
+                width >= 2.4f && width <= 5.0f) {
+              // Wire value zero means unavailable. The displayed left/right positions sum to 30.
+              lane_position = 1 + std::lround(30.0f * std::clamp(-left / width, 0.0f, 1.0f));
+            }
+          }
+          if (meta.getLaneChangeState() == cereal::LaneChangeState::LANE_CHANGE_STARTING ||
+             meta.getLaneChangeState() == cereal::LaneChangeState::LANE_CHANGE_FINISHING) {
+            if (meta.getLaneChangeDirection() == cereal::LaneChangeDirection::LEFT && !car_state.getLeftBlindspot()) {
+              direction = 3;
+            } else if (meta.getLaneChangeDirection() == cereal::LaneChangeDirection::RIGHT && !car_state.getRightBlindspot()) {
+              direction = 4;
+            }
           }
         }
-        panda->set_ev6_lane_change_display(direction);
+        panda->set_ev6_lane_display(direction, lane_position);
       }
     }
 
