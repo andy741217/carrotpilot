@@ -1,0 +1,11 @@
+--- a/openpilot/common/params_keys.h
++++ b/openpilot/common/params_keys.h
+@@ -238,6 +238,8 @@
+     {"BackupManager_RestoreVersion", {PERSISTENT, STRING}},
+ 
+     // sunnypilot car specific params
++    {"CanfdHDA2", {PERSISTENT, INT, "1"}},
++    {"HyundaiCameraSCC", {PERSISTENT, INT, "1"}},
+     {"HyundaiLongitudinalTuning", {PERSISTENT | BACKUP, INT, "0"}},
+     {"SubaruStopAndGo", {PERSISTENT | BACKUP, BOOL, "0"}},
+     {"SubaruStopAndGoManualParkingBrake", {PERSISTENT | BACKUP, BOOL, "0"}},
