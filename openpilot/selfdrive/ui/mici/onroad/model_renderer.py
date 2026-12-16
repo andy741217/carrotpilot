@@ -44,7 +44,15 @@ def adjacent_corner_tracks(points):
     d_rel, y_rel = float(point.dRel), float(point.yRel)
     if np.isfinite(d_rel) and np.isfinite(y_rel) and 2.0 <= d_rel <= 80.0 and 1.8 <= abs(y_rel) <= 6.0:
       candidates.append((d_rel, y_rel))
-  return sorted(candidates)[:8]
+  return sorted(candidates)
+
+
+def adjacent_corner_targets(points):
+  targets = {}
+  for distance, lateral in adjacent_corner_tracks(points):
+    # Radar yRel is positive on the left.
+    targets.setdefault("L" if lateral > 0 else "R", distance)
+  return targets
 
 
 class LeadVehicle:
@@ -167,10 +175,6 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
       self._draw_path()
       self.blendful.draw(self._rect)
 
-    if (ui_state.CP is not None and ui_state.CP.carFingerprint == "KIA_EV6"
-        and sm.all_checks(["radarTracks"]) and ui_state.received_since_started("radarTracks")):
-      self._draw_adjacent_corner_tracks(sm["radarTracks"].points)
-
     if render_lead_indicator:
       self._update_lead_bars(sm)
       self._draw_lead_indicator()
@@ -291,23 +295,6 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
       draw_polygon(self._rect, path_pts, gradient=_faded(self._path_gradient, self._visible))
     else:
       draw_polygon(self._rect, path_pts, rl.Color(255, 255, 255, round(30 * self._visible)))
-
-  def _draw_adjacent_corner_tracks(self, points):
-    raw_path = self._path.raw_points
-    if len(raw_path) < 2:
-      return
-    offset = self._draw_offset()
-    for d_rel, y_rel in adjacent_corner_tracks(points):
-      d = d_rel + RADAR_TO_CAMERA
-      if not raw_path[0, 0] <= d <= raw_path[-1, 0]:
-        continue
-      z = np.interp(d, raw_path[:, 0], raw_path[:, 2]) + self._path_offset_z
-      corners = np.array([[d - 0.8, -y_rel - 0.45, z], [d + 0.8, -y_rel - 0.45, z],
-                          [d + 0.8, -y_rel + 0.45, z], [d - 0.8, -y_rel + 0.45, z]])
-      pts = self._car_space_transform @ corners.T
-      if np.all(np.isfinite(pts)) and np.all(pts[2] > 0.1):
-        polygon = (pts[:2] / pts[2]).T.astype(np.float32)
-        draw_polygon(self._rect, polygon + offset, rl.Color(70, 200, 255, 210))
 
   def _draw_lead_indicator(self):
     offset = self._draw_offset()

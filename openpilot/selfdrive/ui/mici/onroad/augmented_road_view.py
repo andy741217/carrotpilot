@@ -10,7 +10,7 @@ from openpilot.selfdrive.ui.mici.onroad.driver_state import DriverStateRenderer
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
-from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer
+from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer, adjacent_corner_targets
 from openpilot.selfdrive.ui.mici.onroad.navigation import NavigationPanel, PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall
 from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
@@ -162,6 +162,22 @@ class BookmarkIcon(Widget):
 
 
 class AugmentedRoadView(CameraView):
+  def _draw_corner_radar_badges(self):
+    sm = ui_state.sm
+    if (ui_state.CP is None or ui_state.CP.carFingerprint != "KIA_EV6"
+        or not sm.alive["radarTracks"] or not sm.valid["radarTracks"]
+        or not ui_state.received_since_started("radarTracks")):
+      return
+
+    rect = self._content_rect
+    for side, distance in adjacent_corner_targets(sm["radarTracks"].points).items():
+      x = int(rect.x + rect.width * (0.17 if side == "L" else 0.83))
+      y = int(rect.y + rect.height * 0.58)
+      label = f"{side} {distance:.0f}m"
+      width = rl.measure_text(label, 30) + 28
+      rl.draw_rectangle(x - width // 2, y - 23, width, 46, rl.Color(0, 0, 0, 205))
+      rl.draw_text(label, x - (width - 28) // 2, y - 15, 30, rl.Color(110, 220, 255, 255))
+
   def __init__(self, bookmark_callback=None, stream_type: VisionStreamType = VisionStreamType.VISION_STREAM_NARROW_ROAD):
     super().__init__("camerad", stream_type)
     self._bookmark_callback = bookmark_callback
@@ -267,6 +283,8 @@ class AugmentedRoadView(CameraView):
 
     # Fade out bottom of overlays for looks
     rl.draw_texture_ex(self._fade_texture, rl.Vector2(self._content_rect.x, self._content_rect.y), 0.0, 1.0, rl.WHITE)
+    self._draw_corner_radar_badges()
+
 
     self._hud_renderer.set_can_draw_top_icons(alert_to_render is None)
     # critical alerts show a warning icon where the torque bar is
