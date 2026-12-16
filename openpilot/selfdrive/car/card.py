@@ -196,6 +196,9 @@ class Car:
 
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)
+    if self.CP.carFingerprint == "KIA_EV6" and RD is not None:
+      points = tuple(RD.points) if not RD.errors.canError else ()
+      self.CI.CS.ev6_cluster_radar_snapshot = (time.monotonic(), points)
 
     self.sm.update(0)
 
