@@ -324,10 +324,14 @@ function prepare_big_model_if_needed {
   BIG_MODEL_SHA=""
   unset CARROT_BIG_MODEL_STARTUP_FAILED
 
-  # With an attached eGPU, install this checkout's selection before building or
-  # starting modeld. Offline delivery retries here instead of running an old model.
+  # Install this checkout's selection before building or starting modeld. A local
+  # Sunny package only needs storage access, so install it even if the USB eGPU
+  # has not enumerated yet; otherwise the old active model remains pinned.
   if ! python3 -c 'from openpilot.selfdrive.modeld.helpers import usbgpu_present; raise SystemExit(0 if usbgpu_present() else 1)' 2>/dev/null; then
-    return
+    if ! python3 -c 'import os; from openpilot.selfdrive.modeld.big_model import DEFAULT_MANIFEST_URL, model_cache_dir; from openpilot.selfdrive.modeld.offline_egpu_library import selected_backend; cache = model_cache_dir(); raise SystemExit(0 if os.getenv("CARROT_BIG_MODEL_MANIFEST", DEFAULT_MANIFEST_URL) == DEFAULT_MANIFEST_URL and selected_backend(cache) == "sunnypilot-tinygrad-v1" else 1)' 2>/dev/null; then
+      return
+    fi
+    echo "USB eGPU is not enumerated yet; installing the selected offline Sunny package from local storage."
   fi
 
   if ! flock /tmp/big_model_update.lock python3 -m openpilot.selfdrive.modeld.big_model --prepare-for-startup --retry-network; then
