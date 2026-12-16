@@ -71,6 +71,7 @@ public:
   std::optional<std::vector<uint8_t>> get_firmware_version();
   bool up_to_date();
   void set_power_saving(bool power_saving);
+  void set_ev6_lane_change_display(uint16_t direction);
   void send_heartbeat(bool engaged, bool engaged_mads);
   void set_can_fd_auto(uint16_t bus, bool enabled);
   void can_send(const capnp::List<cereal::CanData>::Reader &can_data_list);
