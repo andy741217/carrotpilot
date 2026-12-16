@@ -4,8 +4,8 @@
 	branch = ev6-adas-harness
 [submodule "opendbc"]
   path = opendbc_repo
-  url = https://github.com/chiachunli08/opendbc.git
-	branch = ev6-adas-harness
+  url = https://github.com/andy741217/opendbc.git
+	branch = ev6-adas-steer-request
 [submodule "msgq"]
   path = msgq_repo
   url = https://github.com/sunnypilot/msgq.git
