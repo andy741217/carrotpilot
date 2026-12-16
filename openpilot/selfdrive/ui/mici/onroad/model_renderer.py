@@ -1,5 +1,6 @@
 import numpy as np
 import raylib_nb as rl
+from opendbc.car.hyundai.values import HyundaiFlags
 from openpilot.cereal import log
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
@@ -159,6 +160,7 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
     if render_lead_indicator:
       self._update_lead_bars(sm)
       self._draw_lead_indicator()
+      self._draw_ev6_fused_lead_box(sm)
     else:
       self._lead_bars = [LeadVehicle(), LeadVehicle()]
       self._stop_point = StopPoint()
@@ -281,3 +283,37 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
     offset = self._draw_offset()
     for lead in (*self._lead_bars, self._stop_point):
       draw_polygon(self._rect, lead.bar + offset, rl.Color(255, 255, 255, int(255 * lead.fade_filter.x)))
+
+  def _draw_ev6_fused_lead_box(self, sm):
+    if not sm["carParams"].flags & HyundaiFlags.EV6_FRONT_RADAR or not sm.all_checks(["radarState", "modelV2"]):
+      return
+
+    radar = sm["radarState"]
+    model = sm["modelV2"]
+    lead = radar.leadOne
+    # Radar-only low-speed overrides carry modelProb=0.
+    model_age = sm.logMonoTime["modelV2"] - radar.mdMonoTime
+    if (not lead.present or not lead.radar or lead.radarTrackId < 0 or lead.modelProb <= 0.5
+        or not 0 <= model_age <= 100_000_000 or not model.leadsV3 or model.leadsV3[0].prob <= 0.5):
+      return
+
+    vision = model.leadsV3[0]
+    if not len(vision.x) or not len(vision.y) or not len(self._path.raw_points):
+      return
+    x, y = vision.x[0], vision.y[0] + self._camera_offset
+    if not np.isfinite([x, y]).all() or not 3.0 <= x <= MAX_DRAW_DISTANCE:
+      return
+    path = self._path.raw_points
+    ground = np.interp(x, path[:, 0], path[:, 2]) + self._path_offset_z
+    corners = np.array([[x, y - 0.9, ground - 1.5], [x, y + 0.9, ground - 1.5],
+                        [x, y + 0.9, ground], [x, y - 0.9, ground]])
+    projected = self._car_space_transform @ corners.T
+    if not np.isfinite(projected).all() or np.any(projected[2] <= 0):
+      return
+    points = (projected[:2] / projected[2]).T + self._draw_offset()
+    left, top = points.min(axis=0)
+    right, bottom = points.max(axis=0)
+    if (self._rect.x <= left < right <= self._rect.x + self._rect.width
+        and self._rect.y <= top < bottom <= self._rect.y + self._rect.height):
+      rl.draw_rectangle_lines_ex(rl.Rectangle(float(left), float(top), float(right-left), float(bottom-top)),
+                                 2.0, rl.Color(0, 255, 140, 255))
