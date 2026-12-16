@@ -169,6 +169,10 @@ function show_agnos_update_failure {
 }
 
 function agnos_init {
+  if [ "$(< /VERSION)" != "20.8-sunnypilot.1" ]; then
+    printf 'This branch requires AGNOS 20.8-sunnypilot.1. No OS update was performed.\n' >&2
+    return 1
+  fi
   # TODO: move this to agnos
   sudo rm -f /data/etc/NetworkManager/system-connections/*.nmmeta
   # Cache repair runs under the common cache guard before any Params build.

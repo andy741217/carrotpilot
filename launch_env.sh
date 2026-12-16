@@ -15,8 +15,6 @@ export VECLIB_MAXIMUM_THREADS=1
 # headroom for this until ui is moved to the CPU.
 export QCOM_PRIORITY=12
 
-if [ -z "$AGNOS_VERSION" ]; then
-  export AGNOS_VERSION="19.8-carrot-bt1"
-fi
+export AGNOS_VERSION="20.8-sunnypilot.1"
 
 export STAGING_ROOT="/data/safe_staging"
