@@ -174,9 +174,10 @@ class AugmentedRoadView(CameraView):
       x = int(rect.x + rect.width * (0.17 if side == "L" else 0.83))
       y = int(rect.y + rect.height * 0.58)
       label = f"{side} {distance:.0f}m"
-      width = rl.measure_text(label, 30) + 28
+      font = gui_app.font(FontWeight.BOLD)
+      width = round(rl.measure_text_ex(font, label, 30, 0).x) + 28
       rl.draw_rectangle(x - width // 2, y - 23, width, 46, rl.Color(0, 0, 0, 205))
-      rl.draw_text(label, x - (width - 28) // 2, y - 15, 30, rl.Color(110, 220, 255, 255))
+      rl.draw_text_ex(font, label, rl.Vector2(x - (width - 28) // 2, y - 15), 30, 0, rl.Color(110, 220, 255, 255))
 
   def __init__(self, bookmark_callback=None, stream_type: VisionStreamType = VisionStreamType.VISION_STREAM_NARROW_ROAD):
     super().__init__("camerad", stream_type)
