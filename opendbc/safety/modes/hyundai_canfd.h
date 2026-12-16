@@ -78,6 +78,7 @@ static bool hyundai_ev6_adrv_angle_valid;
 static uint32_t hyundai_ev6_adrv_angle_ts;
 static uint8_t hyundai_ev6_adrv_curvature;
 static uint8_t hyundai_ev6_adrv_lane_change;
+static uint8_t hyundai_ev6_adrv_lane_position;
 static uint32_t hyundai_ev6_adrv_lane_change_ts;
 
 typedef struct {
@@ -95,9 +96,10 @@ static bool hyundai_ev6_adrv_enabled(void) {
          !safety_setup.hyundai_canfd_lka_steer_msg && !safety_setup.hyundai_ccnc;
 }
 
-static inline void hyundai_ev6_adrv_set_lane_change(uint16_t direction, uint32_t now) {
+static inline void hyundai_ev6_adrv_set_lane_display(uint16_t direction, uint16_t lane_position, uint32_t now) {
   if (hyundai_ev6_adrv_enabled()) {
     hyundai_ev6_adrv_lane_change_ts = now;
+    hyundai_ev6_adrv_lane_position = lane_position <= 31U ? (uint8_t)lane_position : 0U;
     hyundai_ev6_adrv_lane_change = (direction == 3U || direction == 4U) ? (uint8_t)direction : 0U;
   }
 }
@@ -195,9 +197,14 @@ static inline void hyundai_ev6_adrv_update_forward(CANPacket_t *msg, int destina
       msg->data[26] = (msg->data[26] & 0xE0U) | hyundai_ev6_adrv_curvature;
       if ((now - hyundai_ev6_adrv_lane_change_ts) > 250000U) {
         hyundai_ev6_adrv_lane_change = 0U;
+        hyundai_ev6_adrv_lane_position = 0U;
       }
       if (((msg->data[4] & 7U) <= 2U) && ((msg->data[5] & 0x38U) == 0U) && ((msg->data[25] & 0xF0U) == 0U)) {
         msg->data[5] |= (uint8_t)(hyundai_ev6_adrv_lane_change << 3U);
+        if ((hyundai_ev6_adrv_lane_position > 0U) && (msg->data[29] == 15U) && (msg->data[30] == 15U)) {
+          msg->data[29] = hyundai_ev6_adrv_lane_position - 1U;
+          msg->data[30] = 30U - msg->data[29];
+        }
       }
       hyundai_ev6_adrv_render_corner(msg, now);
       uint32_t crc = hyundai_common_canfd_compute_checksum(msg);
@@ -360,6 +367,7 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *msg) {
 static safety_config hyundai_canfd_init(uint16_t param) {
   hyundai_ev6_adrv_angle_valid = false;
   hyundai_ev6_adrv_lane_change = 0U;
+  hyundai_ev6_adrv_lane_position = 0U;
   for (unsigned int index = 0U; index < 5U; index++) {
     hyundai_ev6_corner[index][0].distance = 0U;
     hyundai_ev6_corner[index][1].distance = 0U;
