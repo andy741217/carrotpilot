@@ -7,7 +7,7 @@
 #include "tools/replay/util.h"
 
 #ifndef __APPLE__
-#include "system/loggerd/encoder/v4l_decoder.h"
+#include "tools/replay/qcom_decoder.h"
 #endif
 
 extern "C" {
@@ -67,14 +67,14 @@ private:
 };
 
 #ifndef __APPLE__
-class V4LVideoDecoder : public VideoDecoder {
+class QcomVideoDecoder : public VideoDecoder {
 public:
-  V4LVideoDecoder() {};
-  ~V4LVideoDecoder() override {};
+  QcomVideoDecoder() {};
+  ~QcomVideoDecoder() override {};
   bool open(AVCodecParameters *codecpar, bool hw_decoder) override;
   bool decode(FrameReader *reader, int idx, VisionBuf *buf) override;
 
 private:
-  V4LDecoder v4l_decoder;
+  MsmVidc msm_vidc = MsmVidc();
 };
 #endif

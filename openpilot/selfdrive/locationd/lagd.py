@@ -6,15 +6,12 @@ from collections import deque
 from functools import partial
 
 import openpilot.cereal.messaging as messaging
-from openpilot.cereal import log
-from opendbc.car.structs import car
+from openpilot.cereal import car, log
 from openpilot.cereal.services import SERVICE_LIST
-from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose, fft_next_good_size, parabolic_peak_interp
-from openpilot.sunnypilot.livedelay.lagd_toggle import LagdToggle
 
 BLOCK_SIZE = 100
 BLOCK_NUM = 50
@@ -22,11 +19,11 @@ BLOCK_NUM_NEEDED = 5
 MOVING_WINDOW_SEC = 60.0
 MIN_OKAY_WINDOW_SEC = 25.0
 MIN_RECOVERY_BUFFER_SEC = 2.0
-MIN_VEGO = 50.0 * CV.MPH_TO_MS
+MIN_VEGO = 15.0
 MIN_ABS_YAW_RATE = 0.0
 MAX_YAW_RATE_SANITY_CHECK = 1.0
 MIN_NCC = 0.95
-MAX_LAG = 0.65
+MAX_LAG = 1.0
 MIN_LAG = 0.15
 MAX_LAG_STD = 0.1
 MAX_LAT_ACCEL = 2.0
@@ -37,8 +34,6 @@ CORR_BORDER_OFFSET = 5
 LAG_CANDIDATE_CORR_THRESHOLD = 0.9
 SMOOTH_K = 5
 SMOOTH_SIGMA = 1.0
-
-VERSION = 1  # bump this to invalidate old parameter caches
 
 
 def masked_symmetric_moving_average(x: np.ndarray, mask: np.ndarray, k: int, sigma: float) -> np.ndarray:
@@ -172,7 +167,7 @@ class BlockAverage:
 
 
 class LateralLagEstimator:
-  inputs = {"carControl", "carState", "controlsState", "extrinsicsCalibration", "deviceMotion"}
+  inputs = {"carControl", "carState", "controlsState", "liveCalibration", "livePose"}
 
   def __init__(self, CP: car.CarParams, dt: float,
                block_count: int = BLOCK_NUM, min_valid_block_count: int = BLOCK_NUM_NEEDED, block_size: int = BLOCK_SIZE,
@@ -220,39 +215,38 @@ class LateralLagEstimator:
     self.block_avg = BlockAverage(self.block_count, self.block_size, valid_blocks, initial_lag)
 
   def get_msg(self, valid: bool, debug: bool = False) -> capnp._DynamicStructBuilder:
-    msg = messaging.new_message('lateralDelay')
+    msg = messaging.new_message('liveDelay')
 
     msg.valid = valid
 
-    lateralDelay = msg.lateralDelay
+    liveDelay = msg.liveDelay
 
     valid_mean_lag, valid_std, current_mean_lag, current_std = self.block_avg.get()
     if self.block_avg.valid_blocks >= self.min_valid_block_count and not np.isnan(valid_mean_lag) and not np.isnan(valid_std):
       if valid_std > MAX_LAG_STD:
-        lateralDelay.status = log.LateralDelay.Status.invalid
+        liveDelay.status = log.LiveDelayData.Status.invalid
       else:
-        lateralDelay.status = log.LateralDelay.Status.estimated
+        liveDelay.status = log.LiveDelayData.Status.estimated
     else:
-      lateralDelay.status = log.LateralDelay.Status.unestimated
+      liveDelay.status = log.LiveDelayData.Status.unestimated
 
-    if lateralDelay.status == log.LateralDelay.Status.estimated:
-      lateralDelay.lateralDelay = min(MAX_LAG, max(MIN_LAG, valid_mean_lag))
+    if liveDelay.status == log.LiveDelayData.Status.estimated:
+      liveDelay.lateralDelay = min(MAX_LAG, max(MIN_LAG, valid_mean_lag))
     else:
-      lateralDelay.lateralDelay = self.initial_lag
+      liveDelay.lateralDelay = self.initial_lag
 
     if not np.isnan(current_mean_lag) and not np.isnan(current_std):
-      lateralDelay.lateralDelayEstimate = current_mean_lag
-      lateralDelay.lateralDelayEstimateStd = current_std
+      liveDelay.lateralDelayEstimate = current_mean_lag
+      liveDelay.lateralDelayEstimateStd = current_std
     else:
-      lateralDelay.lateralDelayEstimate = self.initial_lag
-      lateralDelay.lateralDelayEstimateStd = 0.0
+      liveDelay.lateralDelayEstimate = self.initial_lag
+      liveDelay.lateralDelayEstimateStd = 0.0
 
-    lateralDelay.validBlocks = self.block_avg.valid_blocks
-    lateralDelay.calPerc = min(100 * (self.block_avg.valid_blocks * self.block_size + self.block_avg.idx) //
+    liveDelay.validBlocks = self.block_avg.valid_blocks
+    liveDelay.calPerc = min(100 * (self.block_avg.valid_blocks * self.block_size + self.block_avg.idx) //
                             (self.min_valid_block_count * self.block_size), 100)
     if debug:
-      lateralDelay.points = self.block_avg.values.flatten().tolist()
-    lateralDelay.version = VERSION
+      liveDelay.points = self.block_avg.values.flatten().tolist()
 
     return msg
 
@@ -265,11 +259,11 @@ class LateralLagEstimator:
     elif which == "controlsState":
       self.steering_saturated = getattr(msg.lateralControlState, msg.lateralControlState.which()).saturated
       self.desired_curvature = msg.desiredCurvature
-    elif which == "extrinsicsCalibration":
-      self.calibrator.feed_extrinsics_calibration(msg)
-    elif which == "deviceMotion":
-      device_motion = Pose.from_device_motion(msg)
-      calibrated_pose = self.calibrator.build_calibrated_pose(device_motion)
+    elif which == "liveCalibration":
+      self.calibrator.feed_live_calib(msg)
+    elif which == "livePose":
+      device_pose = Pose.from_live_pose(msg)
+      calibrated_pose = self.calibrator.build_calibrated_pose(device_pose)
       self.yaw_rate = calibrated_pose.angular_velocity.yaw
       self.yaw_rate_std = calibrated_pose.angular_velocity.yaw_std
       self.pose_valid = msg.angularVelocityDevice.valid and msg.posenetOK and msg.inputsOK
@@ -369,14 +363,13 @@ def retrieve_initial_lag(params: Params, CP: car.CarParams):
   if last_lag_data is not None:
     try:
       with log.Event.from_bytes(last_lag_data) as last_lag_msg, car.CarParams.from_bytes(last_carparams_data) as last_CP:
-        ld = last_lag_msg.lateralDelay
+        ld = last_lag_msg.liveDelay
         if last_CP.carFingerprint != CP.carFingerprint:
           raise Exception("Car model mismatch")
 
-        lag, valid_blocks, status, version = ld.lateralDelayEstimate, ld.validBlocks, ld.status, ld.version
+        lag, valid_blocks, status = ld.lateralDelayEstimate, ld.validBlocks, ld.status
         assert valid_blocks <= BLOCK_NUM, "Invalid number of valid blocks"
-        assert status != log.LateralDelay.Status.invalid, "Lag estimate is invalid"
-        assert version == VERSION, f"Lag estimate is from a different version (got {version}, expected {VERSION})"
+        assert status != log.LiveDelayData.Status.invalid, "Lag estimate is invalid"
         return lag, valid_blocks
     except Exception as e:
       cloudlog.error(f"Failed to retrieve initial lag: {e}")
@@ -390,18 +383,16 @@ def main():
 
   DEBUG = bool(int(os.getenv("DEBUG", "0")))
 
-  pm = messaging.PubMaster(['lateralDelay'])
-  sm = messaging.SubMaster(['deviceMotion', 'extrinsicsCalibration', 'carState', 'controlsState', 'carControl'], poll='deviceMotion')
+  pm = messaging.PubMaster(['liveDelay'])
+  sm = messaging.SubMaster(['livePose', 'liveCalibration', 'carState', 'controlsState', 'carControl'], poll='livePose')
 
   params = Params()
   CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
 
-  lag_learner = LateralLagEstimator(CP, 1. / SERVICE_LIST['deviceMotion'].frequency)
+  lag_learner = LateralLagEstimator(CP, 1. / SERVICE_LIST['livePose'].frequency)
   if (initial_lag_params := retrieve_initial_lag(params, CP)) is not None:
     lag, valid_blocks = initial_lag_params
     lag_learner.reset(lag, valid_blocks)
-
-  lagd_toggle = LagdToggle(CP)
 
   while True:
     sm.update()
@@ -412,15 +403,12 @@ def main():
           lag_learner.handle_log(t, which, sm[which])
       lag_learner.update_points()
 
-    # 4Hz driven by deviceMotion
+    # 4Hz driven by livePose
     if sm.frame % 5 == 0:
       lag_learner.update_estimate()
       lag_msg = lag_learner.get_msg(sm.all_checks(), DEBUG)
       lag_msg_dat = lag_msg.to_bytes()
-      pm.send('lateralDelay', lag_msg_dat)
+      pm.send('liveDelay', lag_msg_dat)
 
       if sm.frame % 1200 == 0: # cache every 60 seconds
-        params.put("LiveDelay", lag_msg_dat)
-
-      if sm.frame % 60 == 0:  # read from and write to params every 3 seconds
-        lagd_toggle.update(lag_msg)
+        params.put_nonblocking("LiveDelay", lag_msg_dat)

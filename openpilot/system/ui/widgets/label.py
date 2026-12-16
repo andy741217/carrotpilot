@@ -1,14 +1,16 @@
 import math
 from enum import IntEnum
 from collections.abc import Callable
+from itertools import zip_longest
 from typing import Union
-import raylib_nb as rl
+import pyray as rl
 
 from openpilot.system.ui.lib.application import gui_app, FontWeight, DEFAULT_TEXT_SIZE, DEFAULT_TEXT_COLOR, FONT_SCALE, TextAlignment, TextAlignmentVertical
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.lib.text_measure import measure_text_cached
-from openpilot.system.ui.lib.emoji import emoji_texture, replace_emoji
+from openpilot.system.ui.lib.emoji import find_emoji, emoji_tex
 from openpilot.system.ui.lib.wrap_text import wrap_text
+from openpilot.system.ui.lib.application import font_fallback
 
 ICON_PADDING = 15
 
@@ -36,7 +38,7 @@ def gui_label(
   alignment_vertical: int = TextAlignmentVertical.MIDDLE,
   elide_right: bool = True
 ):
-  font = gui_app.font(font_weight)
+  font = font_fallback(gui_app.font(font_weight), text)
   text_size = measure_text_cached(font, text, font_size)
   display_text = text
 
@@ -74,7 +76,24 @@ def gui_label(
   rl.draw_text_ex(font, display_text, rl.Vector2(text_x, text_y), font_size, 0, color)
 
 
-# Non-interactive text area. Can render an optional specified icon.
+def gui_text_box(
+  rect: rl.Rectangle,
+  text: str,
+  font_size: int = DEFAULT_TEXT_SIZE,
+  color: rl.Color = DEFAULT_TEXT_COLOR,
+  alignment: int = TextAlignment.LEFT,
+  alignment_vertical: int = TextAlignmentVertical.TOP,
+  font_weight: FontWeight = FontWeight.NORMAL,
+  line_scale: float = 1.0,
+):
+  # Match the legacy line spacing using our renderer, without raygui global state.
+  label = UnifiedLabel(text, font_size=font_size, font_weight=font_weight, text_color=color,
+                       alignment=alignment, alignment_vertical=alignment_vertical,
+                       line_height=line_scale / 0.9, elide=False)
+  label.render(rect)
+
+
+# Non-interactive text area. Can render emojis and an optional specified icon.
 class Label(Widget):
   def __init__(self,
                text: str | Callable[[], str],
@@ -116,8 +135,12 @@ class Label(Widget):
     self._update_text(self._text)
 
   def _update_text(self, text):
+    self._emojis = []
     self._text_size = []
     text = _resolve_value(text)
+    # Resolve once for the whole label so ASCII fragments, ellipses and emoji
+    # splits use the same font as wrapping and measurement.
+    self._font = font_fallback(gui_app.font(self._font_weight), text)
 
     if self._elide_right:
       display_text = text
@@ -145,6 +168,7 @@ class Label(Widget):
       self._text_wrapped = wrap_text(self._font, text, self._font_size, round(self._rect.width - (self._text_padding * 2)))
 
     for t in self._text_wrapped:
+      self._emojis.append(find_emoji(t))
       self._text_size.append(measure_text_cached(self._font, t, self._font_size))
 
   def _render(self, _):
@@ -156,9 +180,6 @@ class Label(Widget):
     if self._text_alignment_vertical == TextAlignmentVertical.MIDDLE:
       total_text_height = sum(ts.y for ts in self._text_size) or self._font_size * FONT_SCALE
       text_pos = rl.Vector2(self._rect.x, (self._rect.y + (self._rect.height - total_text_height) // 2))
-    elif self._text_alignment_vertical == TextAlignmentVertical.BOTTOM:
-      total_text_height = sum(ts.y for ts in self._text_size) or self._font_size * FONT_SCALE
-      text_pos = rl.Vector2(self._rect.x, self._rect.y + self._rect.height - total_text_height)
     else:
       text_pos = rl.Vector2(self._rect.x, self._rect.y)
 
@@ -167,18 +188,18 @@ class Label(Widget):
       if len(self._text_wrapped) > 0:
         if self._text_alignment == TextAlignment.LEFT:
           icon_x = self._rect.x + self._text_padding
-          text_pos.x = self._rect.x + self._icon.width + ICON_PADDING
+          text_pos.x = self._icon.width + ICON_PADDING
         elif self._text_alignment == TextAlignment.CENTER:
           total_width = self._icon.width + ICON_PADDING + text_size.x
           icon_x = self._rect.x + (self._rect.width - total_width) / 2
-          text_pos.x = self._rect.x + self._icon.width + ICON_PADDING
+          text_pos.x = self._icon.width + ICON_PADDING
         else:
           icon_x = (self._rect.x + self._rect.width - text_size.x - self._text_padding) - ICON_PADDING - self._icon.width
       else:
         icon_x = self._rect.x + (self._rect.width - self._icon.width) / 2
       rl.draw_texture_v(self._icon, rl.Vector2(icon_x, icon_y), rl.WHITE)
 
-    for text, text_size in zip(self._text_wrapped, self._text_size, strict=True):
+    for text, text_size, emojis in zip_longest(self._text_wrapped, self._text_size, self._emojis, fillvalue=[]):
       line_pos = rl.Vector2(text_pos.x, text_pos.y)
       if self._text_alignment == TextAlignment.LEFT:
         line_pos.x += self._text_padding
@@ -187,15 +208,27 @@ class Label(Widget):
       elif self._text_alignment == TextAlignment.RIGHT:
         line_pos.x += self._rect.width - text_size.x - self._text_padding
 
-      rl.draw_text_ex(self._font, text, line_pos, self._font_size, 0, self._text_color)
+      prev_index = 0
+      for start, end, emoji in emojis:
+        text_before = text[prev_index:start]
+        width_before = measure_text_cached(self._font, text_before, self._font_size)
+        rl.draw_text_ex(self._font, text_before, line_pos, self._font_size, 0, self._text_color)
+        line_pos.x += width_before.x
+
+        tex = emoji_tex(emoji)
+        rl.draw_texture_ex(tex, line_pos, 0.0, self._font_size / tex.height * FONT_SCALE, self._text_color)
+        line_pos.x += self._font_size * FONT_SCALE
+        prev_index = end
+      rl.draw_text_ex(self._font, text[prev_index:], line_pos, self._font_size, 0, self._text_color)
       text_pos.y += (text_size.y or self._font_size * FONT_SCALE) * self._line_scale
 
 
 class UnifiedLabel(Widget):
   """
-  Unified label widget that combines functionality from gui_label and Label.
+  Unified label widget that combines functionality from gui_label, gui_text_box, and Label.
 
   Supports:
+  - Emoji rendering
   - Text wrapping
   - Automatic eliding (single-line or multiline)
   - Proper multiline vertical alignment
@@ -256,16 +289,13 @@ class UnifiedLabel(Widget):
       self._elide = False
       self._wrap_text = False
 
-    self._underline: str | None = None
-    self._underline_from = 0
-
     # Cached data
     self._cached_text: str | None = None
-    self._emoji: dict[str, str] = {}
     self._cached_wrapped_lines: list[str] = []
     self._cached_line_sizes: list[rl.Vector2] = []
+    self._cached_line_emojis: list[list[tuple[int, int, str]]] = []
     self._cached_total_height: float | None = None
-    self._cached_width: float = -1
+    self._cached_width: int = -1
 
     # If max_width is set, initialize rect size for Scroller support
     if max_width is not None:
@@ -305,9 +335,12 @@ class UnifiedLabel(Widget):
       self._spacing_pixels = size * self._letter_spacing  # Recalculate spacing
       self._cached_text = None  # Invalidate cache
 
-  def set_underline(self, phrase: str | None):
-    """Underline the first occurrence of phrase, across line wraps."""
-    self._underline = phrase
+  def set_letter_spacing(self, letter_spacing: float):
+    """Update letter spacing (as percentage, e.g., 0.1 = 10%)."""
+    if self._letter_spacing != letter_spacing:
+      self._letter_spacing = letter_spacing
+      self._spacing_pixels = self._font_size * letter_spacing
+      self._cached_text = None  # Invalidate cache
 
   def set_line_height(self, line_height: float):
     """Update line height (multiplier, e.g., 1.0 = default)."""
@@ -356,19 +389,20 @@ class UnifiedLabel(Widget):
         self._rect.width = max_width
         self._rect.height = self.get_content_height(max_width)
 
-  def _update_text_cache(self, available_width: float):
+  def _update_text_cache(self, available_width: int):
     """Update cached text processing data."""
     text = self.text
+    font = font_fallback(gui_app.font(self._font_weight), text)
 
     # Check if cache is still valid
-    if (self._cached_text == text and
+    if (self._font == font and self._cached_text == text and
         self._cached_width == available_width and
         self._cached_wrapped_lines):
       return
 
+    self._font = font
     self._cached_text = text
     self._cached_width = available_width
-    text, self._emoji = replace_emoji(text, gui_app.font_chars)
 
     # Determine wrapping width
     content_width = available_width - (self._text_padding * 2)
@@ -388,10 +422,13 @@ class UnifiedLabel(Widget):
     if self._scroll:
       self._cached_wrapped_lines = self._cached_wrapped_lines[:1]  # Only first line for scrolling
 
-    # Process each line: measure
+    # Process each line: measure and find emojis
     self._cached_line_sizes = []
+    self._cached_line_emojis = []
 
     for line in self._cached_wrapped_lines:
+      emojis = find_emoji(line)
+      self._cached_line_emojis.append(emojis)
       # Empty lines should still have height (use font size as line height)
       if not line:
         size = rl.Vector2(0, self._font_size * FONT_SCALE)
@@ -419,7 +456,7 @@ class UnifiedLabel(Widget):
     else:
       self._cached_total_height = 0.0
 
-  def _elide_line(self, line: str, max_width: float, force: bool = False) -> str:
+  def _elide_line(self, line: str, max_width: int, force: bool = False) -> str:
     """Elide a single line if it exceeds max_width. If force is True, always elide even if it fits."""
     if not self._elide and not force:
       return line
@@ -448,7 +485,7 @@ class UnifiedLabel(Widget):
         right = mid
     return line[:left - 1] + ellipsis if left > 0 else ellipsis
 
-  def get_content_height(self, max_width: float) -> float:
+  def get_content_height(self, max_width: int) -> float:
     """
     Returns the height needed for text at given max_width.
     Similar to HtmlRenderer.get_total_height().
@@ -480,12 +517,14 @@ class UnifiedLabel(Widget):
     # Calculate which lines fit in the available height
     visible_lines: list[str] = []
     visible_sizes: list[rl.Vector2] = []
+    visible_emojis: list[list[tuple[int, int, str]]] = []
 
     current_height = 0.0
     broke_early = False
-    for line, size in zip(
+    for line, size, emojis in zip(
       self._cached_wrapped_lines,
       self._cached_line_sizes,
+      self._cached_line_emojis,
       strict=True):
 
       # Calculate height needed for this line
@@ -506,6 +545,7 @@ class UnifiedLabel(Widget):
 
       visible_lines.append(line)
       visible_sizes.append(size)
+      visible_emojis.append(emojis)
 
       current_height += line_height_needed
 
@@ -549,8 +589,7 @@ class UnifiedLabel(Widget):
 
     # Render each line
     current_y = start_y
-    self._underline_from = 0
-    for idx, (line, size) in enumerate(zip(visible_lines, visible_sizes, strict=True)):
+    for idx, (line, size, emojis) in enumerate(zip(visible_lines, visible_sizes, visible_emojis, strict=True)):
       if self._needs_scroll:
         if self._scroll_state == ScrollState.STARTING:
           if self._scroll_pause_t is None:
@@ -569,14 +608,12 @@ class UnifiedLabel(Widget):
       else:
         self.reset_scroll()
 
-      self._render_line(line, size, current_y)
-      if self._underline and not self._needs_scroll and not self._emoji:
-        self._draw_underline(self._underline, line, current_y)
+      self._render_line(line, size, emojis, current_y)
 
       # Draw 2nd instance for scrolling
       if self._needs_scroll and self._scroll_state != ScrollState.STARTING:
         text2_scroll_offset = size.x + self._rect.width / 3
-        self._render_line(line, size, current_y, text2_scroll_offset)
+        self._render_line(line, size, emojis, current_y, text2_scroll_offset)
 
       # Move to next line (if not last line)
       if idx < len(visible_lines) - 1:
@@ -586,8 +623,7 @@ class UnifiedLabel(Widget):
     if self._needs_scroll:
       # draw black fade on left and right
       fade_width = 20
-      right_x = int(self._rect.x) + int(self._rect.width) - fade_width
-      rl.draw_rectangle_gradient_h(right_x, int(self._rect.y), fade_width, int(self._rect.height), rl.BLANK, rl.BLACK)
+      rl.draw_rectangle_gradient_h(int(self._rect.x + self._rect.width - fade_width), int(self._rect.y), fade_width, int(self._rect.height), rl.BLANK, rl.BLACK)
 
       # stop drawing left fade once text scrolls past
       text_width = visible_sizes[0].x if visible_sizes else 0
@@ -616,7 +652,7 @@ class UnifiedLabel(Widget):
     shimmer = math.exp(-0.5 * d * d / (sigma * sigma))
     return self.SHIMMER_LOW_OPACITY + (1.0 - self.SHIMMER_LOW_OPACITY) * shimmer
 
-  def _render_line(self, line, size, current_y, x_offset=0.0):
+  def _render_line(self, line, size, emojis, current_y, x_offset=0.0):
     # Calculate horizontal position
     if self._alignment == TextAlignment.LEFT:
       line_x = self._rect.x + self._text_padding
@@ -628,56 +664,36 @@ class UnifiedLabel(Widget):
       line_x = self._rect.x + self._text_padding
     line_x += self._scroll_offset + x_offset
 
-    if self._emoji:
-      self._render_line_emoji(line, line_x, current_y)
-    elif self._shimmer:
+    if self._shimmer:
       self._render_line_shimmer(line, line_x, current_y)
     else:
-      self._render_line_normal(line, line_x, current_y)
+      # Render line with emojis
+      self._render_line_normal(line, emojis, line_x, current_y)
 
-  def _draw_underline(self, phrase: str, line: str, current_y: float):
-    text = self.text
-    start = text.find(phrase)
-    line_start = text.find(line, self._underline_from)
-    if start < 0 or line_start < 0:  # elided lines aren't in the text
-      return
-    self._underline_from = line_start + len(line)
-    a, b = max(start, line_start), min(start + len(phrase), line_start + len(line))
-    if a >= b:
-      return
-    seg = line[a - line_start:b - line_start].strip()
-    if not seg:
-      return
-    a = line_start + line.index(seg, a - line_start)
-    x = self._rect.x + self._text_padding + self._scroll_offset
-    if a > line_start:
-      x += measure_text_cached(self._font, line[:a - line_start], self._font_size, self._spacing_pixels).x
-    width = measure_text_cached(self._font, seg, self._font_size, self._spacing_pixels).x
-    rl.draw_rectangle_rec(rl.Rectangle(x, current_y + self._font_size * 1.02, width, 3), self._text_color)
-
-  def _render_line_normal(self, line, line_x, current_y):
+  def _render_line_normal(self, line, emojis, line_x, current_y):
     line_pos = rl.Vector2(line_x, current_y)
-    rl.draw_text_ex(self._font, line, line_pos, self._font_size, self._spacing_pixels, self._text_color)
+    prev_index = 0
 
-  def _render_line_emoji(self, line, line_x, current_y):
-    # draw text runs, and each emoji centered over its two placeholders
-    line_height = self._font_size * FONT_SCALE
-    i = 0
-    while i < len(line):
-      is_emoji = line[i] in self._emoji
-      j = i + 1
-      while j < len(line) and not is_emoji and line[j] not in self._emoji:
-        j += 1
-      x = line_x + (measure_text_cached(self._font, line[:i], self._font_size, self._spacing_pixels).x + self._spacing_pixels if i else 0)
-      if not is_emoji:
-        rl.draw_text_ex(self._font, line[i:j], rl.Vector2(x, current_y), self._font_size, self._spacing_pixels, self._text_color)
-      elif line[i - 1:i] != line[i]:
-        width = measure_text_cached(self._font, line[i] * 2, self._font_size, self._spacing_pixels).x
-        texture = emoji_texture(self._emoji[line[i]])
-        scale = min(width, line_height * 0.85) / max(texture.width, texture.height)
-        pos = rl.Vector2(x + (width - texture.width * scale) / 2, current_y + (line_height - texture.height * scale) / 2)
-        rl.draw_texture_ex(texture, pos, 0.0, scale, rl.Color(255, 255, 255, self._text_color.a))
-      i = j
+    for start, end, emoji in emojis:
+      # Draw text before emoji
+      text_before = line[prev_index:start]
+      if text_before:
+        rl.draw_text_ex(self._font, text_before, line_pos, self._font_size, self._spacing_pixels, self._text_color)
+        width_before = measure_text_cached(self._font, text_before, self._font_size, self._spacing_pixels)
+        line_pos.x += width_before.x
+
+      # Draw emoji
+      tex = emoji_tex(emoji)
+      emoji_scale = self._font_size / tex.height * FONT_SCALE
+      rl.draw_texture_ex(tex, line_pos, 0.0, emoji_scale, self._text_color)
+      # Emoji width is font_size * FONT_SCALE (as per measure_text_cached)
+      line_pos.x += self._font_size * FONT_SCALE
+      prev_index = end
+
+    # Draw remaining text after last emoji
+    text_after = line[prev_index:]
+    if text_after:
+      rl.draw_text_ex(self._font, text_after, line_pos, self._font_size, self._spacing_pixels, self._text_color)
 
   def _render_line_shimmer(self, line, line_x, current_y):
     # Shimmer range based on widest line so sweep is even across all lines

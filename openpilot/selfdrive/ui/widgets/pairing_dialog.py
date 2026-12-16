@@ -1,8 +1,11 @@
-import raylib_nb as rl
+import pyray as rl
+import qrcode
+import numpy as np
 import time
 
-from openpilot.common.qrcode import make_texture
+from openpilot.common.api import Api, comma_connect_enabled
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.params import Params
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.multilang import tr
@@ -19,16 +22,47 @@ class PairingDialog(Widget):
 
   def __init__(self):
     super().__init__()
+    self.params = Params()
     self.qr_texture: rl.Texture | None = None
     self.last_qr_generation = float('-inf')
     self._close_btn = IconButton(gui_app.texture("icons/close.png", 80, 80))
     self._close_btn.set_click_callback(gui_app.pop_widget)
 
-  def _generate_qr_code(self) -> None:
+  def _get_pairing_url(self) -> str:
+    if not comma_connect_enabled():
+      return ""
+
     try:
+      dongle_id = self.params.get("DongleId") or ""
+      token = Api(dongle_id).get_token({'pair': True})
+    except Exception:
+      cloudlog.exception("Failed to get pairing token")
+      token = ""
+    return f"https://connect.comma.ai/?pair={token}"
+
+  def _generate_qr_code(self) -> None:
+    if not comma_connect_enabled():
+      return
+
+    try:
+      qr = qrcode.QRCode(version=1, error_correction=qrcode.constants.ERROR_CORRECT_L, box_size=10, border=4)
+      qr.add_data(self._get_pairing_url())
+      qr.make(fit=True)
+
+      pil_img = qr.make_image(fill_color="black", back_color="white").convert('RGBA')
+      img_array = np.array(pil_img, dtype=np.uint8)
+
       if self.qr_texture and self.qr_texture.id != 0:
         rl.unload_texture(self.qr_texture)
-      self.qr_texture = make_texture(ui_state.prime_state.get_pairing_url())
+
+      rl_image = rl.Image()
+      rl_image.data = rl.ffi.cast("void *", img_array.ctypes.data)
+      rl_image.width = pil_img.width
+      rl_image.height = pil_img.height
+      rl_image.mipmaps = 1
+      rl_image.format = rl.PixelFormat.PIXELFORMAT_UNCOMPRESSED_R8G8B8A8
+
+      self.qr_texture = rl.load_texture_from_image(rl_image)
     except Exception:
       cloudlog.exception("QR code generation failed")
       self.qr_texture = None
@@ -40,7 +74,7 @@ class PairingDialog(Widget):
       self.last_qr_generation = current_time
 
   def _update_state(self):
-    if ui_state.prime_state.is_paired():
+    if comma_connect_enabled() and ui_state.prime_state.is_paired():
       gui_app.pop_widget()
 
   def _render(self, rect: rl.Rectangle) -> int:
@@ -61,12 +95,15 @@ class PairingDialog(Widget):
     y += close_size + 40
 
     # Title
-    title = tr("Pair your device to your comma account")
+    title = tr("Pair your device to your comma account") if comma_connect_enabled() else tr("comma Connect is disabled")
     title_font = gui_app.font(FontWeight.NORMAL)
     left_width = int(content_rect.width * 0.5 - 15)
 
     title_wrapped = wrap_text(title_font, title, 75, left_width)
     rl.draw_text_ex(title_font, "\n".join(title_wrapped), rl.Vector2(content_rect.x, y), 75, 0.0, rl.BLACK)
+    if not comma_connect_enabled():
+      return -1
+
     y += len(title_wrapped) * 75 + 60
 
     # Two columns: instructions and QR code
@@ -108,7 +145,7 @@ class PairingDialog(Widget):
       rl.draw_circle(int(circle_x), int(circle_y), circle_radius, rl.Color(70, 70, 70, 255))
       number = str(i + 1)
       number_size = measure_text_cached(font, number, 30)
-      rl.draw_text_ex(font, number, rl.Vector2(int(circle_x - number_size.x // 2), int(circle_y - number_size.y // 2)), 30, 0, rl.WHITE)
+      rl.draw_text_ex(font, number, (int(circle_x - number_size.x // 2), int(circle_y - number_size.y // 2)), 30, 0, rl.WHITE)
 
       # Text
       rl.draw_text_ex(font, "\n".join(wrapped), rl.Vector2(text_x, y), 47, 0.0, rl.BLACK)

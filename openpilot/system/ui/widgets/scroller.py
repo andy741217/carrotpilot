@@ -1,6 +1,6 @@
-import raylib_nb as rl
+import pyray as rl
 import numpy as np
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 
 from openpilot.common.filter_simple import FirstOrderFilter, BounceFilter
 from openpilot.common.swaglog import cloudlog
@@ -40,7 +40,7 @@ class ScrollIndicator(Widget):
     self._content_size = content_size
     self._viewport = viewport
 
-  def _render(self, _, /):
+  def _render(self, _):
     # scale indicator width based on content size
     indicator_w = float(np.interp(self._content_size, [1000, 3000], [300, 100]))
 
@@ -69,19 +69,19 @@ class ScrollIndicator(Widget):
 
 class _Scroller(Widget):
   """Should use wrapper below to reduce boilerplate"""
-  def __init__(self, items: Sequence[Widget], horizontal: bool = True, snap_items: bool = False, spacing: int = ITEM_SPACING,
+  def __init__(self, items: list[Widget], horizontal: bool = True, snap_items: bool = False, spacing: int = ITEM_SPACING,
                pad: int = ITEM_SPACING, scroll_indicator: bool = True, edge_shadows: bool = True):
     super().__init__()
     self._items: list[Widget] = []
     self._horizontal = horizontal
     self._snap_items = snap_items
-    assert not self._snap_items or self._horizontal, "Snapping is only supported for horizontal scrolling"
     self._spacing = spacing
     self._pad = pad
 
     self._reset_scroll_at_show = True
 
-    self._scrolling_to: tuple[float | None, bool, bool] = (None, False, False)  # target offset, block_interrupt, block_widget_interaction
+    # target offset, block manual interruption, block child widget interaction
+    self._scrolling_to: tuple[float | None, bool, bool] = (None, False, False)
     self._scrolling_to_filter = FirstOrderFilter(0.0, SCROLL_RC, 1 / gui_app.target_fps)
     self._zoom_filter = FirstOrderFilter(1.0, 0.2, 1 / gui_app.target_fps)
     self._zoom_out_t: float = 0.0
@@ -93,11 +93,13 @@ class _Scroller(Widget):
 
     self._item_pos_filter = BounceFilter(0.0, 0.05, 1 / gui_app.target_fps)
 
-    self.scroll_panel = GuiScrollPanel2(self._horizontal)
+    # when not pressed, snap to closest item to be center
+    self._scroll_snap_filter = FirstOrderFilter(0.0, 0.05, 1 / gui_app.target_fps)
+
+    self.scroll_panel = GuiScrollPanel2(self._horizontal, handle_out_of_bounds=not self._snap_items)
     self._scroll_enabled: bool | Callable[[], bool] = True
 
     self._show_scroll_indicator = scroll_indicator and self._horizontal
-    self.scroll_indicator_start_after: Widget | None = None
     self._scroll_indicator = ScrollIndicator()
     self._edge_shadows = edge_shadows and self._horizontal
 
@@ -115,7 +117,8 @@ class _Scroller(Widget):
   def set_reset_scroll_at_show(self, scroll: bool):
     self._reset_scroll_at_show = scroll
 
-  def scroll_to(self, pos: float, smooth: bool = False, block_interrupt: bool = False, block_widget_interaction: bool = False):
+  def scroll_to(self, pos: float, smooth: bool = False, block_interrupt: bool = False,
+                block_widget_interaction: bool = False):
     assert smooth or (not block_interrupt and not block_widget_interaction), "Instant scroll cannot block interaction"
 
     # already there
@@ -131,6 +134,10 @@ class _Scroller(Widget):
       self.scroll_panel.set_offset(scroll_offset)
 
   @property
+  def is_auto_scrolling(self) -> bool:
+    return self._scrolling_to[0] is not None
+
+  @property
   def items(self) -> list[Widget]:
     return self._items
 
@@ -143,11 +150,11 @@ class _Scroller(Widget):
 
     # preserve original touch valid callback
     original_touch_valid_callback = item._touch_valid_callback
-    item.set_touch_valid_callback(lambda: self._touch_valid() and self.scroll_panel.is_touch_valid()
-                                          and self.enabled and not self._scrolling_to[2] and not self.moving_items
-                                          and (original_touch_valid_callback() if original_touch_valid_callback else True))
+    item.set_touch_valid_callback(lambda: self.scroll_panel.is_touch_valid() and self.enabled and not self._scrolling_to[2]
+                                          and not self.moving_items and (original_touch_valid_callback() if
+                                                                         original_touch_valid_callback else True))
 
-  def add_widgets(self, items: Sequence[Widget]) -> None:
+  def add_widgets(self, items: list[Widget]) -> None:
     for item in items:
       self.add_widget(item)
 
@@ -167,7 +174,7 @@ class _Scroller(Widget):
           else:
             self._zoom_filter.update(0.85)
 
-    # Cancel auto-scroll if user starts manually scrolling (unless block_interaction)
+    # Cancel auto-scroll if user starts manually scrolling (unless interruption is blocked)
     if (self.scroll_panel.state in (ScrollState.PRESSED, ScrollState.MANUAL_SCROLL) and
         self._scrolling_to[0] is not None and not self._scrolling_to[1]):
       self._scrolling_to = None, False, False
@@ -176,23 +183,50 @@ class _Scroller(Widget):
       self._scrolling_to_filter.update(self._scrolling_to[0])
       self.scroll_panel.set_offset(self._scrolling_to_filter.x)
 
-      if abs(self._scrolling_to_filter.x - self._scrolling_to[0]) < 1:  # finished scroll
+      if abs(self._scrolling_to_filter.x - self._scrolling_to[0]) < 1:
         self.scroll_panel.set_offset(self._scrolling_to[0])
         self._scrolling_to = None, False, False
 
   def _get_scroll(self, visible_items: list[Widget], content_size: float) -> float:
     scroll_enabled = self._scroll_enabled() if callable(self._scroll_enabled) else self._scroll_enabled
     self.scroll_panel.set_enabled(scroll_enabled and self.enabled and not self._scrolling_to[1])
+    self.scroll_panel.update(self._rect, content_size)
+    if not self._snap_items:
+      return self.scroll_panel.get_offset()
 
-    # Snap closest item to center. Skipped while scroll_to() is animating
-    snap_target: float | None = None
-    if self._snap_items and visible_items and self._scrolling_to[0] is None:
-      # TODO: this doesn't handle two small buttons at the edges well
-      center_pos = self._rect.x + self._rect.width / 2
-      closest_delta_pos = min((((item.rect.x + item.rect.width / 2) - center_pos) for item in visible_items), key=abs)
-      snap_target = self.scroll_panel.get_offset() - closest_delta_pos
+    # Snap closest item to center
+    center_pos = self._rect.x + self._rect.width / 2 if self._horizontal else self._rect.y + self._rect.height / 2
+    closest_delta_pos = float('inf')
+    scroll_snap_idx: int | None = None
+    for idx, item in enumerate(visible_items):
+      if self._horizontal:
+        delta_pos = (item.rect.x + item.rect.width / 2) - center_pos
+      else:
+        delta_pos = (item.rect.y + item.rect.height / 2) - center_pos
+      if abs(delta_pos) < abs(closest_delta_pos):
+        closest_delta_pos = delta_pos
+        scroll_snap_idx = idx
 
-    return self.scroll_panel.update(self._rect, content_size, snap_target=snap_target)
+    if scroll_snap_idx is not None:
+      snap_item = visible_items[scroll_snap_idx]
+      if self.is_pressed:
+        # no snapping until released
+        self._scroll_snap_filter.x = 0
+      else:
+        # TODO: this doesn't handle two small buttons at the edges well
+        if self._horizontal:
+          snap_delta_pos = (center_pos - (snap_item.rect.x + snap_item.rect.width / 2)) / 10
+          snap_delta_pos = min(snap_delta_pos, -self.scroll_panel.get_offset() / 10)
+          snap_delta_pos = max(snap_delta_pos, (self._rect.width - self.scroll_panel.get_offset() - content_size) / 10)
+        else:
+          snap_delta_pos = (center_pos - (snap_item.rect.y + snap_item.rect.height / 2)) / 10
+          snap_delta_pos = min(snap_delta_pos, -self.scroll_panel.get_offset() / 10)
+          snap_delta_pos = max(snap_delta_pos, (self._rect.height - self.scroll_panel.get_offset() - content_size) / 10)
+        self._scroll_snap_filter.update(snap_delta_pos)
+
+      self.scroll_panel.set_offset(self.scroll_panel.get_offset() + self._scroll_snap_filter.x)
+
+    return self.scroll_panel.get_offset()
 
   @property
   def moving_items(self) -> bool:
@@ -329,7 +363,7 @@ class _Scroller(Widget):
     else:
       item.render()
 
-  def _render(self, _, /):
+  def _render(self, _):
     rl.begin_scissor_mode(int(self._rect.x), int(self._rect.y),
                           int(self._rect.width), int(self._rect.height))
 
@@ -361,14 +395,7 @@ class _Scroller(Widget):
 
     # Draw scroll indicator on top of edge shadows
     if self._show_scroll_indicator and len(self._visible_items) > 0:
-      viewport = self._rect
-      if self.scroll_indicator_start_after is not None:
-        offset = min(self._rect.width, max(0.0, self.scroll_indicator_start_after.rect.x
-                                           + self.scroll_indicator_start_after.rect.width
-                                           + self._spacing - self._rect.x))
-        viewport = rl.Rectangle(self._rect.x + offset, self._rect.y, self._rect.width - offset, self._rect.height)
-
-      self._scroll_indicator.update(self._scroll_offset, self._content_size, viewport)
+      self._scroll_indicator.update(self._scroll_offset, self._content_size, self._rect)
       self._scroll_indicator.render()
 
   def show_event(self):
@@ -401,11 +428,7 @@ class Scroller(Widget):
     # pass down enabled to child widget for nav stack
     self._scroller.set_enabled(lambda: self.enabled)
 
-  def set_touch_valid_callback(self, touch_callback: Callable[[], bool]) -> None:
-    super().set_touch_valid_callback(touch_callback)
-    self._scroller.set_touch_valid_callback(touch_callback)
-
-  def _render(self, _, /):
+  def _render(self, _):
     self._scroller.render(self._rect)
 
 

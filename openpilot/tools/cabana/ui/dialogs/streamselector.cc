@@ -66,8 +66,8 @@ std::unique_ptr<AbstractStream> OpenReplayWidget::open() {
       MessageBox::warning("Error", msg);
     });
     uint32_t flags = REPLAY_FLAG_NONE;
-    if (cameras_[1]) flags |= REPLAY_FLAG_CABIN_CAMERA;
-    if (cameras_[2]) flags |= REPLAY_FLAG_WIDE_ROAD;
+    if (cameras_[1]) flags |= REPLAY_FLAG_DCAM;
+    if (cameras_[2]) flags |= REPLAY_FLAG_ECAM;
     if (flags == REPLAY_FLAG_NONE && !cameras_[0]) flags = REPLAY_FLAG_NO_VIPC;
 
     if (replay_stream->loadRoute(route, data_dir, flags)) {
@@ -187,11 +187,11 @@ std::unique_ptr<AbstractStream> OpenPandaWidget::open() {
 }
 
 void OpenDeviceWidget::draw() {
-  ImGui::RadioButton("Local", &mode_, 0);
-  ImGui::RadioButton("Remote", &mode_, 1);
+  ImGui::RadioButton("MSGQ", &mode_, 0);
+  ImGui::RadioButton("ZMQ", &mode_, 1);
   // the radio buttons are the label column, the ip address is the field column
   const float label_width = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x +
-                            std::max(ImGui::CalcTextSize("Local").x, ImGui::CalcTextSize("Remote").x) +
+                            std::max(ImGui::CalcTextSize("MSGQ").x, ImGui::CalcTextSize("ZMQ").x) +
                             ImGui::GetStyle().ItemInnerSpacing.x;
   ImGui::SameLine(label_width);
   ImGui::BeginDisabled(mode_ != 1);

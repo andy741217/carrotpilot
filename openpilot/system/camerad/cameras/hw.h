@@ -1,8 +1,7 @@
 #pragma once
 
 #include "common/util.h"
-#include "openpilot/cereal/gen/cpp/log.capnp.h"
-#include "openpilot/cereal/visionstream.h"
+#include "cereal/gen/cpp/log.capnp.h"
 #include "msgq/visionipc/visionipc_server.h"
 
 #include "media/cam_isp_ife.h"
@@ -44,12 +43,12 @@ const CameraConfig WIDE_ROAD_CAMERA_CONFIG = {
   .staggered_sof = false,
 };
 
-const CameraConfig NARROW_ROAD_CAMERA_CONFIG = {
+const CameraConfig ROAD_CAMERA_CONFIG = {
   .camera_num = 1,
-  .stream_type = VISION_STREAM_NARROW_ROAD,
+  .stream_type = VISION_STREAM_ROAD,
   .focal_len = 8.0,
-  .publish_name = "narrowRoadCameraState",
-  .init_camera_state = &cereal::Event::Builder::initNarrowRoadCameraState,
+  .publish_name = "roadCameraState",
+  .init_camera_state = &cereal::Event::Builder::initRoadCameraState,
   .enabled = !getenv("DISABLE_ROAD"),
   .phy = CAM_ISP_IFE_IN_RES_PHY_1,
   .vignetting_correction = true,
@@ -57,17 +56,19 @@ const CameraConfig NARROW_ROAD_CAMERA_CONFIG = {
   .staggered_sof = false,
 };
 
-const CameraConfig CABIN_CAMERA_CONFIG = {
+const CameraConfig DRIVER_CAMERA_CONFIG = {
   .camera_num = 2,
-  .stream_type = VISION_STREAM_CABIN,
+  .stream_type = VISION_STREAM_DRIVER,
   .focal_len = 1.71,
-  .publish_name = "cabinCameraState",
-  .init_camera_state = &cereal::Event::Builder::initCabinCameraState,
+  .publish_name = "driverCameraState",
+  .init_camera_state = &cereal::Event::Builder::initDriverCameraState,
   .enabled = !getenv("DISABLE_DRIVER"),
   .phy = CAM_ISP_IFE_IN_RES_PHY_2,
   .vignetting_correction = false,
   .output_type = ISP_BPS_PROCESSED,
-  .staggered_sof = true,
+  // Bundled panda/board/drivers/clock_source.h drives all FSIN outputs from
+  // TIM1 in phase. A staggered driver SOF requires the matching TIM8 firmware.
+  .staggered_sof = false,
 };
 
-const CameraConfig ALL_CAMERA_CONFIGS[] = {WIDE_ROAD_CAMERA_CONFIG, NARROW_ROAD_CAMERA_CONFIG, CABIN_CAMERA_CONFIG};
+const CameraConfig ALL_CAMERA_CONFIGS[] = {WIDE_ROAD_CAMERA_CONFIG, ROAD_CAMERA_CONFIG, DRIVER_CAMERA_CONFIG};

@@ -3,11 +3,10 @@
 #include <cstdlib>
 #include <vector>
 
-#include "openpilot/cereal/messaging/messaging.h"
-#include "openpilot/cereal/services.h"
-#include "openpilot/cereal/visionstream.h"
+#include "cereal/messaging/messaging.h"
+#include "cereal/services.h"
 #include "msgq/visionipc/visionipc_client.h"
-#include "common/hardware/hw.h"
+#include "system/hardware/hw.h"
 #include "common/params.h"
 #include "common/swaglog.h"
 #include "common/util.h"
@@ -26,22 +25,6 @@ const auto MAIN_ENCODE_TYPE = Hardware::PC() ? cereal::EncodeIndex::Type::BIG_BO
 const bool LOGGERD_TEST = getenv("LOGGERD_TEST");
 const int SEGMENT_LENGTH = LOGGERD_TEST ? atoi(getenv("LOGGERD_SEGMENT_LENGTH")) : 60;
 
-inline int livestream_width() {
-  switch (Hardware::get_device_type()) {
-    case cereal::InitData::DeviceType::TIZI: return 1152;
-    case cereal::InitData::DeviceType::MICI: return 1280;
-    default: return -1;
-  }
-}
-
-inline int livestream_height() {
-  switch (Hardware::get_device_type()) {
-    case cereal::InitData::DeviceType::TIZI:
-    case cereal::InitData::DeviceType::MICI: return 720;
-    default: return -1;
-  }
-}
-
 constexpr char PRESERVE_ATTR_NAME[] = "user.preserve";
 constexpr char PRESERVE_ATTR_VALUE = '1';
 
@@ -50,6 +33,9 @@ struct EncoderSettings {
   int bitrate;
   int gop_size;
   int b_frames = 0; // we don't use b frames
+  bool cbr = false;
+  int frame_width = -1;
+  int frame_height = -1;
 
   static EncoderSettings MainEncoderSettings(int in_width) {
     if (in_width <= 1344) {
@@ -64,9 +50,15 @@ struct EncoderSettings {
   }
 
   static EncoderSettings StreamEncoderSettings() {
-    int _stream_bitrate = getenv("STREAM_BITRATE") ? atoi(getenv("STREAM_BITRATE")) : 5'000'000;
-    return EncoderSettings{.encode_type = cereal::EncodeIndex::Type::QCAMERA_H264, .bitrate = _stream_bitrate , .gop_size = 5};
+    int _stream_bitrate = getenv("STREAM_BITRATE") ? atoi(getenv("STREAM_BITRATE")) : 600'000;
+    return EncoderSettings{
+      .encode_type = cereal::EncodeIndex::Type::QCAMERA_H264,
+      .bitrate = _stream_bitrate,
+      .gop_size = 15,
+    };
   }
+
+
 };
 
 class EncoderInfo {
@@ -76,7 +68,6 @@ public:
   const char *filename = NULL;
   bool record = true;
   bool include_audio = false;
-  bool is_live = false;
   int frame_width = -1;
   int frame_height = -1;
   int fps = MAIN_FPS;
@@ -96,72 +87,65 @@ public:
 };
 
 const EncoderInfo main_road_encoder_info = {
-  .publish_name = "narrowRoadEncodeData",
+  .publish_name = "roadEncodeData",
   .thumbnail_name = "thumbnail",
   .filename = "fcamera.hevc",
+  .record = Params().getInt("RecordRoadCam") > 0,
   .get_settings = [](int in_width){return EncoderSettings::MainEncoderSettings(in_width);},
-  INIT_ENCODE_FUNCTIONS(NarrowRoadEncode),
+  INIT_ENCODE_FUNCTIONS(RoadEncode),
 };
 
 const EncoderInfo main_wide_road_encoder_info = {
   .publish_name = "wideRoadEncodeData",
   .filename = "ecamera.hevc",
+  .record = Params().getInt("RecordRoadCam") > 1,
   .get_settings = [](int in_width){return EncoderSettings::MainEncoderSettings(in_width);},
   INIT_ENCODE_FUNCTIONS(WideRoadEncode),
 };
 
-const EncoderInfo main_cabin_encoder_info = {
-  .publish_name = "cabinEncodeData",
+const EncoderInfo main_driver_encoder_info = {
+  .publish_name = "driverEncodeData",
   .filename = "dcamera.hevc",
   .record = Params().getBool("RecordFront"),
   .get_settings = [](int in_width){return EncoderSettings::MainEncoderSettings(in_width);},
-  INIT_ENCODE_FUNCTIONS(CabinEncode),
+  INIT_ENCODE_FUNCTIONS(DriverEncode),
 };
 
 const EncoderInfo stream_road_encoder_info = {
-  .publish_name = "livestreamNarrowRoadEncodeData",
+  .publish_name = "livestreamRoadEncodeData",
   //.thumbnail_name = "thumbnail",
   .record = false,
-  .is_live = true,
-  .frame_width = livestream_width(),
-  .frame_height = livestream_height(),
   .get_settings = [](int){return EncoderSettings::StreamEncoderSettings();},
-  INIT_ENCODE_FUNCTIONS(LivestreamNarrowRoadEncode),
+  INIT_ENCODE_FUNCTIONS(LivestreamRoadEncode),
 };
 
 const EncoderInfo stream_wide_road_encoder_info = {
   .publish_name = "livestreamWideRoadEncodeData",
   .record = false,
-  .is_live = true,
-  .frame_width = livestream_width(),
-  .frame_height = livestream_height(),
   .get_settings = [](int){return EncoderSettings::StreamEncoderSettings();},
   INIT_ENCODE_FUNCTIONS(LivestreamWideRoadEncode),
 };
 
-const EncoderInfo stream_cabin_encoder_info = {
-  .publish_name = "livestreamCabinEncodeData",
+const EncoderInfo stream_driver_encoder_info = {
+  .publish_name = "livestreamDriverEncodeData",
   .record = false,
-  .is_live = true,
-  .frame_width = livestream_width(),
-  .frame_height = livestream_height(),
   .get_settings = [](int){return EncoderSettings::StreamEncoderSettings();},
-  INIT_ENCODE_FUNCTIONS(LivestreamCabinEncode),
+  INIT_ENCODE_FUNCTIONS(LivestreamDriverEncode),
 };
 
 const EncoderInfo qcam_encoder_info = {
-  .publish_name = "qNarrowRoadEncodeData",
+  .publish_name = "qRoadEncodeData",
   .filename = "qcamera.ts",
   .include_audio = Params().getBool("RecordAudio"),
   .frame_width = 526,
   .frame_height = 330,
   .get_settings = [](int){return EncoderSettings::QcamEncoderSettings();},
-  INIT_ENCODE_FUNCTIONS(QNarrowRoadEncode),
+  INIT_ENCODE_FUNCTIONS(QRoadEncode),
 };
 
-const LogCameraInfo narrow_road_camera_info{
-  .thread_name = "narrow_road_cam_encoder",
-  .stream_type = VISION_STREAM_NARROW_ROAD,
+const LogCameraInfo road_camera_info{
+  .thread_name = "road_cam_encoder",
+  .stream_type = VISION_STREAM_ROAD,
   .encoder_infos = {main_road_encoder_info, qcam_encoder_info}
 };
 
@@ -171,29 +155,39 @@ const LogCameraInfo wide_road_camera_info{
   .encoder_infos = {main_wide_road_encoder_info}
 };
 
-const LogCameraInfo cabin_camera_info{
-  .thread_name = "cabin_cam_encoder",
-  .stream_type = VISION_STREAM_CABIN,
-  .encoder_infos = {main_cabin_encoder_info}
+const LogCameraInfo driver_camera_info{
+  .thread_name = "driver_cam_encoder",
+  .stream_type = VISION_STREAM_DRIVER,
+  .encoder_infos = {main_driver_encoder_info}
 };
 
 const LogCameraInfo stream_road_camera_info{
-  .thread_name = "narrow_road_cam_encoder",
-  .stream_type = VISION_STREAM_NARROW_ROAD,
-  .encoder_infos = {stream_road_encoder_info},
+  .thread_name = "road_cam_encoder",
+  .stream_type = VISION_STREAM_ROAD,
+  .encoder_infos = {stream_road_encoder_info}
 };
 
 const LogCameraInfo stream_wide_road_camera_info{
   .thread_name = "wide_road_cam_encoder",
   .stream_type = VISION_STREAM_WIDE_ROAD,
-  .encoder_infos = {stream_wide_road_encoder_info},
+  .encoder_infos = {stream_wide_road_encoder_info}
 };
 
-const LogCameraInfo stream_cabin_camera_info{
-  .thread_name = "cabin_cam_encoder",
-  .stream_type = VISION_STREAM_CABIN,
-  .encoder_infos = {stream_cabin_encoder_info},
+const LogCameraInfo stream_driver_camera_info{
+  .thread_name = "driver_cam_encoder",
+  .stream_type = VISION_STREAM_DRIVER,
+  .encoder_infos = {stream_driver_encoder_info}
 };
 
-const LogCameraInfo cameras_logged[] = {narrow_road_camera_info, wide_road_camera_info, cabin_camera_info};
-const LogCameraInfo stream_cameras_logged[] = {stream_road_camera_info, stream_wide_road_camera_info, stream_cabin_camera_info};
+// Carrot Vision only requests the road track. Keep the generic three-camera
+// --stream mode intact for other WebRTC users, while avoiding two unused
+// hardware encoder sessions on C3/C3X/C4.
+const LogCameraInfo carrot_vision_road_camera_info{
+  .thread_name = "carrot_vision_road_encoder",
+  .stream_type = VISION_STREAM_ROAD,
+  .encoder_infos = {stream_road_encoder_info},
+};
+
+const LogCameraInfo cameras_logged[] = {road_camera_info, wide_road_camera_info, driver_camera_info};
+const LogCameraInfo stream_cameras_logged[] = {stream_road_camera_info, stream_wide_road_camera_info, stream_driver_camera_info};
+const LogCameraInfo carrot_vision_cameras_logged[] = {carrot_vision_road_camera_info};

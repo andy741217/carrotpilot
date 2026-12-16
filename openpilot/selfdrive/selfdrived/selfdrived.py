@@ -5,33 +5,36 @@ import threading
 
 import openpilot.cereal.messaging as messaging
 
-from openpilot.cereal import log, custom
-from opendbc.car.structs import car
-from openpilot.cereal.visionipc import VisionStreamType
-from msgq.visionipc import VisionIpcClient
+from openpilot.cereal import car, log
+from msgq.visionipc import VisionIpcClient, VisionStreamType
 
 
 from openpilot.common.params import Params
+from openpilot.common.impact_dashcam import ImpactDashcam
 from openpilot.common.realtime import config_realtime_process, Priority, Ratekeeper, DT_CTRL
 from openpilot.common.swaglog import cloudlog
+from openpilot.common.runtime_diagnostics import communication_snapshot
 from openpilot.common.gps import get_gps_location_service
 
-from openpilot.selfdrive.car.car_events import CarEvents
+from openpilot.selfdrive.car.car_specific import CarSpecificEvents
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
-from openpilot.selfdrive.selfdrived.events import Events, ET
+from openpilot.selfdrive.selfdrived.camera_config import get_camera_packets
+from openpilot.selfdrive.selfdrived.events import Events, ET, EmptyAlert
 from openpilot.selfdrive.selfdrived.helpers import ExcessiveActuationCheck
 from openpilot.selfdrive.selfdrived.state import StateMachine
+from openpilot.selfdrive.selfdrived.impact_detector import ImpactDetector
+from openpilot.selfdrive.selfdrived.vehicle_faults import VehicleFaultMonitor
+from openpilot.selfdrive.controls.lib.radar_only_warning import RadarOnlyWarning
+from openpilot.selfdrive.carrot.radar_motion.timing import front_radar_distance_delay_s
 from openpilot.selfdrive.selfdrived.alertmanager import AlertManager, set_offroad_alert
+from openpilot.selfdrive.controls.lib.cutin_alert import (
+  CutinAlertCandidate,
+  CutinAlertTracker,
+  promoted_cutin_candidates,
+)
 
-from openpilot.common.version import get_build_metadata
-from openpilot.common.hardware import HARDWARE
-
-from openpilot.sunnypilot.mads.mads import ModularAssistiveDrivingSystem
-from openpilot.sunnypilot import get_sanitize_int_param
-from openpilot.sunnypilot.selfdrive.car.car_specific import CarSpecificEventsSP
-from openpilot.sunnypilot.selfdrive.car.intelligent_cruise_button_management.controller import IntelligentCruiseButtonManagement
-from openpilot.sunnypilot.selfdrive.selfdrived.button_state_tracker import ButtonStateTracker
-from openpilot.sunnypilot.selfdrive.selfdrived.events import EventsSP
+from openpilot.system.hardware import HARDWARE
+from openpilot.system.version import get_build_metadata
 
 REPLAY = "REPLAY" in os.environ
 SIMULATION = "SIMULATION" in os.environ
@@ -49,17 +52,18 @@ ButtonType = car.CarState.ButtonEvent.Type
 SafetyModel = car.CarParams.SafetyModel
 AlertLevel = log.DriverMonitoringState.AlertLevel
 MonitoringPolicy = log.DriverMonitoringState.MonitoringPolicy
-TurnDirection = custom.ModelDataV2SP.TurnDirection
 
 IGNORED_SAFETY_MODES = (SafetyModel.silent, SafetyModel.noOutput)
 
 
 class SelfdriveD:
-  def __init__(self, CP=None, CP_SP=None):
+  def __init__(self, CP=None):
     self.params = Params()
+    self.impact_dashcam = ImpactDashcam(self.params, Params("/dev/shm/params"))
+    self.impact_detector = ImpactDetector()
 
     # Ensure the current branch is cached, otherwise the first cycle lags
-    build_metadata = get_build_metadata()
+    get_build_metadata()
 
     if CP is None:
       cloudlog.info("selfdrived is waiting for CarParams")
@@ -68,46 +72,41 @@ class SelfdriveD:
     else:
       self.CP = CP
 
-    if CP_SP is None:
-      cloudlog.info("selfdrived is waiting for CarParamsSP")
-      self.CP_SP = messaging.log_from_bytes(self.params.get("CarParamsSP", block=True), custom.CarParamsSP)
-      cloudlog.info("selfdrived got CarParamsSP")
-    else:
-      self.CP_SP = CP_SP
-
-    self.car_events = CarEvents(self.CP)
-
+    self.car_events = CarSpecificEvents(self.CP)
     self.pose_calibrator = PoseCalibrator()
     self.calibrated_pose: Pose | None = None
     self.excessive_actuation_check = ExcessiveActuationCheck()
     self.excessive_actuation = self.params.get("Offroad_ExcessiveActuation") is not None
-    self.big_model_loading = False
-    self.big_model_active = False
-    self.big_model_failed = False
-    self.big_model_ready_t = 0.
 
     # Setup sockets
-    self.pm = messaging.PubMaster(['selfdriveState', 'onroadEvents'] + ['selfdriveStateSP', 'onroadEventsSP'])
+    self.pm = messaging.PubMaster(['selfdriveState', 'onroadEvents'])
 
     self.gps_location_service = get_gps_location_service(self.params)
     self.gps_packets = [self.gps_location_service]
     self.sensor_packets = ["accelerometer", "gyroscope"]
-    self.camera_packets = ["narrowRoadCameraState", "cabinCameraState", "wideRoadCameraState"]
+    self.use_wide_camera = bool(self.params.get("UseWideCamera", return_default=True))
+    self.camera_packets = get_camera_packets(self.use_wide_camera)
 
     # TODO: de-couple selfdrived with card/conflate on carState without introducing controls mismatches
     self.car_state_sock = messaging.sub_sock('carState', timeout=20)
 
-    ignore = self.sensor_packets + self.gps_packets + ['alertDebug', 'lateralManeuverPlan'] + ['modelDataV2SP', 'longitudinalPlanSP']
+    # Optional advisory input must not become a controls-readiness dependency.
+    ignore = self.sensor_packets + self.gps_packets + ['alertDebug', 'liveTracks']
     if SIMULATION:
-      ignore += ['cabinCameraState', 'managerState']
+      ignore += ['driverCameraState', 'managerState']
+    if self.CP.notCar or SIMULATION:
+      ignore += ['driverMonitoringState']
+
     if REPLAY:
       # no vipc in replay will make them ignored anyways
-      ignore += ['narrowRoadCameraState', 'wideRoadCameraState']
-    self.sm = messaging.SubMaster(['deviceState', 'pandaStates', 'peripheralState', 'modelV2', 'extrinsicsCalibration',
-                                   'carOutput', 'driverMonitoringState', 'longitudinalPlan', 'deviceMotion', 'lateralDelay',
-                                   'managerState', 'vehicleParameters', 'radarState', 'lateralTorqueParameters',
-                                   'controlsState', 'carControl', 'driverAssistance', 'alertDebug', 'userBookmark',
-                                   'lateralManeuverPlan', 'modelDataV2SP', 'longitudinalPlanSP'] + \
+      ignore += ['roadCameraState']
+      if self.use_wide_camera:
+        ignore += ['wideRoadCameraState']
+    self.sm = messaging.SubMaster(['deviceState', 'pandaStates', 'peripheralState', 'modelV2', 'liveCalibration',
+                                   'carOutput', 'driverMonitoringState', 'longitudinalPlan', 'livePose', # 'liveDelay',
+                                   'managerState', 'liveParameters', 'radarState', 'liveTracks', 'liveTorqueParameters',
+                                   'carrotMan',
+                                   'controlsState', 'carControl', 'driverAssistance', 'alertDebug', 'userBookmark', 'audioFeedback'] + \
                                    self.camera_packets + self.sensor_packets + self.gps_packets,
                                   ignore_alive=ignore, ignore_avg_freq=ignore,
                                   ignore_valid=ignore, frequency=int(1/DT_CTRL))
@@ -115,16 +114,14 @@ class SelfdriveD:
     # read params
     self.is_metric = self.params.get_bool("IsMetric")
     self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
-    self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
-    self.chestnut_loading = self.params.get_bool("ChestnutLoading")
-    self.chestnut_active = self.params.get("ChestnutActive")
-    openpilot_enabled = self.params.get_bool("OpenpilotEnabledToggle")
 
     car_recognized = self.CP.brand != 'mock'
 
     # cleanup old params
     if not self.CP.alphaLongitudinalAvailable:
       self.params.remove("AlphaLongitudinalEnabled")
+    if not self.CP.openpilotLongitudinalControl:
+      self.params.remove("ExperimentalMode")
 
     self.CS_prev = car.CarState.new_message()
     self.AM = AlertManager()
@@ -134,6 +131,7 @@ class SelfdriveD:
     self.enabled = False
     self.active = False
     self.mismatch_counter = 0
+    self.vehicle_fault_monitor = VehicleFaultMonitor()
     self.cruise_mismatch_counter = 0
     self.last_steering_pressed_frame = 0
     self.distance_traveled = 0
@@ -141,24 +139,42 @@ class SelfdriveD:
     self.events_prev = []
     self.logged_comm_issue = None
     self.not_running_prev = None
-    self.personality = self._personality_param = get_sanitize_int_param(
-      "LongitudinalPersonality",
-      min(log.LongitudinalPersonality.schema.enumerants.values()),
-      max(log.LongitudinalPersonality.schema.enumerants.values()),
-      self.params
-    )
+    self._manager_frame = -1
+    self._not_running = set()
+    self.experimental_mode = False
+    self.personality = self.read_personality_param()
     self.recalibrating_seen = False
-    self.startup_cruise_checked = False
-    self.dm_lockout_set = False
+    self.dm_lockout_set = self.params.get_bool("DriverTooDistracted")
+    self.cutin_audio_tracker = CutinAlertTracker()
+    self.radar_only_warning = RadarOnlyWarning(front_radar_distance_delay_s(self.CP))
+    self.car_state_time_s = 0.0
     self.dm_uncertain_alerted = False
+    self.dm_disabled_prev = False
+    self.update_reboot_alerted = False
+    self.system_ready_alerted = False
+    self.system_ready_since = None
+    self.nnff_alerted = False
+    self.big_model_loading = False
+    self.big_model_active = False
+    self.big_model_ready_t = 0.0
+    self.model_startup_complete = False
     self.state_machine = StateMachine()
     self.rk = Ratekeeper(100, print_delay_threshold=None)
 
-    self.ignored_processes = {'mapd', }
+    self.atc_type_last = ""
+    self.atc_lane_change_state_last = None
+    self.atc_turn_start = 0
+    self.atc_turn_direction = LaneChangeDirection.none
+
+
+    # some comma three with NVMe experience NVMe dropouts mid-drive that
+    # cause loggerd to crash on write, so ignore it only on that platform
+    self.ignored_processes = set()
+    if HARDWARE.get_device_type() == 'tici' and os.path.exists('/dev/nvme0'):
+      self.ignored_processes = {'loggerd', }
 
     # Determine startup event
-    is_remote = build_metadata.openpilot.comma_remote or build_metadata.openpilot.sunnypilot_remote
-    self.startup_event = EventName.startup if is_remote and build_metadata.tested_channel else EventName.startupMaster
+    self.startup_event = EventName.startup #if build_metadata.openpilot.comma_remote and build_metadata.tested_channel else EventName.startupMaster
     if HARDWARE.get_device_type() == 'mici':
       self.startup_event = None
     if not car_recognized:
@@ -168,59 +184,37 @@ class SelfdriveD:
     elif self.CP.secOcRequired and not self.CP.secOcKeyAvailable:
       self.startup_event = EventName.startupNoSecOcKey
 
-    set_offroad_alert("Offroad_CarUnrecognized", not car_recognized)
-    if not car_recognized and openpilot_enabled:
+    if not car_recognized:
       self.events.add(EventName.carUnrecognized, static=True)
+      set_offroad_alert("Offroad_CarUnrecognized", True)
     elif self.CP.passive:
       self.events.add(EventName.dashcamMode, static=True)
 
-    self.events_sp = EventsSP()
-    self.events_sp_prev = []
+  def _big_model_settling(self) -> bool:
+    """Allow modeld to settle after eGPU startup or runtime fallback."""
+    loading = self.params.get_bool("UsbGpuLoading")
+    active = self.params.get_bool("UsbGpuActive")
 
-    self.mads = ModularAssistiveDrivingSystem(self)
-    self.icbm = IntelligentCruiseButtonManagement(self.CP, self.CP_SP)
+    if (self.big_model_loading and not loading) or (self.big_model_active and not active):
+      self.big_model_ready_t = time.monotonic()
 
-    self.car_events_sp = CarSpecificEventsSP(self.CP, self.CP_SP)
-
-    self.button_state_tracker = ButtonStateTracker()
+    self.big_model_loading = loading
+    self.big_model_active = active
+    return loading or time.monotonic() < self.big_model_ready_t + 5.0
 
   def update_events(self, CS):
     """Compute onroadEvents from carState"""
 
     self.events.clear()
-    self.events_sp.clear()
+    from openpilot.selfdrive.modeld.jetlink.link import fault_active
+    if fault_active():
+      self.events.add(EventName.commIssue)
 
     if self.sm['controlsState'].lateralControlState.which() == 'debugState':
       self.events.add(EventName.joystickDebug)
       self.startup_event = None
 
-    loading = self.chestnut_loading
-    if self.big_model_loading and not loading:
-      self.big_model_ready_t = time.monotonic()
-      self.events_sp.add(custom.OnroadEventSP.EventName.bigModelReady)
-    self.big_model_loading = loading
-    if self.big_model_loading:
-      self.events.add(EventName.bigModelLoading)
-
-    big_active = self.chestnut_active
-    chestnut_present = self.sm['deviceState'].chestnutPresent
-    model_unavailable = big_active is True and self.sm.seen['modelV2'] and not self.sm.alive['modelV2']
-    big_failed = big_active is False or model_unavailable or (self.big_model_active and not chestnut_present)
-    if big_failed and not self.big_model_failed:
-      self.events.add(EventName.bigModelFailed)
-      self.big_model_ready_t = time.monotonic()
-    self.big_model_failed = big_failed
-
-    # soft disable if the big model fails
-    if big_active:
-      self.big_model_active = True
-    if not self.enabled and not model_unavailable:
-      self.big_model_active = False
-
-    if self.sm.recv_frame['lateralManeuverPlan'] > 0:
-      self.events.add(EventName.lateralManeuver)
-      self.startup_event = None
-    elif self.sm.recv_frame['alertDebug'] > 0:
+    if self.sm.recv_frame['alertDebug'] > 0:
       self.events.add(EventName.longitudinalManeuver)
       self.startup_event = None
 
@@ -234,15 +228,46 @@ class SelfdriveD:
       self.events.add(EventName.selfdriveInitializing)
       return
 
-    # Check for user bookmark press
+    self.update_reboot_alert()
+
+    # Check for user bookmark press (bookmark button or end of LKAS button feedback)
     if self.sm.updated['userBookmark']:
-      prime_type = self.params.get("PrimeType")
-      paired = prime_type is not None and int(prime_type) >= 0
-      self.events.add(EventName.userBookmark if paired else EventName.userBookmarkNotPaired)
+      self.events.add(EventName.userBookmark)
+
+    if self.sm.updated['audioFeedback']:
+      self.events.add(EventName.audioFeedback)
 
     # Don't add any more events while in dashcam mode
     if self.CP.passive:
       return
+
+    cutin_enabled = self.enabled and self.sm.valid['radarState']
+    cutin_candidates = tuple(
+      CutinAlertCandidate(
+        int(lead.radarTrackId),
+        float(lead.dRel),
+        float(lead.yRel),
+        float(lead.vRel),
+      )
+      for lead in self.sm['radarState'].leadsCutIn
+    ) if cutin_enabled else ()
+    lead_two = self.sm['radarState'].leadTwo
+    promoted_lead = CutinAlertCandidate(
+      int(lead_two.radarTrackId),
+      float(lead_two.dRel),
+      float(lead_two.yRel),
+      float(lead_two.vRel),
+    ) if cutin_enabled and lead_two.status else None
+    promoted_cutins = promoted_cutin_candidates(cutin_candidates, promoted_lead)
+    cutin_alert = self.cutin_audio_tracker.update(promoted_cutins, cutin_enabled)
+    if cutin_alert:
+      self.events.add(EventName.radarCutin)
+
+    if self.radar_only_warning.update_live(
+      self.car_state_time_s if REPLAY else time.monotonic(), CS, self.sm,
+      self.enabled and self.CP.openpilotLongitudinalControl,
+    ):
+      self.events.add(EventName.radarStationaryLead)
 
     # Block resume if cruise never previously enabled
     resume_pressed = any(be.type in (ButtonType.accelCruise, ButtonType.resumeCruise) for be in CS.buttonEvents)
@@ -250,21 +275,19 @@ class SelfdriveD:
       self.events.add(EventName.resumeBlocked)
 
     # Handle DM
-    if not self.CP.notCar:
-      # Block engaging until lockout times out or ignition reset
-      if self.sm['driverMonitoringState'].lockout and not self.dm_lockout_set:
-        self.params.put_bool("DriverTooDistracted", True)
-        self.dm_lockout_set = True
-      elif not self.sm['driverMonitoringState'].lockout and self.dm_lockout_set:
-        self.params.remove("DriverTooDistracted")
-        self.dm_lockout_set = False
+    dm_disabled = self.sm['driverMonitoringState'].dm2Disabled
+    if dm_disabled and not self.dm_disabled_prev:
+      set_offroad_alert("Offroad_DriverMonitoringUncertain", False)
+      self.dm_uncertain_alerted = False
+    self.dm_disabled_prev = dm_disabled
+    if not self.CP.notCar and not dm_disabled:
+      # Camera availability silently selects vision or interaction monitoring.
+      # Actual attention warnings, lockout and service-health checks still apply.
+      self.update_dm_lockout()
       # No entry conditions
       if self.sm['driverMonitoringState'].lockout or self.sm['driverMonitoringState'].alwaysOnLockout:
         self.events.add(EventName.tooDistracted)
       # Alerts
-      if self.sm.updated['driverMonitoringState'] and self.sm['driverMonitoringState'].visionPolicyState.alwaysOnSleep.warning and \
-         self.sm['driverMonitoringState'].alertLevel == AlertLevel.none:
-        self.events.add(EventName.sleepWarning)
       vision_dm = self.sm['driverMonitoringState'].activePolicy == MonitoringPolicy.vision
       if self.sm['driverMonitoringState'].alertLevel == AlertLevel.one:
         self.events.add(EventName.driverDistracted1 if vision_dm else EventName.driverUnresponsive1)
@@ -276,15 +299,13 @@ class SelfdriveD:
       if self.sm['driverMonitoringState'].visionPolicyState.uncertainOffroadAlertPercent >= 100 and not self.dm_uncertain_alerted:
         set_offroad_alert("Offroad_DriverMonitoringUncertain", True)
         self.dm_uncertain_alerted = True
-      self.events_sp.add_from_msg(self.sm['longitudinalPlanSP'].events)
+
+    self.events.add_from_msg(self.sm['longitudinalPlan'].events)  ## carrot
 
     # Add car events, ignore if CAN isn't valid
     if CS.canValid:
       car_events = self.car_events.update(CS, self.CS_prev, self.sm['carControl']).to_msg()
       self.events.add_from_msg(car_events)
-
-      car_events_sp = self.car_events_sp.update(CS, self.events).to_msg()
-      self.events_sp.add_from_msg(car_events_sp)
 
       if self.CP.notCar:
         # wait for everything to init first
@@ -293,19 +314,16 @@ class SelfdriveD:
           self.events.add(EventName.pcmEnable)
 
       # Disable on rising edge of accelerator or brake. Also disable on brake when speed > 0
-      if (CS.gasPressed and not self.CS_prev.gasPressed and self.disengage_on_accelerator) or \
+      if (CS.gasPressed and not self.CS_prev.gasPressed and self.params.get_bool("DisengageOnAccelerator")) or \
         (CS.brakePressed and (not self.CS_prev.brakePressed or not CS.standstill)) or \
         (CS.regenBraking and (not self.CS_prev.regenBraking or not CS.standstill)):
         self.events.add(EventName.pedalPressed)
 
-      # Audible alert when stock cruise was already on at startup, since openpilot will cancel it
-      if not self.startup_cruise_checked:
-        self.startup_cruise_checked = True
-        if CS.cruiseState.enabled and not self.events.contains(ET.ENABLE) and not REPLAY:
-          self.events.add(EventName.startupCruiseCanceled)
+      if CS.latEnabled != self.CS_prev.latEnabled:
+        self.events.add(EventName.audioPrompt)
 
     # Create events for temperature, disk space, and memory
-    if self.sm['deviceState'].thermalStatus >= ThermalStatus.overheated:
+    if self.sm['deviceState'].thermalStatus >= ThermalStatus.red:
       self.events.add(EventName.overheat)
     if self.sm['deviceState'].freeSpacePercent < 7 and not SIMULATION:
       self.events.add(EventName.outOfSpace)
@@ -322,11 +340,11 @@ class SelfdriveD:
         self.last_functional_fan_frame = self.sm.frame
 
     # Handle calibration status
-    cal_status = self.sm['extrinsicsCalibration'].calStatus
-    if cal_status != log.ExtrinsicsCalibration.Status.calibrated:
-      if cal_status == log.ExtrinsicsCalibration.Status.uncalibrated:
+    cal_status = self.sm['liveCalibration'].calStatus
+    if cal_status != log.LiveCalibrationData.Status.calibrated:
+      if cal_status == log.LiveCalibrationData.Status.uncalibrated:
         self.events.add(EventName.calibrationIncomplete)
-      elif cal_status == log.ExtrinsicsCalibration.Status.recalibrating:
+      elif cal_status == log.LiveCalibrationData.Status.recalibrating:
         if not self.recalibrating_seen:
           set_offroad_alert("Offroad_Recalibration", True)
         self.recalibrating_seen = True
@@ -339,17 +357,13 @@ class SelfdriveD:
       if self.sm['driverAssistance'].leftLaneDeparture or self.sm['driverAssistance'].rightLaneDeparture:
         self.events.add(EventName.ldw)
 
-    # ******************************************************************************************
-    #  NOTE: To fork maintainers.
-    #  Disabling or nerfing safety features will get you and your users banned from our servers.
-    #  We recommend that you do not change these numbers from the defaults.
-    if self.sm.updated['extrinsicsCalibration']:
-      self.pose_calibrator.feed_extrinsics_calibration(self.sm['extrinsicsCalibration'])
-    if self.sm.updated['deviceMotion']:
-      device_motion = Pose.from_device_motion(self.sm['deviceMotion'])
-      self.calibrated_pose = self.pose_calibrator.build_calibrated_pose(device_motion)
+    if self.sm.updated['liveCalibration']:
+      self.pose_calibrator.feed_live_calib(self.sm['liveCalibration'])
+    if self.sm.updated['livePose']:
+      device_pose = Pose.from_live_pose(self.sm['livePose'])
+      self.calibrated_pose = self.pose_calibrator.build_calibrated_pose(device_pose)
 
-    if self.calibrated_pose is not None and not self.CP.notCar:
+    if self.calibrated_pose is not None:
       excessive_actuation = self.excessive_actuation_check.update(self.sm, CS, self.calibrated_pose)
       if not self.excessive_actuation and excessive_actuation is not None:
         set_offroad_alert("Offroad_ExcessiveActuation", True, extra_text=str(excessive_actuation))
@@ -359,19 +373,14 @@ class SelfdriveD:
       self.events.add(EventName.excessiveActuation)
     # ******************************************************************************************
 
+    self.update_atc_events()
+
     # Handle lane change
     if self.sm['modelV2'].meta.laneChangeState == LaneChangeState.preLaneChange:
       direction = self.sm['modelV2'].meta.laneChangeDirection
-      mdv2sp = self.sm['modelDataV2SP']
-
       if (CS.leftBlindspot and direction == LaneChangeDirection.left) or \
          (CS.rightBlindspot and direction == LaneChangeDirection.right):
         self.events.add(EventName.laneChangeBlocked)
-
-      elif (mdv2sp.leftLaneChangeEdgeBlock and direction == LaneChangeDirection.left) or \
-           (mdv2sp.rightLaneChangeEdgeBlock and direction == LaneChangeDirection.right):
-        self.events_sp.add(custom.OnroadEventSP.EventName.laneChangeRoadEdge)
-
       else:
         if direction == LaneChangeDirection.left:
           self.events.add(EventName.preLaneChangeLeft)
@@ -381,12 +390,13 @@ class SelfdriveD:
                                                     LaneChangeState.laneChangeFinishing):
       self.events.add(EventName.laneChange)
 
-    # Handle lane turn
-    lane_turn_direction = self.sm['modelDataV2SP'].laneTurnDirection
-    if lane_turn_direction == TurnDirection.turnLeft:
-      self.events_sp.add(custom.OnroadEventSP.EventName.laneTurnLeft)
-    elif lane_turn_direction == TurnDirection.turnRight:
-      self.events_sp.add(custom.OnroadEventSP.EventName.laneTurnRight)
+    if self.vehicle_fault_monitor.update_pandas(
+        self.sm['pandaStates'], self.sm.logMonoTime['pandaStates'] * 1e-9,
+        valid=self.sm.all_checks(['pandaStates'])):
+      self.events.add(EventName.pandaCanFault)
+    if self.vehicle_fault_monitor.update_scc(
+        CS.stockSccFault, CS.radarInput.receiveMonoTime * 1e-9, valid=CS.canValid and not CS.canTimeout):
+      self.events.add(EventName.stockSccFault)
 
     for i, pandaState in enumerate(self.sm['pandaStates']):
       # All pandas must match the list of safetyConfigs, and if outside this list, must be silent or noOutput
@@ -396,6 +406,7 @@ class SelfdriveD:
                           pandaState.alternativeExperience != self.CP.alternativeExperience
       else:
         safety_mismatch = pandaState.safetyModel not in IGNORED_SAFETY_MODES
+        safety_mismatch  = False #carrot
 
       # safety mismatch allows some time for pandad to set the safety mode and publish it back from panda
       if (safety_mismatch and self.sm.frame*DT_CTRL > 10.) or pandaState.safetyRxChecksInvalid or self.mismatch_counter >= 200:
@@ -409,15 +420,18 @@ class SelfdriveD:
     # All events here should at least have NO_ENTRY and SOFT_DISABLE.
     num_events = len(self.events)
 
-    if self.big_model_active and big_failed:
-      self.events.add(EventName.bigModelFailed)
-
-    not_running = {p.name for p in self.sm['managerState'].processes if not p.running and p.shouldBeRunning}
+    if self.sm.recv_frame['managerState'] != self._manager_frame:
+      self._manager_frame = self.sm.recv_frame['managerState']
+      self._not_running = {p.name for p in self.sm['managerState'].processes if not p.running and p.shouldBeRunning}
+    not_running = self._not_running
     if self.sm.recv_frame['managerState'] and len(not_running):
       if not_running != self.not_running_prev:
         cloudlog.event("process_not_running", not_running=not_running, error=True)
       self.not_running_prev = not_running
-    if self.sm.recv_frame['managerState'] and (not_running - self.ignored_processes):
+    dm_fallback_processes = {'dmonitoringmodeld'} if (self.sm.all_checks(['driverMonitoringState']) and
+                            (self.sm['driverMonitoringState'].cameraUnavailable or
+                             self.sm['driverMonitoringState'].dm2Disabled)) else set()
+    if self.sm.recv_frame['managerState'] and (not_running - self.ignored_processes - dm_fallback_processes):
       self.events.add(EventName.processNotRunning)
     else:
       if not SIMULATION and not self.rk.lagging:
@@ -427,13 +441,37 @@ class SelfdriveD:
           self.events.add(EventName.cameraFrameRate)
     if not REPLAY and self.rk.lagging:
       self.events.add(EventName.selfdrivedLagging)
-    if self.CP.openpilotLongitudinalControl:
+    big_model_settling = self._big_model_settling()
+    pose = self.sm['livePose']
+    radar_errors = self.sm['radarState'].radarErrors
+    model_inputs_ready = (self.sm.all_checks(['modelV2', 'radarState', 'livePose', 'liveCalibration',
+                                             'liveParameters', 'longitudinalPlan', 'driverAssistance']) and
+                          pose.inputsOK and pose.sensorsOK and pose.posenetOK)
+    if self.enabled or model_inputs_ready:
+      self.model_startup_complete = True
+    startup_fault = (radar_errors.canError or radar_errors.radarFault or radar_errors.wrongConfig or
+                     radar_errors.radarUnavailableTemporary or
+                     (self.sm.seen['livePose'] and (not pose.sensorsOK or not pose.posenetOK)))
+    model_starting = big_model_settling and not self.model_startup_complete and not startup_fault
+    if model_starting and not model_inputs_ready:
+      # The first model output precedes readiness of its downstream services.
+      # Keep engagement blocked while they settle, without calling this a radar fault.
+      self.events.add(EventName.selfdriveInitializing)
+    if not self.sm.valid['radarState']:
       if self.sm['radarState'].radarErrors.canError:
         self.events.add(EventName.canError)
       elif self.sm['radarState'].radarErrors.radarUnavailableTemporary:
         self.events.add(EventName.radarTempUnavailable)
-      elif any(self.sm['radarState'].radarErrors.to_dict().values()):
+      elif self.sm['radarState'].radarErrors.radarFault or self.sm['radarState'].radarErrors.wrongConfig:
         self.events.add(EventName.radarFault)
+      elif model_starting:
+        if EventName.selfdriveInitializing not in self.events.names:
+          self.events.add(EventName.selfdriveInitializing)
+      else:
+        # Aggregate input validity is independent of decoded radar hardware errors.
+        self.events.add(EventName.commIssue)
+    if not self.sm.valid['pandaStates']:
+      self.events.add(EventName.usbError)
     if CS.canTimeout:
       self.events.add(EventName.canBusMissing)
     elif not CS.canValid:
@@ -442,9 +480,7 @@ class SelfdriveD:
     # generic catch-all. ideally, a more specific event should be added above instead
     has_disable_events = self.events.contains(ET.NO_ENTRY) and (self.events.contains(ET.SOFT_DISABLE) or self.events.contains(ET.IMMEDIATE_DISABLE))
     no_system_errors = (not has_disable_events) or (len(self.events) == num_events)
-    warmup_sec = 5.
-    big_model_settling = self.big_model_loading or time.monotonic() < self.big_model_ready_t + warmup_sec
-    if not self.sm.all_checks() and no_system_errors and not big_model_settling:  # the load holds modelV2 and friends back on purpose
+    if not self.sm.all_checks() and no_system_errors and not model_starting:
       if not self.sm.all_alive():
         self.events.add(EventName.commIssue)
       elif not self.sm.all_freq_ok():
@@ -458,19 +494,25 @@ class SelfdriveD:
         'not_freq_ok': [s for s, freq_ok in self.sm.freq_ok.items() if not freq_ok],
       }
       if logs != self.logged_comm_issue:
-        cloudlog.event("commIssue", error=True, **logs)
+        services = list(dict.fromkeys(logs['not_freq_ok'] + logs['not_alive'] + logs['invalid'] +
+                                      ['modelV2', 'driverAssistance', 'longitudinalPlan']))
+        cloudlog.event("commIssue", error=True, **logs, timing=communication_snapshot(self.sm, services))
         self.logged_comm_issue = logs
     else:
       self.logged_comm_issue = None
 
-    if not self.CP.notCar and not big_model_settling:  # localization has nothing to work with during the load
-      # the defaults of a message that was never received are not a localizer failure
-      if self.sm.seen['deviceMotion'] and not self.sm['deviceMotion'].posenetOK:
+    if not self.CP.notCar:
+      # Defaults before the first message must not hide the actual startup failure.
+      if self.sm.seen['livePose'] and not self.sm['livePose'].posenetOK:
         self.events.add(EventName.posenetInvalid)
-      if self.sm.seen['deviceMotion'] and not self.sm['deviceMotion'].inputsOK:
-        self.events.add(EventName.locationdTemporaryError)
-      if (self.sm.seen['vehicleParameters'] and not self.sm['vehicleParameters'].valid and cal_status == log.ExtrinsicsCalibration.Status.calibrated and
-          not TESTING_CLOSET and (not SIMULATION or REPLAY)):
+      if self.sm.seen['livePose'] and not self.sm['livePose'].inputsOK:
+        if model_starting and self.sm['livePose'].sensorsOK and self.sm['livePose'].posenetOK:
+          if EventName.selfdriveInitializing not in self.events.names:
+            self.events.add(EventName.selfdriveInitializing)
+        else:
+          self.events.add(EventName.locationdTemporaryError)
+      if (self.sm.seen['liveParameters'] and not self.sm['liveParameters'].valid and cal_status == log.LiveCalibrationData.Status.calibrated
+          and not TESTING_CLOSET and (not SIMULATION or REPLAY)):
         self.events.add(EventName.paramsdTemporaryError)
 
     # conservative HW alert. if the data or frequency are off, locationd will throw an error
@@ -479,7 +521,8 @@ class SelfdriveD:
 
     if not REPLAY:
       # Check for mismatch between openpilot and car's PCM
-      cruise_mismatch = CS.cruiseState.enabled and (not self.enabled or not self.CP.pcmCruise)
+      #cruise_mismatch = CS.cruiseState.enabled and (not self.enabled or not self.CP.pcmCruise)
+      cruise_mismatch = CS.cruiseState.enabled and not self.enabled
       self.cruise_mismatch_counter = self.cruise_mismatch_counter + 1 if cruise_mismatch else 0
       if self.cruise_mismatch_counter > int(6. / DT_CTRL):
         self.events.add(EventName.cruiseMismatch)
@@ -507,47 +550,66 @@ class SelfdriveD:
     if (planner_fcw or model_fcw) and not self.CP.notCar:
       self.events.add(EventName.fcw)
 
-    # GPS checks
-    gps_ok = self.sm.recv_frame[self.gps_location_service] > 0 and (self.sm.frame - self.sm.recv_frame[self.gps_location_service]) * DT_CTRL < 2.0
-    if not gps_ok and self.sm['deviceMotion'].inputsOK and (self.distance_traveled > 1500):
-      self.events.add(EventName.noGps)
-    if gps_ok:
-      self.distance_traveled = 0
-    self.distance_traveled += abs(CS.vEgo) * DT_CTRL
-
     # TODO: fix simulator
     if not SIMULATION or REPLAY:
-      if self.sm['modelV2'].frameDropPerc > 1 and not big_model_settling:
+      # Not show in first 1.5 km to allow for driving out of garage. This event shows after 5 minutes
+      gps_ok = self.sm.recv_frame[self.gps_location_service] > 0 and (self.sm.frame - self.sm.recv_frame[self.gps_location_service]) * DT_CTRL < 2.0
+      if not gps_ok and self.sm['livePose'].inputsOK and (self.distance_traveled > 1500):
+        if self.distance_traveled < 1600:
+          self.events.add(EventName.noGps)
+      #if gps_ok:
+      #  self.distance_traveled = 0
+      self.distance_traveled += abs(CS.vEgo) * DT_CTRL
+
+      if self.sm['modelV2'].frameDropPerc > 20:
         self.events.add(EventName.modeldLagging)
+    # decrement personality on distance button press
+    #if self.CP.openpilotLongitudinalControl:
+    #  if any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents):
+    #    self.personality = (self.personality - 1) % 3
+    #    self.params.put_nonblocking('LongitudinalPersonality', str(self.personality))
+    #    self.events.add(EventName.personalityChanged)
 
-    # mute canBusMissing event if in Park, as it sometimes may trigger a false alarm with MADS in Paused state
-    if CS.gearShifter == car.CarState.GearShifter.park and self.mads.enabled:
-      self.events.remove(EventName.canBusMissing)
+  def update_dm_lockout(self):
+    # One writer persists both lock and release from fresh DM output. Otherwise
+    # restarting DM after a parked reset would reload the old saved lockout.
+    if not self.sm.all_checks(['driverMonitoringState']):
+      return
+    age = time.monotonic() - self.sm.logMonoTime['driverMonitoringState'] / 1e9
+    if not 0 <= age < 0.25:
+      return
+    locked = self.sm['driverMonitoringState'].lockout
+    if locked != self.dm_lockout_set:
+      self.params.put_bool("DriverTooDistracted", locked)
+      self.dm_lockout_set = locked
 
-    # Decrement personality on distance button press
-    if self.CP.openpilotLongitudinalControl:
-      if any(not be.pressed and be.type == ButtonType.gapAdjustCruise for be in CS.buttonEvents):
-        self.personality = (self.personality - 1) % 3
-        self.params.put('LongitudinalPersonality', self.personality)
-        self.events.add(EventName.personalityChanged)
-
-    self.icbm.run(CS, self.sm['carControl'], self.sm['longitudinalPlanSP'], self.is_metric)
+  def update_reboot_alert(self):
+    # One NNFF-style notice per onroad session, after startup alerts finish.
+    # Use the manager's fixed startup identity across ignition cycles.
+    if (not REPLAY and not SIMULATION and not self.update_reboot_alerted
+        and self.sm.frame * DT_CTRL >= 15.0 and self.sm.all_checks(['managerState'])
+        and self.sm['managerState'].rebootRequired):
+      self.events.add(EventName.updateRebootRequired)
+      self.update_reboot_alerted = True
 
   def data_sample(self):
-    _car_state = messaging.recv_one(self.car_state_sock)
-    CS = _car_state.carState if _car_state else self.CS_prev
+    car_state = messaging.recv_one(self.car_state_sock)
+    CS = car_state.carState if car_state else self.CS_prev
+    if car_state is not None:
+      self.car_state_time_s = car_state.logMonoTime * 1e-9
 
     self.sm.update(0)
 
     if not self.initialized:
       all_valid = CS.canValid and self.sm.all_checks()
-      timed_out = self.sm.frame * DT_CTRL > 6.
+      # Leave room for model startup; healthy services can finish sooner.
+      timed_out = self.sm.frame * DT_CTRL > 10.
       if all_valid or timed_out or (SIMULATION and not REPLAY):
         available_streams = VisionIpcClient.available_streams("camerad", block=False)
-        if VisionStreamType.VISION_STREAM_NARROW_ROAD not in available_streams:
-          self.sm.ignore_alive.append('narrowRoadCameraState')
-          self.sm.ignore_valid.append('narrowRoadCameraState')
-        if VisionStreamType.VISION_STREAM_WIDE_ROAD not in available_streams:
+        if VisionStreamType.VISION_STREAM_ROAD not in available_streams:
+          self.sm.ignore_alive.append('roadCameraState')
+          self.sm.ignore_valid.append('roadCameraState')
+        if self.use_wide_camera and VisionStreamType.VISION_STREAM_WIDE_ROAD not in available_streams:
           self.sm.ignore_alive.append('wideRoadCameraState')
           self.sm.ignore_valid.append('wideRoadCameraState')
 
@@ -580,22 +642,129 @@ class SelfdriveD:
 
     return CS
 
+  def update_system_ready_alert(self, CS):
+    # Initialization can time out with unhealthy services. Require actual health
+    # and engageability for half a second, then wait for existing alerts to clear.
+    if self.system_ready_alerted or REPLAY or SIMULATION:
+      return
+    ready = (self.initialized and not self.CP.passive and self.sm['deviceState'].started
+             and CS.canValid and not CS.canTimeout and self.sm.all_checks()
+             and not self.events.contains(ET.NO_ENTRY))
+    if not ready:
+      self.system_ready_since = None
+      return
+    if self.system_ready_since is None:
+      self.system_ready_since = self.sm.frame
+    if (self.sm.frame - self.system_ready_since) * DT_CTRL < 0.5 or self.AM.current_alert is not EmptyAlert:
+      return
+    self.events.add(EventName.systemReady)
+    self.update_alerts(CS)
+    self.system_ready_alerted = True
+
+  def update_nnff_alert(self, CS):
+    # Retry after startup instead of losing the notice when initialization takes
+    # longer than 5.5 seconds. Poll at 2 Hz, including a late model-name write.
+    if self.nnff_alerted or self.sm.frame < 550 or self.sm.frame % 50:
+      return
+    if (not self.initialized or self.CP.passive or not self.sm['deviceState'].started
+        or not CS.canValid or CS.canTimeout or not self.sm.all_checks()
+        or self.events.contains(ET.NO_ENTRY) or self.AM.current_alert is not EmptyAlert):
+      return
+    if self.params.get("NNFFModelName") is None:
+      return
+    # Called after this frame's alert selection and readiness chime, so neither
+    # an existing warning nor a new warning can consume the one-shot notice.
+    self.events.add(EventName.torqueNNLoad)
+    self.update_alerts(CS)
+    self.nnff_alerted = True
+
+  def update_impact_dashcam(self, CS):
+    if REPLAY or SIMULATION or self.CP.notCar:
+      return
+    now = time.monotonic()
+    trigger, quiet, accel = False, None, None
+    if self.sm.updated['accelerometer']:
+      sample = self.sm['accelerometer']
+      pose = self.sm['livePose']
+      calibration = self.sm['liveCalibration']
+      valid = (self.sm.valid['accelerometer'] and self.sm.alive['accelerometer']
+               and sample.which() == 'acceleration'
+               and sample.source in (log.SensorEventData.SensorSource.lsm6ds3,
+                                     log.SensorEventData.SensorSource.lsm6ds3trc)
+               and self.sm.all_checks(['livePose', 'liveCalibration'])
+               and pose.orientationNED.valid and pose.inputsOK and pose.sensorsOK
+               and 0 <= now - pose.timestamp / 1e9 < 0.2
+               and calibration.calStatus == log.LiveCalibrationData.Status.calibrated)
+      orientation = [pose.orientationNED.x, pose.orientationNED.y, pose.orientationNED.z]
+      trigger, quiet, accel = self.impact_detector.update(
+        now=now, timestamp=sample.timestamp / 1e9,
+        sensor=list(sample.acceleration.v) if sample.which() == 'acceleration' else [],
+        orientation=orientation, calibration=list(calibration.rpyCalib), valid=valid)
+    elif not self.sm.alive['accelerometer']:
+      self.impact_detector.above = False
+      quiet = False
+    was_pending, was_committed = self.impact_dashcam.pending, self.impact_dashcam.committed
+    try:
+      self.impact_dashcam.update(now=now,
+        allowed=self.initialized and not self.CP.passive and self.sm['deviceState'].started,
+        trigger=trigger, quiet=quiet, details={'acceleration': accel, 'aEgo': CS.aEgo})
+    except OSError:
+      self.impact_dashcam.cancel()
+      cloudlog.exception("Impact dashcam parameter write failed")
+    if self.impact_dashcam.pending and not was_pending:
+      cloudlog.warning(f"Impact suspected: acceleration={accel}, aEgo={CS.aEgo}")
+    if self.impact_dashcam.committed and not was_committed:
+      cloudlog.warning("Impact dashcam countdown completed; openpilot disabled, reboot requested")
+
   def update_alerts(self, CS):
     clear_event_types = set()
     if ET.WARNING not in self.state_machine.current_alert_types:
       clear_event_types.add(ET.WARNING)
-    if self.enabled or (ET.NO_ENTRY not in (c := self.state_machine.current_alert_types) and (ET.ENABLE in c or ET.USER_DISABLE in c)):
+    if self.enabled:
       clear_event_types.add(ET.NO_ENTRY)
 
     pers = LONGITUDINAL_PERSONALITY_MAP[self.personality]
-    callback_args = [self.CP, CS, self.sm, self.is_metric,
-                     self.state_machine.soft_disable_timer, pers]
-
-    alerts = self.events.create_alerts(self.state_machine.current_alert_types, callback_args)
-    alerts_sp = self.events_sp.create_alerts(self.state_machine.current_alert_types, callback_args)
-
-    self.AM.add_many(self.sm.frame, alerts + alerts_sp)
+    alerts = self.events.create_alerts(self.state_machine.current_alert_types, [self.CP, CS, self.sm, self.is_metric,
+                                                                                self.state_machine.soft_disable_timer, pers])
+    if not self.enabled and EventName.selfdriveInitializing in self.events.names:
+      # Retain wrongGear in the state machine/logs, but explain the current
+      # startup block when an early enable request also finds Park/Neutral.
+      alerts = [a for a in alerts if a.alert_type != 'wrongGear/noEntry']
+      self.AM.alerts.pop('wrongGear/noEntry', None)
+    self.AM.add_many(self.sm.frame, alerts)
     self.AM.process_alerts(self.sm.frame, clear_event_types)
+
+  def update_atc_events(self):
+    # Announce an actual ATC lane start once, including preparation-distance
+    # requests and subsequent lanes. A navigation phase change is not a start.
+    if not self.sm.alive['modelV2'] or not self.sm.valid['modelV2']:
+      self.atc_lane_change_state_last = None
+    elif self.sm.updated['modelV2']:
+      meta = self.sm['modelV2'].meta
+      if (meta.laneChangeState == LaneChangeState.laneChangeStarting and
+          self.atc_lane_change_state_last in (LaneChangeState.off, LaneChangeState.preLaneChange) and
+          self.sm.alive['carrotMan'] and self.sm.valid['carrotMan']):
+        # Cereal enum readers compare equal to integer constants but hash by
+        # their string name, so integer-key dictionary lookup drops real cues.
+        direction = str(meta.laneChangeDirection)
+        atc_type = self.sm['carrotMan'].atcType.removesuffix(' prepare')
+        if direction in ('left', 'right') and atc_type in (f'fork {direction}', f'atc {direction}', f'turn {direction}'):
+          self.events.add(EventName.audioLaneChange)
+      self.atc_lane_change_state_last = meta.laneChangeState
+    if self.sm.alive['carrotMan']:
+      atc_type = self.sm['carrotMan'].atcType
+      if atc_type != self.atc_type_last:
+        if "prepare" not in atc_type and "prepare" in self.atc_type_last: # fork left/right prepare -> fork left/right
+          pass
+        elif "prepare" in atc_type:
+          pass
+        elif "turn" in atc_type and "turn" not in self.atc_type_last:   # fork left/right -> turn left/right
+          self.events.add(EventName.audioTurn)
+          direction = {"turn left": LaneChangeDirection.left, "turn right": LaneChangeDirection.right}.get(atc_type)
+          if direction is not None:
+            self.atc_turn_start = time.monotonic_ns()
+            self.atc_turn_direction = direction
+        self.atc_type_last = atc_type
 
   def publish_selfdriveState(self, CS):
     # selfdriveState
@@ -606,6 +775,7 @@ class SelfdriveD:
     ss.active = self.active
     ss.state = self.state_machine.state
     ss.engageable = not self.events.contains(ET.NO_ENTRY)
+    ss.experimentalMode = self.experimental_mode
     ss.personality = self.personality
 
     ss.alertText1 = self.AM.current_alert.alert_text_1
@@ -615,6 +785,10 @@ class SelfdriveD:
     ss.alertType = self.AM.current_alert.alert_type
     ss.alertSound = self.AM.current_alert.audible_alert
     ss.alertHudVisual = self.AM.current_alert.visual_alert
+
+    ss.distanceTraveled = float(self.distance_traveled)
+    ss.atcTurnStartMonoTime = self.atc_turn_start
+    ss.atcTurnDirection = self.atc_turn_direction
 
     self.pm.send('selfdriveState', ss_msg)
 
@@ -626,60 +800,36 @@ class SelfdriveD:
       self.pm.send('onroadEvents', ce_send)
     self.events_prev = self.events.names.copy()
 
-    # selfdriveStateSP
-    ss_sp_msg = messaging.new_message('selfdriveStateSP')
-    ss_sp_msg.valid = True
-    ss_sp = ss_sp_msg.selfdriveStateSP
-    mads = ss_sp.mads
-    mads.state = self.mads.state_machine.state
-    mads.enabled = self.mads.enabled
-    mads.active = self.mads.active
-    mads.available = self.mads.enabled_toggle
-
-    icbm = ss_sp.intelligentCruiseButtonManagement
-    icbm.state = self.icbm.state
-    icbm.sendButton = self.icbm.cruise_button
-    icbm.vTarget = self.icbm.v_target
-
-    self.button_state_tracker.publish(ss_sp)
-
-    self.pm.send('selfdriveStateSP', ss_sp_msg)
-
-    # onroadEventsSP - logged every second or on change
-    if (self.sm.frame % int(1. / DT_CTRL) == 0) or (self.events_sp.names != self.events_sp_prev):
-      ce_send_sp = messaging.new_message('onroadEventsSP')
-      ce_send_sp.valid = True
-      ce_send_sp.onroadEventsSP.events = self.events_sp.to_msg()
-      self.pm.send('onroadEventsSP', ce_send_sp)
-    self.events_sp_prev = self.events_sp.names.copy()
-
   def step(self):
     CS = self.data_sample()
+    self.update_impact_dashcam(CS)
     self.update_events(CS)
+    if self.impact_dashcam.pending:
+      self.events.add(EventName.impactDetected)
+    if self.impact_dashcam.committed:
+      self.events.add(EventName.impactDashcamReboot)
     if not self.CP.passive and self.initialized:
       self.enabled, self.active = self.state_machine.update(self.events)
-    if not self.CP.notCar:
-      self.mads.update(CS)
     self.update_alerts(CS)
 
-    self.button_state_tracker.update(CS)
+    self.update_system_ready_alert(CS)
+    self.update_nnff_alert(CS)
+
     self.publish_selfdriveState(CS)
 
     self.CS_prev = CS
 
-  # file reads can block for 100+ ms when the disk is busy, so keep them off the 100 Hz loop
+  def read_personality_param(self):
+    try:
+      return int(self.params.get('LongitudinalPersonality'))
+    except (ValueError, TypeError):
+      return log.LongitudinalPersonality.standard
+
   def params_thread(self, evt):
     while not evt.is_set():
-      self.chestnut_loading = self.params.get_bool("ChestnutLoading")
-      self.chestnut_active = self.params.get("ChestnutActive")
       self.is_metric = self.params.get_bool("IsMetric")
-      self.is_ldw_enabled = self.params.get_bool("IsLdwEnabled")
-      self.disengage_on_accelerator = self.params.get_bool("DisengageOnAccelerator")
-      personality = self.params.get("LongitudinalPersonality", return_default=True)
-      if personality != self._personality_param:
-        self.personality = self._personality_param = personality
-
-      self.mads.read_params()
+      self.experimental_mode = self.params.get_bool("ExperimentalMode") and self.CP.openpilotLongitudinalControl
+      self.personality = self.read_personality_param()
       time.sleep(0.1)
 
   def run(self):
@@ -696,7 +846,9 @@ class SelfdriveD:
 
 
 def main():
-  config_realtime_process(4, Priority.CTRL_HIGH)
+  # Pair short 100Hz state/control work on core6, leaving core4 for planning
+  # and radar preprocessing. Camerad remains SCHED_OTHER on the same core.
+  config_realtime_process(6, Priority.CTRL_HIGH)
   s = SelfdriveD()
   s.run()
 

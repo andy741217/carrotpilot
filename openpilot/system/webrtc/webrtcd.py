@@ -1,483 +1,545 @@
 #!/usr/bin/env python3
 
-import socket
-import time
 import argparse
 import asyncio
-import contextlib
 import json
+import os
+import struct
 import uuid
 import logging
-import signal
-import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, parse_qs
-from typing import Any
+from dataclasses import dataclass, field
+from typing import Any, TYPE_CHECKING
 
-from openpilot.system.webrtc.device.bitrate import LivestreamBitrateController
-from openpilot.system.webrtc.device.messaging import CerealIncomingMessageProxy, CerealOutgoingMessageProxy, DynamicPubMaster
-from openpilot.system.webrtc.helpers import StreamRequestBody
-from openpilot.system.webrtc.schema import generate_field
-from openpilot.common.params import Params
+# aiortc and its dependencies have lots of internal warnings :(
+import warnings
+warnings.filterwarnings("ignore", category=DeprecationWarning)
+warnings.filterwarnings("ignore", category=RuntimeWarning) # TODO: remove this when google-crc32c publish a python3.12 wheel
+
+import capnp
+from aiohttp import web
+if TYPE_CHECKING:
+  from aiortc.rtcdatachannel import RTCDataChannel
+
 from openpilot.common.swaglog import cloudlog
+from openpilot.system.webrtc.schema import generate_field
+from openpilot.system.webrtc.carrot_state import CarrotStateChannelProxy
 from openpilot.cereal import messaging, log
 
-SESSION_TIMEOUT_SECONDS = 300
+
+CARROT_VISION_ACTIVE_PARAM = "CarrotVisionActive"
+CARROT_VISION_BUSY_CODE = "carrot_vision_busy"
+_carrot_vision_params: Any | None = None
+_carrot_vision_active: bool | None = None
+_carrot_vision_mode = False
 
 
-# ice candidate parser for logging
-def _ice_candidates(sdp: str) -> list[str]:
-  return [line.removeprefix("a=") for line in sdp.splitlines() if line.startswith("a=candidate:")]
-
-# socket trick: route lookup for 8.8.8.8 (nothing is sent or actually connected to)
-# return the source interfaces IP which is the default interface of the device
-def _default_route_ip() -> str | None:
-  s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+def _set_carrot_vision_active(active: bool) -> None:
+  global _carrot_vision_active
+  if not _carrot_vision_mode or _carrot_vision_params is None:
+    return
+  active = bool(active)
+  if _carrot_vision_active == active:
+    return
+  _carrot_vision_active = active
   try:
-    s.connect(("8.8.8.8", 53))  # selects a route, sends nothing
-    return s.getsockname()[0]
-  except OSError:
-    return None
-  finally:
-    s.close()
+    _carrot_vision_params.put_bool_nonblocking(CARROT_VISION_ACTIVE_PARAM, active)
+  except Exception:
+    cloudlog.exception("[webrtcd] failed updating %s=%s", CARROT_VISION_ACTIVE_PARAM, active)
+
+
+def _sync_carrot_vision_active(stream_dict: dict[str, Any]) -> None:
+  if not _carrot_vision_mode:
+    return
+  active = any(getattr(session, "uses_road_camera", False) for session in stream_dict.values())
+  _set_carrot_vision_active(active)
+
+
+def webrtcd_log(level: str, msg: str, *args):
+  logger = logging.getLogger("webrtcd")
+  getattr(logger, level)(msg, *args)
+  getattr(cloudlog, level)("[webrtcd] " + msg, *args)
+
+
+class CerealOutgoingMessageProxy:
+  def __init__(self, sm: messaging.SubMaster):
+    self.sm = sm
+    self.channels: list[RTCDataChannel] = []
+
+  def add_channel(self, channel: 'RTCDataChannel'):
+    self.channels.append(channel)
+
+  def to_json(self, msg_content: Any):
+    if isinstance(msg_content, capnp._DynamicStructReader):
+      msg_dict = msg_content.to_dict()
+    elif isinstance(msg_content, capnp._DynamicListReader):
+      msg_dict = [self.to_json(msg) for msg in msg_content]
+    elif isinstance(msg_content, bytes):
+      msg_dict = msg_content.decode()
+    else:
+      msg_dict = msg_content
+
+    return msg_dict
+
+  async def update(self):
+    # this is blocking in async context...
+    self.sm.update(0)
+
+    for service, updated in self.sm.updated.items():
+      if not updated:
+        continue
+
+      msg_dict = self.to_json(self.sm[service])
+      mono_time, valid = self.sm.logMonoTime[service], self.sm.valid[service]
+      outgoing_msg = {"type": service, "logMonoTime": mono_time, "valid": valid, "data": msg_dict}
+      encoded_msg = json.dumps(outgoing_msg).encode()
+
+      alive_channels = []
+      for channel in self.channels:
+        try:
+          if isinstance(channel, web.WebSocketResponse):
+            await channel.send_bytes(encoded_msg)
+          else:
+            channel.send(encoded_msg)
+          alive_channels.append(channel)
+        except Exception:
+          continue
+
+      self.channels = alive_channels
+
+
+class CerealIncomingMessageProxy:
+  def __init__(self, pm: messaging.PubMaster):
+    self.pm = pm
+
+  def send(self, message: bytes):
+    msg_json = json.loads(message)
+    msg_type, msg_data = msg_json["type"], msg_json["data"]
+    size = None
+    if not isinstance(msg_data, dict):
+      size = len(msg_data)
+
+    msg = messaging.new_message(msg_type, size=size)
+    setattr(msg, msg_type, msg_data)
+    self.pm.send(msg_type, msg)
+
+
+class CerealProxyRunner:
+  def __init__(self, proxy: Any):
+    self.proxy = proxy
+    self.is_running = False
+    self.task = None
+    self.logger = logging.getLogger("webrtcd")
+
+  def start(self):
+    assert self.task is None
+    self.task = asyncio.create_task(self.run())
+
+  def stop(self):
+    if self.task is None or self.task.done():
+      return
+    self.task.cancel()
+    self.task = None
+
+  async def run(self):
+    from aiortc.exceptions import InvalidStateError
+
+    while True:
+      try:
+        await self.proxy.update()
+      except InvalidStateError:
+        self.logger.warning("Cereal outgoing proxy invalid state (connection closed)")
+        break
+      except Exception:
+        self.logger.exception("Cereal outgoing proxy failure")
+      await asyncio.sleep(0.01)
+
+
+class DynamicPubMaster(messaging.PubMaster):
+  def __init__(self, *args, **kwargs):
+    super().__init__(*args, **kwargs)
+    self.lock = asyncio.Lock()
+
+  async def add_services_if_needed(self, services):
+    async with self.lock:
+      for service in services:
+        if service not in self.sock:
+          self.sock[service] = messaging.pub_sock(service)
 
 
 class StreamSession:
   shared_pub_master = DynamicPubMaster([])
+  FRAME_SYNC_PACKET = struct.Struct(">4sII")
+  FRAME_SYNC_MAGIC = b"CVF1"
+  FRAME_SYNC_MAX_BUFFERED_BYTES = 4096
 
-  def __init__(self, body: StreamRequestBody):
-    from teleoprtc.builder import WebRTCAnswerBuilder
+  def __init__(self, sdp: str, cameras: list[str], incoming_services: list[str], outgoing_services: list[str],
+               debug_mode: bool = False, client_key: str = "", carrot_state: bool = False):
+    from aiortc.mediastreams import VideoStreamTrack
+    from openpilot.system.webrtc.device.video import LiveStreamVideoStreamTrack
+    from teleoprtc import WebRTCAnswerBuilder
+    from teleoprtc.info import parse_info_from_offer
+
+    self.logger = logging.getLogger("webrtcd")
+    config = parse_info_from_offer(sdp)
+    builder = WebRTCAnswerBuilder(sdp)
+
+    self._video_tracks = []
+    self.carrot_state = _carrot_vision_mode and bool(carrot_state)
+    self.uses_road_camera = "road" in cameras
+    assert len(cameras) == config.n_expected_camera_tracks, "Incoming stream has misconfigured number of video tracks"
+    for cam in cameras:
+      try:
+        track = LiveStreamVideoStreamTrack(
+          cam,
+          use_source_frame_timestamps=_carrot_vision_mode,
+        ) if not debug_mode else VideoStreamTrack()
+        builder.add_video_stream(cam, track)
+        if hasattr(track, 'close_sock'):
+          self._video_tracks.append(track)
+        self.logger.info("added camera track: %s", cam)
+      except Exception:
+        self.logger.exception("failed to create camera track: %s", cam)
+        raise
 
     self.identifier = str(uuid.uuid4())
-    self.params = Params()
-    self.is_body = "testJoystick" in body.bridge_services_in
-
-    builder = WebRTCAnswerBuilder(body.sdp, bind_address=_default_route_ip())
-
-    # create video tracks and add to sdp
-    from openpilot.system.webrtc.device.video import LiveStreamVideoStreamTrack
-    self.video_enabled = body.enabled
-    self.video_tracks = []
-    for camera in body.cameras:
-      track = LiveStreamVideoStreamTrack(camera, self.video_enabled)
-      self.video_tracks.append(track)
-      builder.add_video_stream(camera, track)
+    self.client_key = client_key
     self.stream = builder.stream()
-    self.bitrate_controller = LivestreamBitrateController(self.stream.get_receiver_report_stats, self.params, self.video_enabled)
+    setattr(self.stream, "session_identifier", self.identifier)
 
-    # start proxies
-    self.raw = body.raw
     self.incoming_bridge: CerealIncomingMessageProxy | None = None
-    self.incoming_bridge_services = body.bridge_services_in
+    self.incoming_bridge_services = incoming_services
     self.outgoing_bridge: CerealOutgoingMessageProxy | None = None
-    if len(body.bridge_services_in) > 0:
+    self.outgoing_bridge_runner: CerealProxyRunner | None = None
+    self.carrot_state_bridge: CarrotStateChannelProxy | None = None
+    self.carrot_state_bridge_runner: CerealProxyRunner | None = None
+    if len(incoming_services) > 0:
       self.incoming_bridge = CerealIncomingMessageProxy(self.shared_pub_master)
-    if len(body.bridge_services_out) > 0:
-      self.outgoing_bridge = CerealOutgoingMessageProxy(body.bridge_services_out, self.video_enabled, self.raw)
+    if len(outgoing_services) > 0:
+      self.outgoing_bridge = CerealOutgoingMessageProxy(messaging.SubMaster(outgoing_services))
+      self.outgoing_bridge_runner = CerealProxyRunner(self.outgoing_bridge)
+    if carrot_state and not _carrot_vision_mode:
+      self.carrot_state_bridge = CarrotStateChannelProxy()
+      self.carrot_state_bridge_runner = CerealProxyRunner(self.carrot_state_bridge)
 
-    # async tasks helpers
     self.run_task: asyncio.Task | None = None
-    self.background_tasks: list[asyncio.Task] = []
-    self._cleanup_lock = asyncio.Lock()
-    self._cleanup_done = False
+    self.logger.info("New stream session (%s), cameras %s, incoming services %s, outgoing services %s",
+                      self.identifier, cameras, incoming_services, outgoing_services)
+    self.logger.info("request cameras=%s", cameras)
 
-    # logger
-    self.logger = logging.getLogger("webrtcd")
-    cloudlog.warning(
-      "New stream session (%s), video cameras %s, video enabled %s, incoming services %s, outgoing services %s, raw %s",
-      self.identifier, [t.id for t in self.video_tracks], body.enabled, body.bridge_services_in, body.bridge_services_out, body.raw,
-    )
 
   def start(self):
+    webrtcd_log("info", "Stream session (%s) start requested", self.identifier)
     self.run_task = asyncio.create_task(self.run())
 
   async def stop(self):
-    if self.run_task is not None and not self.run_task.done() and self.run_task is not asyncio.current_task():
+    if self.run_task is None:
+      return
+
+    webrtcd_log("info", "Stream session (%s) stop requested (done=%s)", self.identifier, self.run_task.done())
+
+    if not self.run_task.done():
       self.run_task.cancel()
-      with contextlib.suppress(asyncio.CancelledError):
+      try:
         await self.run_task
+      except asyncio.CancelledError:
+        pass
+
     self.run_task = None
     await self.post_run_cleanup()
+    webrtcd_log("info", "Stream session (%s) stop cleanup complete", self.identifier)
+
+    try:
+      if hasattr(self, "stream_dict"):
+        self.stream_dict.pop(self.identifier, None)
+        _sync_carrot_vision_active(self.stream_dict)
+    except Exception:
+      self.logger.exception("Failed removing session from streams in stop()")
+    
 
   async def get_answer(self):
-    return await self.stream.start()
+    webrtcd_log("info", "Stream session (%s) building answer", self.identifier)
+    answer = await self.stream.start()
+    self._bind_frame_sync_senders()
+    webrtcd_log("info", "Stream session (%s) answer ready", self.identifier)
+    return answer
 
-  def message_handler(self, message: bytes | str):
+  def _bind_frame_sync_senders(self) -> None:
+    if not self.carrot_state:
+      return
+    senders = self.stream.peer_connection.getSenders()
+    for track in self._video_tracks:
+      if not getattr(track, "_use_source_frame_timestamps", False):
+        continue
+      sender = next((candidate for candidate in senders if candidate.track is track), None)
+      if sender is not None and hasattr(track, "bind_frame_sync"):
+        track.bind_frame_sync(sender, self._send_frame_sync)
+
+  def _send_frame_sync(self, frame_id: int, rtp_timestamp: int) -> None:
+    if not self.stream.has_messaging_channel():
+      return
+    channel = self.stream.get_messaging_channel()
+    if channel.readyState != "open" or channel.bufferedAmount > self.FRAME_SYNC_MAX_BUFFERED_BYTES:
+      return
+    channel.send(self.FRAME_SYNC_PACKET.pack(
+      self.FRAME_SYNC_MAGIC,
+      int(frame_id) & 0xFFFFFFFF,
+      int(rtp_timestamp) & 0xFFFFFFFF,
+    ))
+
+  async def message_handler(self, message: bytes):
+    assert self.incoming_bridge is not None
     try:
-      if self.raw and isinstance(message, bytes):
-        service = messaging.log_from_bytes(message).which()
-        if service in self.incoming_bridge_services:
-          self.shared_pub_master.send(service, message)
-        return
-
-      payload = json.loads(message) if isinstance(message, (bytes, str)) else None
-      if isinstance(payload, dict):
-        msg_type = payload.get("type")
-
-        match msg_type:
-          case "livestreamCameraSwitch":
-            # only needed for 1 track stream
-            if len(self.video_tracks) == 1:
-              self.video_tracks[0].switch_camera(payload["data"]["camera"])
-          case "livestreamSettings":
-            if self.bitrate_controller is not None:
-              self.bitrate_controller.set_quality(payload["data"]["quality"])
-          case "livestreamVideoEnable":
-            video_enabled = payload["data"]["enabled"]
-            self.video_enabled = video_enabled
-            for track in self.video_tracks:
-              track.enable(video_enabled)
-            if self.outgoing_bridge is not None:
-              self.outgoing_bridge.enable(video_enabled)
-            if self.bitrate_controller is not None:
-              self.bitrate_controller.enable(video_enabled)
-            if not video_enabled:
-              self.params.put("LivestreamRequestKeyframe", True)
-          case "clockSync":
-            pong = json.dumps({"type": "clockSync", "data": {
-              "action": "pong", "browserSendTime": payload["data"]["browserSendTime"], "deviceTime": time.time() * 1000, # noqa: TID251
-            }})
-            self.stream.get_messaging_channel().send(pong)
-          case "enableTimingSei":
-            for track in self.video_tracks:
-              track.timing_sei_enabled = bool(payload["data"]["enabled"])
-          case _:
-            if msg_type not in self.incoming_bridge_services:
-              return
-            if self.incoming_bridge is not None:
-              self.incoming_bridge.send(message)
+      self.incoming_bridge.send(message)
     except Exception:
       self.logger.exception("Cereal incoming proxy failure")
 
-  async def run_normal_session(self):
-    try:
-      await asyncio.wait_for(self.stream.wait_for_disconnection(), timeout=SESSION_TIMEOUT_SECONDS)
-    except TimeoutError:
-      self.logger.warning("Stream session (%s) timed out after %d s", self.identifier, SESSION_TIMEOUT_SECONDS)
-      try:
-        self.stream.get_messaging_channel().send(json.dumps({"type": "disconnect", "data": "Session timed out"}))
-      except Exception:
-        pass
-
-  async def run_body_session(self):
-    await self.stream.wait_for_disconnection()
-
   async def run(self):
     try:
-      if self.video_enabled:
-        self.params.put("LivestreamRequestKeyframe", True)
-
-      # avoid datachannel race by adding messange_handler immediately
-      self.stream.set_message_handler(self.message_handler)
-
-      await asyncio.wait_for(self.stream.wait_for_connection(), timeout=15)
+      webrtcd_log("info", "Stream session (%s) waiting for peer connection", self.identifier)
+      await self.stream.wait_for_connection()
       if self.stream.has_messaging_channel():
         if self.incoming_bridge is not None:
           await self.shared_pub_master.add_services_if_needed(self.incoming_bridge_services)
-        if self.outgoing_bridge is not None:
+          self.stream.set_message_handler(self.message_handler)
+        if self.outgoing_bridge_runner is not None:
           channel = self.stream.get_messaging_channel()
-          self.outgoing_bridge.add_channel(channel)
-          self.background_tasks.append(asyncio.create_task(self.outgoing_bridge.run()))
-      if self.bitrate_controller is not None:
-        self.background_tasks.append(asyncio.create_task(self.bitrate_controller.run()))
+          self.outgoing_bridge_runner.proxy.add_channel(channel)
+          self.outgoing_bridge_runner.start()
+        if self.carrot_state_bridge_runner is not None:
+          channel = self.stream.get_messaging_channel()
+          self.carrot_state_bridge_runner.proxy.add_channel(channel)
+          self.carrot_state_bridge_runner.start()
+      webrtcd_log("info", "Stream session (%s) connected", self.identifier)
 
-      with cloudlog.ctx(session_id=self.identifier):
-        cloudlog.warning("webrtcd.session.connected")
-      if self.is_body or self.raw:
-        await self.run_body_session()
-      else:
-        await self.run_normal_session()
-      with cloudlog.ctx(session_id=self.identifier):
-        cloudlog.warning("webrtcd.session.ended")
-    except Exception:
-      self.logger.exception("Stream session failure")
-      with cloudlog.ctx(session_id=self.identifier):
-        cloudlog.exception("webrtcd.session.exception")
-    finally:
+      webrtcd_log("info", "Stream session (%s) waiting for disconnection", self.identifier)
+      await self.stream.wait_for_disconnection()
       await self.post_run_cleanup()
 
-  async def post_run_cleanup(self):
-    async with self._cleanup_lock:
-      if self._cleanup_done:
-        return
-      self._cleanup_done = True
-      self.params.put("LivestreamRequestKeyframe", False)
-      for task in self.background_tasks:
-        task.cancel()
-      await asyncio.gather(*self.background_tasks, return_exceptions=True)
-      self.background_tasks.clear()
-      for track in self.video_tracks:
-        track.stop()
-      self.video_tracks.clear()
-      await self.stream.stop()
-
-
-class ServerState:
-  def __init__(self):
-    self.streams: dict[str, StreamSession] = {}
-    self.stream_lock = asyncio.Lock()
-    self.teardown: asyncio.TimerHandle | None = None
-
-
-def schedule_teardown(state: ServerState, delay: float = 5.0):
-  if state.teardown is not None:
-    state.teardown.cancel()
-
-  def clear():
-    if not state.streams:
-      Params().put_bool("IsLiveStreaming", False)
-
-  # if nothing connects for a while, tear down livestreaming processes
-  state.teardown = asyncio.get_running_loop().call_later(delay, clear)
-
-
-def _json_response(obj: Any, status: int = 200) -> tuple[int, bytes, str]:
-  return (status, json.dumps(obj).encode(), "application/json; charset=utf-8")
-
-
-def _text_response(text: str, status: int = 200) -> tuple[int, bytes, str]:
-  return (status, text.encode(), "text/plain; charset=utf-8")
-
-
-async def handle_get_stream(state: ServerState, raw_body: bytes, content_type: str) -> tuple[int, bytes, str]:
-  if content_type != "application/json":
-    return _json_response({"error": "unsupported media type"}, status=415)
-
-  stream_dict = state.streams
-  body = StreamRequestBody(**json.loads(raw_body))
-
-  async with state.stream_lock:
-    # don't remove existing connection on prewarm request
-    enabled = any(s.run_task and not s.run_task.done() and s.video_enabled for s in stream_dict.values())
-    if enabled and not body.enabled:
-      return _json_response({"error": "busy", "message": "someone else is connected."})
-
-    for sid, s in list(stream_dict.items()):
-      if s.run_task and not s.run_task.done():
-        try:
-          ch = s.stream.get_messaging_channel()
-          ch.send(json.dumps({"type": "disconnect", "data": "Another device has connected, closing this session."}))
-        except Exception:
-          pass
-      await s.stop()
-      stream_dict.pop(sid, None)
-
-    session = StreamSession(body)
-    stream_dict[session.identifier] = session
-    try:
-      answer = await asyncio.wait_for(session.get_answer(), timeout=30)
-      cloudlog.event(
-        "webrtcd.session.ice_candidates",
-        session_id=session.identifier,
-        offer_candidates=_ice_candidates(body.sdp),
-        answer_candidates=_ice_candidates(answer.sdp),
-      )
-    except TimeoutError:
-      await session.stop()
-      stream_dict.pop(session.identifier, None)
-      logging.getLogger("webrtcd").exception("Timed out creating stream answer")
-      with cloudlog.ctx(session_id=session.identifier):
-        cloudlog.warning("webrtcd.session.answer_timeout")
-      raise
+      webrtcd_log("info", "Stream session (%s) ended", self.identifier)
     except Exception:
-      await session.stop()
+      self.logger.exception("Stream session failure")
+    finally:
+      await self.post_run_cleanup()
+      try:
+        if hasattr(self, "stream_dict"):
+          self.stream_dict.pop(self.identifier, None)
+          _sync_carrot_vision_active(self.stream_dict)
+      except Exception:
+        self.logger.exception("Failed removing session from streams")
+      
+  async def post_run_cleanup(self):
+    await self.stream.stop()
+    if self.outgoing_bridge is not None:
+      self.outgoing_bridge_runner.stop()
+    if self.carrot_state_bridge_runner is not None:
+      self.carrot_state_bridge_runner.stop()
+    # Close ZMQ sockets held by video tracks
+    for track in getattr(self, '_video_tracks', []):
+      try:
+        track.close_sock()
+      except Exception:
+        self.logger.exception("Failed to close video track socket")
+
+
+@dataclass
+class StreamRequestBody:
+  sdp: str
+  cameras: list[str]
+  bridge_services_in: list[str] = field(default_factory=list)
+  bridge_services_out: list[str] = field(default_factory=list)
+  client_id: str = ""
+  takeover: bool = False
+  carrot_state: bool = False
+
+
+def _stream_client_key(client_id: str, remote: str | None) -> str:
+  normalized = str(client_id or "").strip()[:128]
+  return f"client:{normalized}" if normalized else f"remote:{remote or 'unknown'}"
+
+
+def _stream_sessions_for_client(stream_dict: dict[str, StreamSession], client_key: str) -> list[StreamSession]:
+  return [session for session in stream_dict.values()
+          if getattr(session, "client_key", "") == client_key]
+
+
+def _carrot_vision_road_sessions(
+  stream_dict: dict[str, StreamSession],
+  client_key: str,
+) -> tuple[list[StreamSession], list[StreamSession]]:
+  road_sessions = [session for session in stream_dict.values()
+                   if getattr(session, "uses_road_camera", False)]
+  owned = [session for session in road_sessions
+           if getattr(session, "client_key", "") == client_key]
+  foreign = [session for session in road_sessions if session not in owned]
+  return owned, foreign
+
+
+async def get_stream(request: 'web.Request'):
+  stream_dict, debug_mode = request.app['streams'], request.app['debug']
+
+  raw_body = await request.json()
+  body = StreamRequestBody(
+    sdp=raw_body["sdp"],
+    cameras=raw_body["cameras"],
+    bridge_services_in=raw_body.get("bridge_services_in", []),
+    bridge_services_out=raw_body.get("bridge_services_out", []),
+    client_id=str(raw_body.get("client_id", "")),
+    takeover=bool(raw_body.get("takeover", False)),
+    carrot_state=bool(raw_body.get("carrot_state", False)),
+  )
+  async with request.app['stream_lock']:
+    client_key = _stream_client_key(body.client_id, request.remote)
+    road_requested = _carrot_vision_mode and "road" in body.cameras
+    if road_requested:
+      old_sessions, foreign_sessions = _carrot_vision_road_sessions(stream_dict, client_key)
+    elif _carrot_vision_mode:
+      old_sessions, foreign_sessions = [], []
+    else:
+      old_sessions = _stream_sessions_for_client(stream_dict, client_key)
+      foreign_sessions = []
+    webrtcd_log("info", "get_stream request from %s cameras=%s takeover=%s old_sessions=%s", request.remote,
+                body.cameras, body.takeover, [getattr(old, "identifier", "?") for old in old_sessions])
+
+    # One road-video peer keeps RTP/packetization bounded. Other devices can use
+    # the HUD/state relay concurrently, but a second Vision viewer must wait until
+    # the current owner stops instead of multiplying real-time work on-device.
+    if road_requested and foreign_sessions and not body.takeover:
+      webrtcd_log("warning", "get_stream rejected busy owner=%s requester=%s",
+                  [getattr(session, "identifier", "?") for session in foreign_sessions], client_key)
+      raise web.HTTPConflict(
+        text=json.dumps({
+          "ok": False,
+          "code": CARROT_VISION_BUSY_CODE,
+          "error": "Carrot Vision is already active on another client",
+        }),
+        content_type="application/json",
+      )
+
+    session = StreamSession(body.sdp, body.cameras, body.bridge_services_in, body.bridge_services_out,
+                            debug_mode, client_key=client_key, carrot_state=body.carrot_state)
+    session.stream_dict = stream_dict
+
+    replaced_sessions = old_sessions + (foreign_sessions if body.takeover else [])
+    for old in replaced_sessions:
+      try:
+        await old.stop()
+        stream_dict.pop(getattr(old, "identifier", ""), None)
+      except Exception:
+        webrtcd_log("exception", "Failed stopping replaced session %s", getattr(old, "identifier", "?"))
+        await session.post_run_cleanup()
+        raise web.HTTPInternalServerError(text="Failed replacing active Carrot Vision session") from None
+
+    stream_dict[session.identifier] = session
+    _sync_carrot_vision_active(stream_dict)
+
+    try:
+      answer = await session.get_answer()
+    except Exception:
       stream_dict.pop(session.identifier, None)
-      logging.getLogger("webrtcd").exception("Failed to create stream answer")
-      with cloudlog.ctx(session_id=session.identifier):
-        cloudlog.exception("webrtcd.session.answer_exception")
+      _sync_carrot_vision_active(stream_dict)
+      await session.post_run_cleanup()
       raise
     session.start()
 
-    def remove_finished_session(_: asyncio.Task) -> None:
-      stream_dict.pop(session.identifier, None)
-      schedule_teardown(state)
+    webrtcd_log("info", "get_stream created new session %s active_sessions=%d", session.identifier, len(stream_dict))
 
-    assert session.run_task is not None
-    session.run_task.add_done_callback(remove_finished_session)
-
-  return _json_response({"sdp": answer.sdp, "type": answer.type})
+    return web.json_response({"sdp": answer.sdp, "type": answer.type}, headers={'Access-Control-Allow-Origin': '*'})
 
 
-async def handle_get_schema(state: ServerState, services_param: str) -> tuple[int, bytes, str]:
-  services = services_param.split(",")
+async def get_schema(request: 'web.Request'):
+  services = request.query["services"].split(",")
   services = [s for s in services if s]
   assert all(s in log.Event.schema.fields and not s.endswith("DEPRECATED") for s in services), "Invalid service name"
   schema_dict = {s: generate_field(log.Event.schema.fields[s]) for s in services}
-  return _json_response(schema_dict)
+  return web.json_response(schema_dict)
 
+async def post_notify(request: 'web.Request'):
+  try:
+    payload = await request.json()
+  except Exception as e:
+    raise web.HTTPBadRequest(text="Invalid JSON") from e
 
-async def handle_post_notify(state: ServerState, payload: Any) -> tuple[int, bytes, str]:
-  for session in list(state.streams.values()):
+  for session in list(request.app.get('streams', {}).values()):
     try:
       ch = session.stream.get_messaging_channel()
       ch.send(json.dumps(payload))
     except Exception:
       continue
 
-  return _text_response("OK")
+  return web.Response(status=200, text="OK")
 
-
-async def on_shutdown(state: ServerState):
-  for session in list(state.streams.values()):
-    try:
-      ch = session.stream.get_messaging_channel()
-      ch.send(json.dumps({"type": "disconnect", "data": "device streaming has been stopped."}))
-    except Exception:
-      pass
+async def on_shutdown(app: 'web.Application'):
+  sessions = list(app['streams'].values())
+  for session in sessions:
     await session.stop()
-  state.streams.clear()
+  app['streams'].clear()
+  _set_carrot_vision_active(False)
+
+@web.middleware
+async def cors_middleware(request, handler):
+    response = await handler(request)
+    response.headers['Access-Control-Allow-Origin'] = '*'
+    response.headers['Access-Control-Allow-Methods'] = 'GET, POST, PUT, DELETE, OPTIONS'
+    response.headers['Access-Control-Allow-Headers'] = 'Content-Type, Authorization'
+    return response
+
+async def handle_cors_preflight(request):
+    if request.method == 'OPTIONS':
+        headers = {
+            'Access-Control-Allow-Origin': '*',
+            'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+            'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+            'Access-Control-Max-Age': '86400',
+        }
+        return web.Response(status=200, headers=headers)
+    return await request.app['handler'](request)
+
+def webrtcd_thread(host: str, port: int, debug: bool):
+  _set_carrot_vision_active(False)
+  logging.basicConfig(level=logging.CRITICAL, handlers=[logging.StreamHandler()])
+  logging_level = logging.DEBUG if debug else logging.INFO
+  logging.getLogger("WebRTCStream").setLevel(logging_level)
+  logging.getLogger("webrtcd").setLevel(logging_level)
+
+  app = web.Application(middlewares=[cors_middleware])
+
+  app['streams'] = dict()
+  app['stream_lock'] = asyncio.Lock()
+  app['debug'] = debug
+  app.on_shutdown.append(on_shutdown)
+  app.router.add_post("/stream", get_stream)
+  app.router.add_post("/notify", post_notify)
+  app.router.add_get("/schema", get_schema)
+  app.router.add_route('OPTIONS', '/{tail:.*}', handle_cors_preflight)
+  
+  web.run_app(app, host=host, port=port)
 
 
-class WebrtcdHandler(BaseHTTPRequestHandler):
-  protocol_version = "HTTP/1.1"
-
-  # path -> allowed methods (aiohttp registered POST /stream, POST /notify, GET /schema + its auto HEAD)
-  _routes = {
-    "/schema": ("GET", "HEAD"),
-    "/stream": ("POST",),
-    "/notify": ("POST",),
-  }
-
-  def _send(self, status: int, body: bytes, content_type: str) -> None:
-    self.send_response(status)
-    self.send_header("Content-Type", content_type)
-    self.send_header("Content-Length", str(len(body)))
-    self.end_headers()
-    if self.command != "HEAD":
-      self.wfile.write(body)
-
-  def _read_body(self) -> bytes:
-    length = int(self.headers.get("Content-Length", 0))
-    return self.rfile.read(length) if length else b""
-
-  def _run(self, coro) -> tuple[int, bytes, str]:
-    assert isinstance(self.server, WebrtcdHTTPServer)
-    return asyncio.run_coroutine_threadsafe(coro, self.server.loop).result()
-
-  def _dispatch_request(self) -> None:
-    assert isinstance(self.server, WebrtcdHTTPServer)
-    parsed = urlparse(self.path)
-    allowed = self._routes.get(parsed.path)
-
-    try:
-      if allowed is None:
-        result = _json_response({"error": "not found"}, status=404)
-      elif self.command not in allowed:
-        result = _json_response({"error": "method not allowed"}, status=405)
-      elif parsed.path == "/schema":
-        services = parse_qs(parsed.query).get("services", [""])[0]
-        result = self._run(handle_get_schema(self.server.state, services))
-      elif parsed.path == "/stream":
-        result = self._run(handle_get_stream(self.server.state, self._read_body(), self.headers.get_content_type()))
-      else:  # /notify
-        try:
-          payload = json.loads(self._read_body())
-        except Exception:
-          result = _json_response({"error": "bad request"}, status=400)
-        else:
-          result = self._run(handle_post_notify(self.server.state, payload))
-    except Exception as e:
-      logging.getLogger("webrtcd").exception("Unhandled error handling %s", self.path)
-      result = _json_response({"error": "exception", "message": f"{type(e).__name__}: {e}"}, status=500)
-
-    self._send(*result)
-
-  def do_GET(self) -> None:
-    self._dispatch_request()
-
-  def do_HEAD(self) -> None:
-    self._dispatch_request()
-
-  def do_POST(self) -> None:
-    self._dispatch_request()
-
-  def do_PUT(self) -> None:
-    self._dispatch_request()
-
-  def do_DELETE(self) -> None:
-    self._dispatch_request()
-
-  def do_PATCH(self) -> None:
-    self._dispatch_request()
-
-  def do_OPTIONS(self) -> None:
-    self._dispatch_request()
-
-  def log_message(self, format: str, *args: object) -> None:  # noqa: A002  # stdlib override
-    # silence default access logging; errors are logged explicitly in _dispatch_request
-    pass
-
-
-class WebrtcdHTTPServer(ThreadingHTTPServer):
-  daemon_threads = True
-  allow_reuse_address = True
-  state: ServerState
-  loop: asyncio.AbstractEventLoop
-
-
-async def _shutdown(server: WebrtcdHTTPServer, state: ServerState, loop: asyncio.AbstractEventLoop) -> None:
-  # stop accepting new HTTP connections (blocks until serve_forever returns, so
-  # run it off the loop) then tear down active stream sessions.
-  await loop.run_in_executor(None, server.shutdown)
-  await on_shutdown(state)
-  loop.stop()
-
-
-def prewarm_stream_session_imports() -> None:
-  from openpilot.system.webrtc.device.video import LiveStreamVideoStreamTrack
-  from teleoprtc.builder import WebRTCAnswerBuilder
-  assert LiveStreamVideoStreamTrack
-  assert WebRTCAnswerBuilder
-
-
-def webrtcd_thread(host: str, port: int):
-  logging.basicConfig(level=logging.INFO, handlers=[logging.StreamHandler()])
-  prewarm_start = time.monotonic()
-  prewarm_stream_session_imports()
-  prewarm_end = time.monotonic()
-  logging.getLogger("webrtcd").info(f"webrtc prewarm finished in {(prewarm_end - prewarm_start) * 1000} ms")
-
-  loop = asyncio.new_event_loop()
-  asyncio.set_event_loop(loop)
-  state = ServerState()
-  # athenad asks for a stream right after we're up, but the request can die with its athena session
-  loop.call_soon(schedule_teardown, state, 30.0)
-
-  server = WebrtcdHTTPServer((host, port), WebrtcdHandler)
-  server.state = state
-  server.loop = loop
-
-  # serve HTTP on a daemon thread so the asyncio loop can own the main thread
-  http_thread = threading.Thread(target=server.serve_forever, name="webrtcd-http", daemon=True)
-  http_thread.start()
-
-  shutting_down = False
-  shutdown_task = None
-
-  def request_shutdown() -> None:
-    nonlocal shutting_down, shutdown_task
-    if shutting_down:
-      return
-    shutting_down = True
-    shutdown_task = loop.create_task(_shutdown(server, state, loop))
-
-  for sig in (signal.SIGINT, signal.SIGTERM):
-    loop.add_signal_handler(sig, request_shutdown)
-
-  try:
-    loop.run_forever()
-  finally:
-    server.server_close()
-    loop.close()
-
-
-def main():
+def main(carrot_vision_mode: bool = False):
+  global _carrot_vision_mode, _carrot_vision_params
+  _carrot_vision_mode = bool(carrot_vision_mode)
   parser = argparse.ArgumentParser(description="WebRTC daemon")
-  parser.add_argument("--host", type=str, default="127.0.0.1", help="Host to listen on")
+  parser.add_argument("--host", type=str, default="0.0.0.0", help="Host to listen on")
   parser.add_argument("--port", type=int, default=5001, help="Port to listen on")
+  parser.add_argument("--debug", action="store_true", help="Enable debug mode")
   args = parser.parse_args()
 
-  webrtcd_thread(args.host, args.port)
+  if _carrot_vision_mode:
+    from openpilot.common.params import Params
+    _carrot_vision_params = Params()
+
+    # Carrot Vision is a background web feature. Keep its Python RTP work on
+    # the same efficiency-core pool used by carrot_server, away from the
+    # UI/model cores. Override remains available for device diagnostics.
+    try:
+      from openpilot.common.realtime import set_core_affinity
+      cores = [int(core) for core in os.getenv("CARROT_VISION_WEBRTC_CORES", "0,1,2,3").split(",") if core.strip()]
+      if cores:
+        set_core_affinity(cores)
+    except Exception:
+      cloudlog.exception("[webrtcd] failed setting Carrot Vision core affinity")
+
+  webrtcd_thread(args.host, args.port, args.debug)
 
 
 if __name__=="__main__":

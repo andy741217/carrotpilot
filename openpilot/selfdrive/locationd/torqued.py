@@ -4,16 +4,13 @@ import numpy as np
 from collections import deque, defaultdict
 
 import openpilot.cereal.messaging as messaging
-from openpilot.cereal import log
-from opendbc.car.structs import car
+from openpilot.cereal import car, log
 from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process, DT_MDL
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.locationd.helpers import PointBuckets, ParameterEstimator, PoseCalibrator, Pose
-from openpilot.sunnypilot.livedelay.helpers import get_lat_delay
-from openpilot.sunnypilot.selfdrive.locationd.torqued_ext import TorqueEstimatorExt
 
 HISTORY = 5  # secs
 POINTS_PER_BUCKET = 1500
@@ -53,23 +50,20 @@ class TorqueBuckets(PointBuckets):
         break
 
 
-class TorqueEstimator(ParameterEstimator, TorqueEstimatorExt):
+class TorqueEstimator(ParameterEstimator):
   def __init__(self, CP, decimated=False, track_all_points=False):
-    ParameterEstimator.__init__(self)
-    TorqueEstimatorExt.__init__(self, CP)
-    self.CP = CP
     self.hist_len = int(HISTORY / DT_MDL)
     self.lag = 0.0
     self.track_all_points = track_all_points  # for offline analysis, without max lateral accel or max steer torque filters
     if decimated:
-      self.min_bucket_points: list[float] = (MIN_BUCKET_POINTS / 10).tolist()
+      self.min_bucket_points = MIN_BUCKET_POINTS / 10
       self.min_points_total = MIN_POINTS_TOTAL_QLOG
       self.fit_points = FIT_POINTS_TOTAL_QLOG
       self.factor_sanity = FACTOR_SANITY_QLOG
       self.friction_sanity = FRICTION_SANITY_QLOG
 
     else:
-      self.min_bucket_points = MIN_BUCKET_POINTS.tolist()
+      self.min_bucket_points = MIN_BUCKET_POINTS
       self.min_points_total = MIN_POINTS_TOTAL
       self.fit_points = FIT_POINTS_TOTAL
       self.factor_sanity = FACTOR_SANITY
@@ -85,8 +79,6 @@ class TorqueEstimator(ParameterEstimator, TorqueEstimatorExt):
       self.offline_latAccelFactor = CP.lateralTuning.torque.latAccelFactor
 
     self.calibrator = PoseCalibrator()
-
-    TorqueEstimatorExt.initialize_custom_params(self, decimated)
 
     self.reset()
 
@@ -104,26 +96,24 @@ class TorqueEstimator(ParameterEstimator, TorqueEstimatorExt):
 
     # try to restore cached params
     params = Params()
-    self.params = params
     params_cache = params.get("CarParamsPrevRoute")
     torque_cache = params.get("LiveTorqueParameters")
     if params_cache is not None and torque_cache is not None:
       try:
         with log.Event.from_bytes(torque_cache) as log_evt:
-          cache_ltp = log_evt.lateralTorqueParameters
+          cache_ltp = log_evt.liveTorqueParameters
         with car.CarParams.from_bytes(params_cache) as msg:
           cache_CP = msg
         if self.get_restore_key(cache_CP, cache_ltp.version) == self.get_restore_key(CP, VERSION):
-          if cache_ltp.valid:
+          if cache_ltp.liveValid:
             initial_params = {
               'latAccelFactor': cache_ltp.latAccelFactorFiltered,
               'latAccelOffset': cache_ltp.latAccelOffsetFiltered,
               'frictionCoefficient': cache_ltp.frictionCoefficientFiltered
             }
-          cached_points: list[list[float]] = [list(point) for point in cache_ltp.points]
-          initial_params['points'] = cached_points
+          initial_params['points'] = cache_ltp.points
           self.decay = cache_ltp.decay
-          self.filtered_points.load_points(cached_points)
+          self.filtered_points.load_points(initial_params['points'])
           cloudlog.info("restored torque params from cache")
       except Exception:
         cloudlog.exception("failed to restore cached torque params")
@@ -162,7 +152,7 @@ class TorqueEstimator(ParameterEstimator, TorqueEstimatorExt):
       _, spread = np.matmul(points[:, [0, 2]], slope2rot(slope)).T
       friction_coeff = np.std(spread) * FRICTION_FACTOR
     except np.linalg.LinAlgError as e:
-      cloudlog.exception(f"Error computing lateral torque parameters: {e}")
+      cloudlog.exception(f"Error computing live torque params: {e}")
       slope = offset = friction_coeff = np.nan
     return slope, offset, friction_coeff
 
@@ -184,21 +174,21 @@ class TorqueEstimator(ParameterEstimator, TorqueEstimatorExt):
       # TODO: check if high aEgo affects resulting lateral accel
       self.raw_points["vego"].append(msg.vEgo)
       self.raw_points["steer_override"].append(msg.steeringPressed)
-    elif which == "extrinsicsCalibration":
-      self.calibrator.feed_extrinsics_calibration(msg)
-    elif which == "lateralDelay":
-      self.lag = get_lat_delay(self.params, msg.lateralDelay)
+    elif which == "liveCalibration":
+      self.calibrator.feed_live_calib(msg)
+    elif which == "liveDelay":
+      self.lag = msg.lateralDelay
     # calculate lateral accel from past steering torque
-    elif which == "deviceMotion":
+    elif which == "livePose":
       is_valid = msg.angularVelocityDevice.valid and msg.orientationNED.valid and msg.inputsOK and msg.sensorsOK and msg.posenetOK
       if len(self.raw_points['steer_torque']) == self.hist_len and is_valid:
         t = msg.timestamp * 1e-9
-        device_motion = Pose.from_device_motion(msg)
-        calibrated_pose = self.calibrator.build_calibrated_pose(device_motion)
+        device_pose = Pose.from_live_pose(msg)
+        calibrated_pose = self.calibrator.build_calibrated_pose(device_pose)
         angular_velocity_calibrated = calibrated_pose.angular_velocity
 
         yaw_rate = angular_velocity_calibrated.yaw
-        roll = device_motion.orientation.roll
+        roll = device_pose.orientation.roll
         # check lat active up to now (without lag compensation)
         lat_active = np.interp(np.arange(t - MIN_ENGAGE_BUFFER, t + self.lag, DT_MDL),
                                self.raw_points['carControl_t'], self.raw_points['lat_active']).astype(bool)
@@ -215,50 +205,50 @@ class TorqueEstimator(ParameterEstimator, TorqueEstimatorExt):
             self.all_torque_points.append([steer, lateral_acc])
 
   def get_msg(self, valid=True, with_points=False):
-    msg = messaging.new_message('lateralTorqueParameters')
+    msg = messaging.new_message('liveTorqueParameters')
     msg.valid = valid
-    lateralTorqueParameters = msg.lateralTorqueParameters
-    lateralTorqueParameters.version = VERSION
-    lateralTorqueParameters.useParams = self.use_params
+    liveTorqueParameters = msg.liveTorqueParameters
+    liveTorqueParameters.version = VERSION
+    liveTorqueParameters.useParams = self.use_params
 
     # Calculate raw estimates when possible, only update filters when enough points are gathered
     if self.filtered_points.is_calculable():
       latAccelFactor, latAccelOffset, frictionCoeff = self.estimate_params()
-      lateralTorqueParameters.latAccelFactorRaw = float(latAccelFactor)
-      lateralTorqueParameters.latAccelOffsetRaw = float(latAccelOffset)
-      lateralTorqueParameters.frictionCoefficientRaw = float(frictionCoeff)
+      liveTorqueParameters.latAccelFactorRaw = float(latAccelFactor)
+      liveTorqueParameters.latAccelOffsetRaw = float(latAccelOffset)
+      liveTorqueParameters.frictionCoefficientRaw = float(frictionCoeff)
 
       if self.filtered_points.is_valid():
         if any(val is None or np.isnan(val) for val in [latAccelFactor, latAccelOffset, frictionCoeff]):
-          cloudlog.exception("Lateral torque parameters are invalid.")
-          lateralTorqueParameters.valid = False
+          cloudlog.exception("Live torque parameters are invalid.")
+          liveTorqueParameters.liveValid = False
           self.reset()
         else:
-          lateralTorqueParameters.valid = True
+          liveTorqueParameters.liveValid = True
           latAccelFactor = np.clip(latAccelFactor, self.min_lataccel_factor, self.max_lataccel_factor)
           frictionCoeff = np.clip(frictionCoeff, self.min_friction, self.max_friction)
           self.update_params({'latAccelFactor': latAccelFactor, 'latAccelOffset': latAccelOffset, 'frictionCoefficient': frictionCoeff})
 
     if with_points:
-      lateralTorqueParameters.points = self.filtered_points.get_points()[:, [0, 2]].tolist()
+      liveTorqueParameters.points = self.filtered_points.get_points()[:, [0, 2]].tolist()
 
-    lateralTorqueParameters.latAccelFactorFiltered = float(self.filtered_params['latAccelFactor'].x)
-    lateralTorqueParameters.latAccelOffsetFiltered = float(self.filtered_params['latAccelOffset'].x)
-    lateralTorqueParameters.frictionCoefficientFiltered = float(self.filtered_params['frictionCoefficient'].x)
-    lateralTorqueParameters.totalBucketPoints = len(self.filtered_points)
-    lateralTorqueParameters.calPerc = self.filtered_points.get_valid_percent()
-    lateralTorqueParameters.decay = self.decay
-    lateralTorqueParameters.maxResets = self.resets
+    liveTorqueParameters.latAccelFactorFiltered = float(self.filtered_params['latAccelFactor'].x)
+    liveTorqueParameters.latAccelOffsetFiltered = float(self.filtered_params['latAccelOffset'].x)
+    liveTorqueParameters.frictionCoefficientFiltered = float(self.filtered_params['frictionCoefficient'].x)
+    liveTorqueParameters.totalBucketPoints = len(self.filtered_points)
+    liveTorqueParameters.calPerc = self.filtered_points.get_valid_percent()
+    liveTorqueParameters.decay = self.decay
+    liveTorqueParameters.maxResets = self.resets
     return msg
 
 
-def main():
+def main(demo=False):
   config_realtime_process([0, 1, 2, 3], 5)
 
   DEBUG = bool(int(os.getenv("DEBUG", "0")))
 
-  pm = messaging.PubMaster(['lateralTorqueParameters'])
-  sm = messaging.SubMaster(['carControl', 'carOutput', 'carState', 'extrinsicsCalibration', 'deviceMotion', 'lateralDelay'], poll='deviceMotion')
+  pm = messaging.PubMaster(['liveTorqueParameters'])
+  sm = messaging.SubMaster(['carControl', 'carOutput', 'carState', 'liveCalibration', 'livePose', 'liveDelay'], poll='livePose')
 
   params = Params()
   estimator = TorqueEstimator(messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams))
@@ -271,17 +261,20 @@ def main():
           t = sm.logMonoTime[which] * 1e-9
           estimator.handle_log(t, which, sm[which])
 
-    TorqueEstimatorExt.update_use_params(estimator)
-
-    # 4Hz driven by deviceMotion
+    # 4Hz driven by livePose
     if sm.frame % 5 == 0:
-      pm.send('lateralTorqueParameters', estimator.get_msg(valid=sm.all_checks(), with_points=DEBUG))
+      pm.send('liveTorqueParameters', estimator.get_msg(valid=sm.all_checks(), with_points=DEBUG))
 
     # Cache points every 60 seconds while onroad
     if sm.frame % 240 == 0:
       msg = estimator.get_msg(valid=sm.all_checks(), with_points=True)
-      params.put("LiveTorqueParameters", msg.to_bytes())
+      params.put_nonblocking("LiveTorqueParameters", msg.to_bytes())
 
 
 if __name__ == "__main__":
-  main()
+  import argparse
+
+  parser = argparse.ArgumentParser(description='Process the --demo argument.')
+  parser.add_argument('--demo', action='store_true', help='A boolean for demo mode.')
+  args = parser.parse_args()
+  main(demo=args.demo)

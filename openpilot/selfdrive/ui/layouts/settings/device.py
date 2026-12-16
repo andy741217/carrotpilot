@@ -5,9 +5,9 @@ from openpilot.cereal import messaging, log
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.ui.onroad.cabin_camera_dialog import CabinCameraDialog
+from openpilot.selfdrive.ui.onroad.driver_camera_dialog import DriverCameraDialog
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.selfdrive.ui.layouts.training_guide import TrainingGuide
+from openpilot.selfdrive.ui.layouts.onboarding import TrainingGuide
 from openpilot.selfdrive.ui.widgets.pairing_dialog import PairingDialog
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.multilang import multilang, tr, tr_noop
@@ -18,15 +18,12 @@ from openpilot.system.ui.widgets.list_view import text_item, button_item, dual_b
 from openpilot.system.ui.widgets.option_dialog import MultiOptionDialog
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 
-if gui_app.sunnypilot_ui():
-  from openpilot.system.ui.sunnypilot.widgets.list_view import button_item_sp as button_item
-
 # Description constants
 DESCRIPTIONS = {
   'pair_device': tr_noop("Pair your device with comma connect (connect.comma.ai) and claim your comma prime offer."),
   'driver_camera': tr_noop("Preview the driver facing camera to ensure that driver monitoring has good visibility. (vehicle must be off)"),
-  'reset_calibration': tr_noop("sunnypilot requires the device to be mounted within 4° left or right and within 5° up or 9° down."),
-  'review_guide': tr_noop("Review the rules, features, and limitations of sunnypilot"),
+  'reset_calibration': tr_noop("openpilot requires the device to be mounted within 4° left or right and within 5° up or 9° down."),
+  'review_guide': tr_noop("Review the rules, features, and limitations of openpilot"),
 }
 
 
@@ -61,7 +58,7 @@ class DeviceLayout(Widget):
       text_item(lambda: tr("Serial"), self._params.get("HardwareSerial") or (lambda: tr("N/A"))),
       self._pair_device_btn,
       button_item(lambda: tr("Driver Camera"), lambda: tr("PREVIEW"), lambda: tr(DESCRIPTIONS['driver_camera']),
-                  callback=lambda: gui_app.push_widget(CabinCameraDialog()), enabled=ui_state.is_offroad),
+                  callback=lambda: gui_app.push_widget(DriverCameraDialog()), enabled=ui_state.is_offroad),
       self._reset_calib_btn,
       button_item(lambda: tr("Review Training Guide"), lambda: tr("REVIEW"), lambda: tr(DESCRIPTIONS['review_guide']),
                   self._on_review_training_guide, enabled=ui_state.is_offroad),
@@ -73,11 +70,11 @@ class DeviceLayout(Widget):
 
   def _offroad_transition(self):
     self._power_off_btn.action_item.right_button.set_visible(ui_state.is_offroad())
+    self._update_device_position()
 
   def show_event(self):
     super().show_event()
     self._scroller.show_event()
-    ui_state.prime_state.start_onroad_fetch_window()
 
   def _render(self, rect):
     self._scroller.render(rect)
@@ -106,9 +103,10 @@ class DeviceLayout(Widget):
 
       self._params.remove("CalibrationParams")
       self._params.remove("LiveTorqueParameters")
+      self._params.remove("LiveParameters")
       self._params.remove("LiveParametersV2")
       self._params.remove("LiveDelay")
-      self._params.put_bool("OnroadCycleRequested", True, block=True)
+      self._params.put_bool("OnroadCycleRequested", True)
       self._update_calib_description()
 
     dialog = ConfirmDialog(tr("Are you sure you want to reset calibration?"), tr("Reset"), callback=reset_calibration)
@@ -120,9 +118,9 @@ class DeviceLayout(Widget):
     calib_bytes = self._params.get("CalibrationParams")
     if calib_bytes:
       try:
-        calib = messaging.log_from_bytes(calib_bytes, log.Event).extrinsicsCalibration
+        calib = messaging.log_from_bytes(calib_bytes, log.Event).liveCalibration
 
-        if calib.calStatus != log.ExtrinsicsCalibration.Status.uncalibrated:
+        if calib.calStatus != log.LiveCalibrationData.Status.uncalibrated:
           pitch = math.degrees(calib.rpyCalib[1])
           yaw = math.degrees(calib.rpyCalib[2])
           desc += tr(" Your device is pointed {:.1f}° {} and {:.1f}° {}.").format(abs(pitch), tr("down") if pitch > 0 else tr("up"),
@@ -134,7 +132,7 @@ class DeviceLayout(Widget):
     lag_bytes = self._params.get("LiveDelay")
     if lag_bytes:
       try:
-        lag_perc = messaging.log_from_bytes(lag_bytes, log.Event).lateralDelay.calPerc
+        lag_perc = messaging.log_from_bytes(lag_bytes, log.Event).liveDelay.calPerc
       except Exception:
         cloudlog.exception("invalid LiveDelay")
     if lag_perc < 100:
@@ -145,7 +143,7 @@ class DeviceLayout(Widget):
     torque_bytes = self._params.get("LiveTorqueParameters")
     if torque_bytes:
       try:
-        torque = messaging.log_from_bytes(torque_bytes, log.Event).lateralTorqueParameters
+        torque = messaging.log_from_bytes(torque_bytes, log.Event).liveTorqueParameters
         # don't add for non-torque cars
         if torque.useParams:
           torque_perc = torque.calPerc
@@ -157,10 +155,25 @@ class DeviceLayout(Widget):
         cloudlog.exception("invalid LiveTorqueParameters")
 
     desc += "<br><br>"
-    desc += tr("sunnypilot is continuously calibrating, resetting is rarely required. " +
-               "Resetting calibration will restart sunnypilot if the car is powered on.")
+    desc += tr("openpilot is continuously calibrating, resetting is rarely required. " +
+               "Resetting calibration will restart openpilot if the car is powered on.")
 
     self._reset_calib_btn.set_description(desc)
+
+  def _update_device_position(self):
+    calib_bytes = self._params.get("CalibrationParams")
+    if calib_bytes:
+      try:
+        calib = messaging.log_from_bytes(calib_bytes, log.Event).liveCalibration
+
+        if calib.calStatus != log.LiveCalibrationData.Status.uncalibrated:
+          pitch = math.degrees(calib.rpyCalib[1])
+          yaw = math.degrees(calib.rpyCalib[2])
+
+          position = f"{abs(pitch):.1f}° {'v' if pitch > 0 else '^'} {abs(yaw):.1f}° {'<' if yaw > 0 else '>'}"
+          self._params.put("DevicePosition", position)
+      except Exception:
+        cloudlog.exception("invalid CalibrationParams")
 
   def _reboot_prompt(self):
     if ui_state.engaged:
@@ -169,7 +182,7 @@ class DeviceLayout(Widget):
 
     def perform_reboot(result: DialogResult):
       if not ui_state.engaged and result == DialogResult.CONFIRM:
-        self._params.put_bool("DoReboot", True)
+        self._params.put_bool_nonblocking("DoReboot", True)
 
     dialog = ConfirmDialog(tr("Are you sure you want to reboot?"), tr("Reboot"), callback=perform_reboot)
     gui_app.push_widget(dialog)
@@ -181,7 +194,7 @@ class DeviceLayout(Widget):
 
     def perform_power_off(result: DialogResult):
       if not ui_state.engaged and result == DialogResult.CONFIRM:
-        self._params.put_bool("DoShutdown", True)
+        self._params.put_bool_nonblocking("DoShutdown", True)
 
     dialog = ConfirmDialog(tr("Are you sure you want to power off?"), tr("Power Off"), callback=perform_power_off)
     gui_app.push_widget(dialog)

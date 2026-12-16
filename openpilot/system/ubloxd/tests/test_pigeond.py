@@ -1,17 +1,17 @@
+import pytest
 import time
 
-from openpilot.common.test import OpenpilotTestCase
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.common.gpio import gpio_read
 from openpilot.selfdrive.test.helpers import with_processes
 from openpilot.system.manager.process_config import managed_processes
-from openpilot.common.hardware.comma.pins import GPIO
+from openpilot.system.hardware.tici.pins import GPIO
 
 
 # TODO: test TTFF when we have good A-GNSS
-class TestPigeond(OpenpilotTestCase):
-  COMMA_HARDWARE_TEST = True
+@pytest.mark.tici
+class TestPigeond:
 
   def teardown_method(self):
     managed_processes['pigeond'].stop()

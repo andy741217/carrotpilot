@@ -24,13 +24,16 @@ MIN_STD_SANITY_CHECK = 1e-5  # m or rad
 MAX_FILTER_REWIND_TIME = 0.8  # s
 MAX_SENSOR_TIME_DIFF = 0.1  # s
 YAWRATE_CROSS_ERR_CHECK_FACTOR = 30
-INPUT_INVALID_LIMIT = 10.0  # 0.5 s of bad inputs at the 20 Hz reference rate
+LOW_SPEED_GYRO_CAMODO_VEGO = 5.0  # m/s
+LOW_SPEED_CAMODO_YAWRATE_STD_FLOOR = 0.02  # rad/s
+INPUT_INVALID_LIMIT = 2.0 # 1 (camodo) / 9 (sensor) bad input[s] ignored
 INPUT_INVALID_RECOVERY = 10.0 # ~10 secs to resume after exceeding allowed bad inputs by one
 POSENET_STD_INITIAL_VALUE = 10.0
 POSENET_STD_HIST_HALF = 20
 CAM_ODO_POSE_DELAY = 0.1 # dependent on the vision model context frames and temporal frequency (current model is 5 fps with 2 context frames)
 CAM_ODO_ROT_STD_MULT = 10
 CAM_ODO_TRANS_STD_MULT = 4
+INVALID_PRINT_INTERVAL = 1.0
 
 
 def calculate_invalid_input_decay(invalid_limit, recovery_time, frequency):
@@ -66,7 +69,7 @@ class LocationEstimator:
     self.observations = {kind: np.zeros(3, dtype=np.float32) for kind in obs_kinds}
     self.observation_errors = {kind: np.zeros(3, dtype=np.float32) for kind in obs_kinds}
 
-  def reset(self, t: float | None, x_initial: np.ndarray = PoseKalman.initial_x, P_initial: np.ndarray = PoseKalman.initial_P):
+  def reset(self, t: float, x_initial: np.ndarray = PoseKalman.initial_x, P_initial: np.ndarray = PoseKalman.initial_P):
     self.kf.init_state(x_initial, covs=P_initial, filter_time=t)
 
   def _validate_sensor_source(self, source: log.SensorEventData.SensorSource):
@@ -133,7 +136,12 @@ class LocationEstimator:
 
       gyro_bias = self.kf.x[States.GYRO_BIAS]
       gyro_camodo_yawrate_err = np.abs((meas[2] - gyro_bias[2]) - self.camodo_yawrate_distribution[0])
-      gyro_camodo_yawrate_err_threshold = YAWRATE_CROSS_ERR_CHECK_FACTOR * self.camodo_yawrate_distribution[1]
+      #gyro_camodo_yawrate_err_threshold = YAWRATE_CROSS_ERR_CHECK_FACTOR * self.camodo_yawrate_distribution[1]
+      gyro_camodo_yawrate_std = self.camodo_yawrate_distribution[1]
+      if self.car_speed < LOW_SPEED_GYRO_CAMODO_VEGO:
+        # Camera odometry can become overconfident in tight low-speed maneuvers.
+        gyro_camodo_yawrate_std = max(gyro_camodo_yawrate_std, LOW_SPEED_CAMODO_YAWRATE_STD_FLOOR)
+      gyro_camodo_yawrate_err_threshold = YAWRATE_CROSS_ERR_CHECK_FACTOR * gyro_camodo_yawrate_std      
       gyro_valid = gyro_camodo_yawrate_err < gyro_camodo_yawrate_err_threshold
 
       if np.linalg.norm(meas) >= ROTATION_SANITY_CHECK or not gyro_valid:
@@ -148,7 +156,7 @@ class LocationEstimator:
     elif which == "carState":
       self.car_speed = abs(msg.vEgo)
 
-    elif which == "extrinsicsCalibration":
+    elif which == "liveCalibration":
       # Note that we use this message during calibration
       if len(msg.rpyCalib) > 0:
         calib = np.array(msg.rpyCalib)
@@ -206,30 +214,28 @@ class LocationEstimator:
       self._finite_check(t, new_x, new_P)
     return HandleLogResult.SUCCESS
 
-  def get_msg(self, sensors_valid: bool, inputs_valid: bool, filter_initialized: bool):
+  def get_msg(self, sensors_valid: bool, inputs_valid: bool, filter_valid: bool):
     state, cov = self.kf.x, self.kf.P
     std = np.sqrt(np.diag(cov))
-    filter_time_valid = bool(np.isfinite(self.kf.t))
-    filter_valid = filter_initialized and filter_time_valid
 
     orientation_ned, orientation_ned_std = state[States.NED_ORIENTATION], std[States.NED_ORIENTATION]
     velocity_device, velocity_device_std = state[States.DEVICE_VELOCITY], std[States.DEVICE_VELOCITY]
     angular_velocity_device, angular_velocity_device_std = state[States.ANGULAR_VELOCITY], std[States.ANGULAR_VELOCITY]
     acceleration_device, acceleration_device_std = state[States.ACCELERATION], std[States.ACCELERATION]
 
-    msg = messaging.new_message("deviceMotion")
+    msg = messaging.new_message("livePose")
     msg.valid = filter_valid
 
-    deviceMotion = msg.deviceMotion
-    init_xyz_measurement(deviceMotion.orientationNED, orientation_ned, orientation_ned_std, filter_valid)
-    init_xyz_measurement(deviceMotion.velocityDevice, velocity_device, velocity_device_std, filter_valid)
-    init_xyz_measurement(deviceMotion.angularVelocityDevice, angular_velocity_device, angular_velocity_device_std, filter_valid)
-    init_xyz_measurement(deviceMotion.accelerationDevice, acceleration_device, acceleration_device_std, filter_valid)
+    livePose = msg.livePose
+    init_xyz_measurement(livePose.orientationNED, orientation_ned, orientation_ned_std, filter_valid)
+    init_xyz_measurement(livePose.velocityDevice, velocity_device, velocity_device_std, filter_valid)
+    init_xyz_measurement(livePose.angularVelocityDevice, angular_velocity_device, angular_velocity_device_std, filter_valid)
+    init_xyz_measurement(livePose.accelerationDevice, acceleration_device, acceleration_device_std, filter_valid)
     if self.debug:
-      deviceMotion.debugFilterState.value = state.tolist()
-      deviceMotion.debugFilterState.std = std.tolist()
-      deviceMotion.debugFilterState.valid = filter_valid
-      deviceMotion.debugFilterState.observations = [
+      livePose.debugFilterState.value = state.tolist()
+      livePose.debugFilterState.std = std.tolist()
+      livePose.debugFilterState.valid = filter_valid
+      livePose.debugFilterState.observations = [
         {'kind': k, 'value': self.observations[k].tolist(), 'error': self.observation_errors[k].tolist()}
         for k in self.observations.keys()
       ]
@@ -238,10 +244,10 @@ class LocationEstimator:
     new_mean = np.mean(self.posenet_stds[POSENET_STD_HIST_HALF:])
     std_spike = (new_mean / old_mean) > 4.0 and new_mean > 7.0
 
-    deviceMotion.inputsOK = inputs_valid
-    deviceMotion.posenetOK = not std_spike or self.car_speed <= 5.0
-    deviceMotion.sensorsOK = sensors_valid
-    deviceMotion.timestamp = int(np.nan_to_num(self.kf.t) * 1e9)
+    livePose.inputsOK = inputs_valid
+    livePose.posenetOK = not std_spike or self.car_speed <= 5.0
+    livePose.sensorsOK = sensors_valid
+    livePose.timestamp = int(np.nan_to_num(self.kf.t) * 1e9)
 
     return msg
 
@@ -261,14 +267,68 @@ def sensor_all_checks(acc_msgs, gyro_msgs, sensor_valid, sensor_recv_time, senso
   return all(sensor_alive.values()) and all(sensor_valid.values())
 
 
+def live_pose_inputs_invalid_reasons(sm, critical_services, observation_input_invalid, input_invalid_threshold, last_input_invalid_reason):
+  reasons = []
+
+  invalid_sm_services = [s for s in sm.services if not sm.valid[s] and s not in sm.ignore_valid]
+  if invalid_sm_services:
+    reasons.append(f"sm invalid: {', '.join(invalid_sm_services)}")
+
+  invalid_observations = []
+  for s in critical_services:
+    invalid_count = observation_input_invalid[s]
+    threshold = input_invalid_threshold[s]
+    if invalid_count >= threshold:
+      reason = last_input_invalid_reason.get(s, "unknown")
+      invalid_observations.append(f"{s}={invalid_count:.2f}/{threshold:.2f} ({reason})")
+  if invalid_observations:
+    reasons.append(f"observation invalid: {', '.join(invalid_observations)}")
+
+  return reasons
+
+
+def live_pose_sensors_invalid_reasons(sensor_alive, sensor_valid, sensor_recv_time, simulation):
+  reasons = []
+  cur_time = time.monotonic()
+
+  for which in ("accelerometer", "gyroscope"):
+    if not sensor_alive[which]:
+      if simulation:
+        reasons.append(f"{which} not received this cycle")
+      else:
+        reasons.append(f"{which} not alive age={cur_time - sensor_recv_time[which]:.3f}s")
+    if not sensor_valid[which]:
+      reasons.append(f"{which} msg.valid=False")
+
+  return reasons
+
+
+def print_live_pose_invalid_reasons(inputs_valid, sensors_valid, input_reasons, sensor_reasons, last_print_time):
+  if inputs_valid and sensors_valid:
+    return last_print_time
+
+  cur_time = time.monotonic()
+  if cur_time - last_print_time < INVALID_PRINT_INTERVAL:
+    return last_print_time
+
+  reasons = []
+  if not inputs_valid:
+    reasons.append("inputs_valid=False: " + ("; ".join(input_reasons) if input_reasons else "unknown"))
+  if not sensors_valid:
+    reasons.append("sensors_valid=False: " + ("; ".join(sensor_reasons) if sensor_reasons else "unknown"))
+
+  print("[locationd] livePose invalid - " + " | ".join(reasons), flush=True)
+  return cur_time
+
+
 def main():
   config_realtime_process([0, 1, 2, 3], 5)
 
   DEBUG = bool(int(os.getenv("DEBUG", "0")))
   SIMULATION = bool(int(os.getenv("SIMULATION", "0")))
 
-  pm = messaging.PubMaster(['deviceMotion'])
-  sm = messaging.SubMaster(['carState', 'extrinsicsCalibration', 'cameraOdometry'], poll='cameraOdometry')
+  pm = messaging.PubMaster(['livePose'])
+  sm = messaging.SubMaster(['carState', 'liveCalibration', 'cameraOdometry'], poll='cameraOdometry')
   # separate sensor sockets for efficiency
   sensor_sockets = [messaging.sub_sock(which, timeout=20) for which in ['accelerometer', 'gyroscope']]
   sensor_alive, sensor_valid, sensor_recv_time = defaultdict(bool), defaultdict(bool), defaultdict(float)
@@ -278,17 +338,19 @@ def main():
   estimator = LocationEstimator(DEBUG)
 
   filter_initialized = False
-  critical_services = ["accelerometer", "gyroscope", "cameraOdometry"]
+  critcal_services = ["accelerometer", "gyroscope", "cameraOdometry"]
   observation_input_invalid = defaultdict(int)
+  last_input_invalid_reason = {}
+  last_invalid_print_time = 0.0
 
-  input_invalid_limit = {s: round(INPUT_INVALID_LIMIT * (SERVICE_LIST[s].frequency / 20.)) for s in critical_services}
-  input_invalid_threshold = {s: input_invalid_limit[s] - 0.5 for s in critical_services}
-  input_invalid_decay = {s: calculate_invalid_input_decay(input_invalid_limit[s], INPUT_INVALID_RECOVERY, SERVICE_LIST[s].frequency) for s in critical_services}
+  input_invalid_limit = {s: round(INPUT_INVALID_LIMIT * (SERVICE_LIST[s].frequency / 20.)) for s in critcal_services}
+  input_invalid_threshold = {s: input_invalid_limit[s] - 0.5 for s in critcal_services}
+  input_invalid_decay = {s: calculate_invalid_input_decay(input_invalid_limit[s], INPUT_INVALID_RECOVERY, SERVICE_LIST[s].frequency) for s in critcal_services}
 
   initial_pose_data = params.get("LocationFilterInitialState")
   if initial_pose_data is not None:
     with log.Event.from_bytes(initial_pose_data) as lp_msg:
-      filter_state = lp_msg.deviceMotion.debugFilterState
+      filter_state = lp_msg.livePose.debugFilterState
       x_initial = np.array(filter_state.value, dtype=np.float64) if len(filter_state.value) != 0 else PoseKalman.initial_x
       P_initial = np.diag(np.array(filter_state.std, dtype=np.float64)) if len(filter_state.std) != 0 else PoseKalman.initial_P
       estimator.reset(None, x_initial, P_initial)
@@ -313,27 +375,32 @@ def main():
         if valid:
           t = log_mono_time * 1e-9
           res = estimator.handle_log(t, which, msg)
-          if which not in critical_services:
+          if which not in critcal_services:
             continue
 
           if res == HandleLogResult.TIMING_INVALID:
             cloudlog.warning(f"Observation {which} ignored due to failed timing check")
             observation_input_invalid[which] += 1
+            last_input_invalid_reason[which] = "timing check"
           elif res == HandleLogResult.INPUT_INVALID:
             cloudlog.warning(f"Observation {which} ignored due to failed sanity check")
             observation_input_invalid[which] += 1
+            last_input_invalid_reason[which] = "sanity check"
           elif res == HandleLogResult.SUCCESS:
             observation_input_invalid[which] *= input_invalid_decay[which]
     else:
       filter_initialized = sm.all_checks() and sensor_all_checks(acc_msgs, gyro_msgs, sensor_valid, sensor_recv_time, sensor_alive, SIMULATION)
 
     if sm.updated["cameraOdometry"]:
-      critical_service_inputs_valid = all(observation_input_invalid[s] < input_invalid_threshold[s] for s in critical_services)
+      critical_service_inputs_valid = all(observation_input_invalid[s] < input_invalid_threshold[s] for s in critcal_services)
       inputs_valid = sm.all_valid() and critical_service_inputs_valid
       sensors_valid = sensor_all_checks(acc_msgs, gyro_msgs, sensor_valid, sensor_recv_time, sensor_alive, SIMULATION)
+      input_invalid_reasons = live_pose_inputs_invalid_reasons(sm, critcal_services, observation_input_invalid, input_invalid_threshold, last_input_invalid_reason)
+      sensor_invalid_reasons = live_pose_sensors_invalid_reasons(sensor_alive, sensor_valid, sensor_recv_time, SIMULATION)
+      last_invalid_print_time = print_live_pose_invalid_reasons(inputs_valid, sensors_valid, input_invalid_reasons, sensor_invalid_reasons, last_invalid_print_time)
 
       msg = estimator.get_msg(sensors_valid, inputs_valid, filter_initialized)
-      pm.send("deviceMotion", msg)
+      pm.send("livePose", msg)
 
 
 if __name__ == "__main__":

@@ -67,22 +67,22 @@ def parse_po(path: str | Path) -> tuple[POEntry | None, list[POEntry]]:
   cur_field: str | None = None
   plural_idx = 0
 
-  def finish(entry: POEntry | None):
-    nonlocal header
-    if entry is None:
+  def finish():
+    nonlocal cur, header
+    if cur is None:
       return
-    if entry.msgid == "" and entry.msgstr:
-      header = entry
-    elif entry.msgid != "" or entry.is_plural:
-      entries.append(entry)
+    if cur.msgid == "" and cur.msgstr:
+      header = cur
+    elif cur.msgid != "" or cur.is_plural:
+      entries.append(cur)
+    cur = None
 
   for raw in lines:
     line = raw.rstrip('\n')
     stripped = line.strip()
 
     if not stripped:
-      finish(cur)
-      cur = None
+      finish()
       cur_field = None
       continue
 
@@ -117,21 +117,17 @@ def parse_po(path: str | Path) -> tuple[POEntry | None, list[POEntry]]:
 
     m = re.match(r'msgstr\[(\d+)]\s+(.*)', stripped)
     if m:
-      assert cur is not None
       plural_idx = int(m.group(1))
       cur.msgstr_plural[plural_idx] = _parse_quoted(m.group(2))
       cur_field = 'msgstr_plural'
       continue
 
     if stripped.startswith('msgstr '):
-      if cur is None:
-        cur = POEntry()
       cur.msgstr = _parse_quoted(stripped[len('msgstr '):])
       cur_field = 'msgstr'
       continue
 
     if stripped.startswith('"'):
-      assert cur is not None
       val = _parse_quoted(stripped)
       if cur_field == 'msgid':
         cur.msgid += val
@@ -142,7 +138,7 @@ def parse_po(path: str | Path) -> tuple[POEntry | None, list[POEntry]]:
       elif cur_field == 'msgstr_plural':
         cur.msgstr_plural[plural_idx] += val
 
-  finish(cur)
+  finish()
   return header, entries
 
 
@@ -192,9 +188,33 @@ def write_po(path: str | Path, header: POEntry | None, entries: list[POEntry]) -
 
 # ──── String extraction (replaces xgettext) ────
 
-def extract_strings(files: list[str], basedir: str) -> list[POEntry]:
-  """Extract tr/trn/tr_noop calls from Python source files."""
+def extract_strings(files: list[str], basedir: str,
+                    translation_call_args: dict[str, tuple[tuple[int, ...], tuple[str, ...]]] | None = None) -> list[POEntry]:
+  """Extract translation calls and configured literal call arguments."""
   seen: dict[str, POEntry] = {}
+  translation_call_args = translation_call_args or {}
+
+  def add_entry(msgid: str, ref: str, flagged: bool = False, msgid_plural: str = "") -> None:
+    if not msgid:
+      return
+    if msgid in seen:
+      existing = seen[msgid]
+      if ref not in existing.source_refs:
+        existing.source_refs.append(ref)
+      if flagged and 'python-format' not in existing.flags:
+        existing.flags.append('python-format')
+      if msgid_plural and not existing.msgid_plural:
+        existing.msgid_plural = msgid_plural
+        existing.msgstr_plural = {0: '', 1: ''}
+      return
+
+    seen[msgid] = POEntry(
+      msgid=msgid,
+      msgid_plural=msgid_plural,
+      source_refs=[ref],
+      flags=['python-format'] if flagged else [],
+      msgstr_plural={0: '', 1: ''} if msgid_plural else {},
+    )
 
   for filepath in files:
     full = os.path.join(basedir, filepath)
@@ -217,22 +237,25 @@ def extract_strings(files: list[str], basedir: str) -> list[POEntry]:
       else:
         continue
 
+      ref = f'{filepath}:{node.lineno}'
+
+      if name in translation_call_args:
+        positions, keywords = translation_call_args[name]
+        values = [node.args[i] for i in positions if i < len(node.args)]
+        values.extend(kw.value for kw in node.keywords if kw.arg in keywords)
+        for value in values:
+          if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            add_entry(value.value, ref)
+
       if name not in ('tr', 'trn', 'tr_noop'):
         continue
 
-      ref = f'{filepath}:{node.lineno}'
       is_flagged = name in ('tr', 'trn')
 
       if name in ('tr', 'tr_noop'):
         if not node.args or not isinstance(node.args[0], ast.Constant) or not isinstance(node.args[0].value, str):
           continue
-        msgid = node.args[0].value
-        if msgid in seen:
-          if ref not in seen[msgid].source_refs:
-            seen[msgid].source_refs.append(ref)
-        else:
-          flags = ['python-format'] if is_flagged else []
-          seen[msgid] = POEntry(msgid=msgid, source_refs=[ref], flags=flags)
+        add_entry(node.args[0].value, ref, is_flagged)
 
       elif name == 'trn':
         if len(node.args) < 2:
@@ -242,17 +265,7 @@ def extract_strings(files: list[str], basedir: str) -> list[POEntry]:
           continue
         if not (isinstance(a2, ast.Constant) and isinstance(a2.value, str)):
           continue
-        msgid, msgid_plural = a1.value, a2.value
-        if msgid in seen:
-          if ref not in seen[msgid].source_refs:
-            seen[msgid].source_refs.append(ref)
-        else:
-          flags = ['python-format'] if is_flagged else []
-          seen[msgid] = POEntry(
-            msgid=msgid, msgid_plural=msgid_plural,
-            source_refs=[ref], flags=flags,
-            msgstr_plural={0: '', 1: ''},
-          )
+        add_entry(a1.value, ref, is_flagged, a2.value)
 
   return list(seen.values())
 
@@ -288,7 +301,6 @@ PLURAL_FORMS: dict[str, str] = {
   'es': 'nplurals=2; plural=(n != 1);',
   'pt-BR': 'nplurals=2; plural=(n > 1);',
   'tr': 'nplurals=2; plural=(n != 1);',
-  'ro': 'nplurals=3; plural=(n==1 ? 0 : (n==0 || (n%100 > 0 && n%100 < 20)) ? 1 : 2);',
   'uk': 'nplurals=3; plural=(n%10==1 && n%100!=11 ? 0 : n%10>=2 && n%10<=4 && (n%100<12 || n%100>14) ? 1 : 2);',
   'th': 'nplurals=1; plural=0;',
   'zh-CHT': 'nplurals=1; plural=0;',
@@ -303,7 +315,7 @@ def init_po(pot_path: str | Path, po_path: str | Path, language: str) -> None:
   _, entries = parse_po(pot_path)
   plural_forms = PLURAL_FORMS.get(language, 'nplurals=2; plural=(n != 1);')
 
-  nplurals = int(re.findall(r'nplurals=(\d+)', plural_forms)[0])
+  nplurals = int(re.search(r'nplurals=(\d+)', plural_forms).group(1))
   for e in entries:
     if e.is_plural:
       e.msgstr_plural = dict.fromkeys(range(nplurals), '')

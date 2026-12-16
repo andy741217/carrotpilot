@@ -9,15 +9,15 @@ import time
 import glob
 from typing import NoReturn
 
-from openpilot.common.hardware import PC
-from openpilot.common.hardware.hw import Paths
+import openpilot.system.sentry as sentry
+from openpilot.system.hardware.hw import Paths
 from openpilot.common.swaglog import cloudlog
-from openpilot.common.version import get_build_metadata
-from openpilot.system.athena.registration import is_registered_device
+from openpilot.system.version import get_build_metadata
 
 MAX_SIZE = 1_000_000 * 100  # allow up to 100M
 MAX_TOMBSTONE_FN_LEN = 62  # 85 - 23 ("<dongle id>/crash/")
 
+TOMBSTONE_DIR = "/data/tombstones/"
 APPORT_DIR = "/var/crash/"
 
 
@@ -65,12 +65,22 @@ def report_tombstone_apport(fn):
     return
 
   message = ""  # One line description of the crash
+  contents = ""  # Full file contents without coredump
   path = ""  # File path relative to openpilot directory
+
+  proc_maps = False
 
   with open(fn) as f:
     for line in f:
       if "CoreDump" in line:
         break
+      elif "ProcMaps" in line:
+        proc_maps = True
+      elif "ProcStatus" in line:
+        proc_maps = False
+
+      if not proc_maps:
+        contents += line
 
       if "ExecutablePath" in line:
         path = line.strip().split(': ')[-1]
@@ -94,7 +104,7 @@ def report_tombstone_apport(fn):
 
     # Try to find first entry in openpilot, fall back to first line
     for line in stacktrace_s:
-      if "at openpilot/selfdrive/" in line or "at selfdrive/" in line:
+      if "at selfdrive/" in line:
         crash_function = line
         found = True
         break
@@ -102,12 +112,13 @@ def report_tombstone_apport(fn):
     if not found:
       crash_function = stacktrace_s[1]
 
-    # Remove arguments that can contain pointers from the crash summary
+    # Remove arguments that can contain pointers to make sentry one-liner unique
     crash_function = " ".join(x for x in crash_function.split(' ')[1:] if not x.startswith('0x'))
     crash_function = re.sub(r'\(.*?\)', '', crash_function)
 
+  contents = stacktrace + "\n\n" + contents
   message = message + " - " + crash_function
-  cloudlog.error({'tombstone': message})
+  sentry.report_tombstone(fn, message, contents)
 
   # Copy crashlog to upload folder
   clean_path = path.replace('/', '_')
@@ -130,9 +141,11 @@ def report_tombstone_apport(fn):
 
 
 def main() -> NoReturn:
-  build_metadata = get_build_metadata()
-  comma_remote = build_metadata.openpilot.comma_remote and "commaai" in build_metadata.openpilot.git_origin
-  should_report = comma_remote and is_registered_device() and not PC
+  # Independent of carrot_man and Sentry's upstream-only reporting policy.
+  # Capture and HTTP run in separate diagnostic threads, never in manager.
+  from openpilot.system.manager.process_crash import start_crash_reporting
+  start_crash_reporting()
+  should_report = sentry.init(sentry.SentryProject.SELFDRIVE_NATIVE)
 
   # Clear apport folder on start, otherwise duplicate crashes won't register
   clear_apport_folder()

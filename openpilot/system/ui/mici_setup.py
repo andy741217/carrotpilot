@@ -9,26 +9,27 @@ import urllib.error
 from urllib.parse import urlparse
 from collections.abc import Callable
 
-import raylib_nb as rl
+import pyray as rl
 
 from openpilot.cereal import log
 from openpilot.common.filter_simple import BounceFilter
-from openpilot.common.hardware import HARDWARE, COMMA_HARDWARE
+from openpilot.system.hardware import HARDWARE, TICI
 from openpilot.common.realtime import config_realtime_process, set_core_affinity
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.time_helpers import system_time_valid
 from openpilot.common.utils import run_cmd
 from openpilot.system.ui.lib.application import gui_app, FontWeight, TextAlignment, TextAlignmentVertical
 from openpilot.system.ui.lib.wifi_manager import WifiManager, ConnectStatus
+from openpilot.system.ui.setup_download import format_download_detail, format_http_error
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.nav_widget import NavWidget
 from openpilot.system.ui.widgets.label import UnifiedLabel
-from openpilot.system.ui.widgets.scroller import NavScroller, ITEM_SPACING
+from openpilot.system.ui.widgets.scroller import Scroller, NavScroller, ITEM_SPACING
 from openpilot.system.ui.widgets.slider import LargerSlider
 from openpilot.selfdrive.ui.mici.layouts.settings.network import WifiNetworkButton
 from openpilot.selfdrive.ui.mici.layouts.settings.network.wifi_ui import WifiUIMici
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigInputDialog, BigConfirmationCircleButton
-from openpilot.selfdrive.ui.mici.widgets.button import GreyBigButton, BigPillButton
+from openpilot.selfdrive.ui.mici.widgets.button import BigButton, GreyBigButton
 
 NetworkType = log.DeviceState.NetworkType
 
@@ -40,11 +41,13 @@ INSTALLER_URL_PATH = "/tmp/installer_url"
 
 
 class NetworkConnectivityMonitor:
-  def __init__(self, should_check: Callable[[], bool] | None = None):
+  def __init__(self, should_check: Callable[[], bool] | None = None,
+               probe_urls: tuple[str, ...] | None = None):
     self.network_connected = threading.Event()
     self.wifi_connected = threading.Event()
     self.recheck_event = threading.Event()
     self._should_check = should_check or (lambda: True)
+    self._probe_urls = probe_urls or (OPENPILOT_URL,)
     self._stop_event = threading.Event()
     self._last_timesyncd_restart = 0.0
     self._thread: threading.Thread | None = None
@@ -73,8 +76,10 @@ class NetworkConnectivityMonitor:
     while not self._stop_event.is_set():
       if self._should_check():
         try:
-          request = urllib.request.Request(OPENPILOT_URL, method="HEAD")
-          urllib.request.urlopen(request, timeout=2.0)
+          for url in self._probe_urls:
+            request = urllib.request.Request(url, method="HEAD")
+            with urllib.request.urlopen(request, timeout=2.0):
+              pass
 
           # Discard stale result if invalidated during request
           if self.recheck_event.is_set():
@@ -120,7 +125,7 @@ class StartPage(Widget):
     draw_x = base_draw_x + (self._start_bg_txt.width * (1 - scale)) / 2
     draw_y = base_draw_y + (self._start_bg_txt.height * (1 - scale)) / 2
     texture = self._start_bg_pressed_txt if self.is_pressed else self._start_bg_txt
-    rl.draw_texture_ex(texture, rl.Vector2(draw_x, draw_y), 0, scale, rl.WHITE)
+    rl.draw_texture_ex(texture, (draw_x, draw_y), 0, scale, rl.WHITE)
 
     self._title.render(rl.Rectangle(rect.x, rect.y + (draw_y - base_draw_y), rect.width, rect.height))
 
@@ -180,9 +185,9 @@ class CustomSoftwareWarningPage(NavScroller):
     self._scroller.add_widgets([
       GreyBigButton("caution: installing\n3rd party software", "swipe down to go back",
                     gui_app.texture("icons_mici/setup/warning.png", 64, 58)),
-      GreyBigButton("", "• It has not been tested by comma."),
-      GreyBigButton("", "• It may not comply with safety standards."),
-      GreyBigButton("", "• It may damage your device and/or vehicle."),
+      GreyBigButton("", "??It has not been tested by comma."),
+      GreyBigButton("", "??It may not comply with safety standards."),
+      GreyBigButton("", "??It may damage your device and/or vehicle."),
       GreyBigButton("how to restore to a\nfactory state later", "https://flash.comma.ai",
                     gui_app.texture("icons_mici/setup/restore.png", 64, 64)),
       self._continue_button,
@@ -211,6 +216,10 @@ class DownloadingPage(NavWidget):
   def set_progress(self, progress: int):
     self._progress = progress
     self._progress_label.set_text(f"{progress}%")
+
+  def set_status(self, status: str):
+    self._title_label.set_text(status)
+    self._progress_label.set_visible(status == "downloading...")
 
   def _render(self, rect: rl.Rectangle):
     rl.draw_rectangle_rec(rect, rl.BLACK)
@@ -254,7 +263,43 @@ class FailedPage(NavScroller):
       self._reason_card.set_visible(False)
 
 
-class NetworkSetupPageBase(NavScroller):
+class BigPillButton(BigButton):
+  def __init__(self, *args, green: bool = False, disabled_background: bool = False, **kwargs):
+    self._green = green
+    self._disabled_background = disabled_background
+    super().__init__(*args, **kwargs)
+
+    self._label.set_font_size(48)
+    self._label.set_alignment(TextAlignment.CENTER)
+    self._label.set_alignment_vertical(TextAlignmentVertical.MIDDLE)
+
+  def _load_images(self):
+    if self._green:
+      self._txt_default_bg = gui_app.texture("icons_mici/setup/start_button.png", 402, 180)
+      self._txt_pressed_bg = gui_app.texture("icons_mici/setup/start_button_pressed.png", 402, 180)
+    else:
+      self._txt_default_bg = gui_app.texture("icons_mici/setup/continue.png", 402, 180)
+      self._txt_pressed_bg = gui_app.texture("icons_mici/setup/continue_pressed.png", 402, 180)
+    self._txt_disabled_bg = gui_app.texture("icons_mici/setup/continue_disabled.png", 402, 180)
+
+  def set_green(self, green: bool):
+    if self._green != green:
+      self._green = green
+      self._load_images()
+
+  def _update_label_layout(self):
+    # Don't change label text size
+    pass
+
+  def _handle_background(self) -> tuple[rl.Texture, float, float, float]:
+    txt_bg, btn_x, btn_y, scale = super()._handle_background()
+
+    if self._disabled_background:
+      txt_bg = self._txt_disabled_bg
+    return txt_bg, btn_x, btn_y, scale
+
+
+class NetworkSetupPageBase(Scroller):
   def __init__(self, network_monitor: NetworkConnectivityMonitor, continue_callback: Callable[[bool], None],
                disable_connect_hint: bool = False):
     super().__init__()
@@ -398,6 +443,8 @@ class Setup(Widget):
     super().__init__()
     self.download_url = ""
     self.download_progress = 0
+    self.download_status = "connecting..."
+    self.download_started_at = 0.0
     self.download_thread = None
     self._download_failed_reason: str | None = None
 
@@ -425,6 +472,10 @@ class Setup(Widget):
 
   def _nav_stack_tick(self):
     self._downloading_page.set_progress(self.download_progress)
+    status = self.download_status
+    if status == "connecting...":
+      status = f"connecting... {int(time.monotonic() - self.download_started_at)}s"
+    self._downloading_page.set_status(status)
 
     if self._download_failed_reason is not None:
       reason = self._download_failed_reason
@@ -467,6 +518,8 @@ class Setup(Widget):
     parsed = urlparse(url, scheme='https')
     self.download_url = (urlparse(f"https://{url}") if not parsed.netloc else parsed).geturl()
     self.download_progress = 0
+    self.download_status = "connecting..."
+    self.download_started_at = time.monotonic()
 
     def start_download():
       self.download_thread = threading.Thread(target=self._download_thread, daemon=True)
@@ -476,6 +529,8 @@ class Setup(Widget):
     gui_app.push_widget(self._downloading_page)
 
   def _download_thread(self):
+    fd = None
+    tmpfile = None
     try:
       import tempfile
 
@@ -486,22 +541,27 @@ class Setup(Widget):
                  "X-openpilot-device-type": HARDWARE.get_device_type()}
       req = urllib.request.Request(self.download_url, headers=headers)
 
-      with open(tmpfile, 'wb') as f, urllib.request.urlopen(req, timeout=30) as response:
+      with urllib.request.urlopen(req, timeout=30) as response:
         total_size = int(response.headers.get('content-length', 0))
         downloaded = 0
         block_size = 8192
+        output = os.fdopen(fd, 'wb')
+        fd = None
+        self.download_status = "downloading..."
+        self.download_progress, _ = format_download_detail(downloaded, total_size)
 
-        while True:
-          buffer = response.read(block_size)
-          if not buffer:
-            break
+        with output as f:
+          while True:
+            buffer = response.read(block_size)
+            if not buffer:
+              break
 
-          downloaded += len(buffer)
-          f.write(buffer)
+            downloaded += len(buffer)
+            f.write(buffer)
 
-          if total_size:
-            self.download_progress = int(downloaded * 100 / total_size)
+            self.download_progress, _ = format_download_detail(downloaded, total_size)
 
+      self.download_status = "verifying..."
       is_elf = False
       with open(tmpfile, 'rb') as f:
         header = f.read(4)
@@ -515,32 +575,38 @@ class Setup(Widget):
       with open(INSTALLER_URL_PATH, "w") as f:
         f.write(self.download_url)
 
-      # AGNOS might try to execute the installer before this process exits.
-      # Therefore, important to close the fd before renaming the installer.
-      os.close(fd)
       os.rename(tmpfile, INSTALLER_DESTINATION_PATH)
+      tmpfile = None
 
       # give time for installer UI to take over
+      self.download_status = "starting installer..."
       time.sleep(0.1)
       gui_app.request_close()
 
     except urllib.error.HTTPError as e:
-      if e.code == 409:
-        self._download_failed_reason = "Incompatible sunnypilot version."
-      else:
-        self._download_failed_reason = f"Server error ({e.code}): " + self.download_url.replace("https://", "", 1)
-    except Exception:
-      self._download_failed_reason = "Invalid URL: " + self.download_url.replace("https://", "", 1)
+      details = e.read().decode("utf-8", errors="replace") if e.code == 409 else ""
+      self._download_failed_reason = format_http_error(e.code, str(e.reason), details)
+    except Exception as e:
+      self._download_failed_reason = f"Download error: {e}"
+    finally:
+      if fd is not None:
+        os.close(fd)
+      if tmpfile is not None:
+        try:
+          os.unlink(tmpfile)
+        except FileNotFoundError:
+          pass
 
 
 def main():
   config_realtime_process(0, 51)
   # attempt to affine. AGNOS will start setup with all cores, should only fail when manually launching with screen off
-  if COMMA_HARDWARE:
+  if TICI:
     try:
       set_core_affinity([5])
     except OSError:
-      cloudlog.exception("Failed to set core affinity for setup process")
+      cores = sorted(os.sched_getaffinity(0))
+      cloudlog.warning(f"Skipping core 5 affinity for setup process, available cores: {cores}")
 
   try:
     gui_app.init_window("Setup")

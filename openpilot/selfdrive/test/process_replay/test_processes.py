@@ -7,7 +7,8 @@ import traceback
 from collections import defaultdict
 from tqdm import tqdm
 from typing import Any
-from opendbc.car.car_helpers import interface_names, interfaces
+
+from opendbc.car.car_helpers import interface_names
 from openpilot.common.git import get_commit
 from openpilot.tools.lib.openpilotci import get_url
 from openpilot.selfdrive.test.process_replay.compare_logs import compare_logs, format_diff
@@ -36,7 +37,7 @@ source_segments = [
   ("MAZDA", "bd6a637565e91581|2021-10-30--15-14-53--4"),       # MAZDA.MAZDA_CX9_2021
   ("FORD", "54827bf84c38b14f|2023-01-26--21-59-07--4"),        # FORD.FORD_BRONCO_SPORT_MK1
   ("RIVIAN", "bc095dc92e101734|000000db--ee9fe46e57--1"),      # RIVIAN.RIVIAN_R1_GEN1
-  ("TESLA", "aebd8f1d4ea16066|000002d8--5850d3ea5c--2"),       # TESLA.TESLA_MODEL_Y
+  ("TESLA", "2c912ca5de3b1ee9|0000025d--6eb6bcbca4--4"),       # TESLA.TESLA_MODEL_Y
 
   # Enable when port is tested and dashcamOnly is no longer set
   #("VOLKSWAGEN2", "3cfdec54aa035f3f|2022-07-19--23-45-10--2"),  # VOLKSWAGEN.VOLKSWAGEN_PASSAT_NMS
@@ -60,33 +61,24 @@ segments = [
   ("MAZDA", "regenACF84CCF482|2024-08-30--03-21-55--0"),
   ("FORD", "regen755D8CB1E1F|2025-04-08--23-13-43--0"),
   ("RIVIAN", "regen5FCAC896BBE|2025-04-08--23-13-35--0"),
-  ("TESLA", "aebd8f1d4ea16066|000002d8--5850d3ea5c--2"),
+  ("TESLA", "2c912ca5de3b1ee9|0000025d--6eb6bcbca4--4"),
 ]
 
 # dashcamOnly makes don't need to be tested until a full port is done
-excluded_interfaces = {brand for brand, platforms in interface_names.items()
-                       if all(interfaces[platform].get_non_essential_params(platform).dashcamOnly for platform in platforms)} | {"body"}
+excluded_interfaces = ["mock", "body", "psa"]
 
-BASE_URL = "https://raw.githubusercontent.com/sunnypilot/ci-artifacts/refs/heads/process-replay/"
+BASE_URL = "https://raw.githubusercontent.com/commaai/ci-artifacts/refs/heads/process-replay/"
 REF_COMMIT_FN = os.path.join(PROC_REPLAY_DIR, "ref_commit")
 EXCLUDED_PROCS = {"modeld", "dmonitoringmodeld"}
 
 
 def run_test_process(data):
   segment, cfg, args, cur_log_fn, ref_log_path, lr_dat = data
-  ref_error = None
-  try:
-    ref_log_msgs = list(LogReader(ref_log_path))
-  except Exception:
-    # New routes have no ref yet, still replay and publish new refs.
-    ref_log_msgs = []
-    ref_error = f"Failed to load reference {ref_log_path}:\n{traceback.format_exc()}"
+  ref_log_msgs = list(LogReader(ref_log_path))
   lr = LogReader.from_bytes(lr_dat)
   res, log_msgs = test_process(cfg, lr, segment, ref_log_msgs, cur_log_fn, args.ignore_fields, args.ignore_msgs)
   # save logs so we can update refs
   save_log(cur_log_fn, log_msgs)
-  if ref_error is not None:
-    return (segment, cfg.proc_name, ref_error, ref_error)
   try:
     diff_data = diff_process(cfg, ref_log_msgs, log_msgs)
   except Exception:
@@ -196,8 +188,8 @@ if __name__ == "__main__":
         if cfg.proc_name not in tested_procs:
           continue
 
-        # Limit the other processes to two representative segments.
-        if cfg.proc_name not in ('card', 'controlsd', 'lagd', 'plannerd') and car_brand not in ('HYUNDAI', 'TOYOTA'):
+        # to speed things up, we only test all segments on card
+        if cfg.proc_name not in ('card', 'controlsd', 'lagd') and car_brand not in ('HYUNDAI', 'TOYOTA'):
           continue
 
         cur_log_fn = os.path.join(FAKEDATA, f"{segment}_{cfg.proc_name}_{cur_commit}.zst".replace("|", "_"))
@@ -232,7 +224,7 @@ if __name__ == "__main__":
       print(f"failed to generate diff report:\n{traceback.format_exc()}")
 
     if failed:
-      print("TEST FOUND DIFFS")
+      print("TEST FAILED")
     else:
       print("TEST SUCCEEDED")
 
@@ -241,6 +233,4 @@ if __name__ == "__main__":
       f.write(cur_commit)
     print(f"\n\nUpdated reference logs for commit: {cur_commit}")
 
-  # diffs are reported, only errors fail
-  errored = any(isinstance(r, str) for seg in results.values() for r in seg.values())
-  sys.exit(int(errored))
+  sys.exit(int(failed))

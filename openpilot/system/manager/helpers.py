@@ -36,6 +36,9 @@ def unblock_stdout() -> None:
 
       try:
         sys.stdout.write(dat.decode('utf8'))
+        # Startup recovery captures stdout through a pipe, so Python no longer
+        # line-buffers it as it did when connected directly to tmux.
+        sys.stdout.flush()
       except (OSError, UnicodeDecodeError):
         pass
 
@@ -43,6 +46,17 @@ def unblock_stdout() -> None:
     # whose low byte is the signal number and whose high byte is the exit status
     exit_status = os.wait()[1] >> 8
     os._exit(exit_status)
+
+  # forkpty replaces fd 1 with a terminal, but Python's existing stdout keeps
+  # the block-buffering policy selected at interpreter startup on the pipe.
+  # Restore terminal-style output for manager prints and forked services too.
+  sys.stdout.reconfigure(line_buffering=True)
+
+
+def write_onroad_params(started, params):
+  params.put_bool("IsOnroad", started)
+  params.put_bool("IsOffroad", not started)
+
 
 def save_bootlog():
   # copy current params
@@ -54,7 +68,10 @@ def save_bootlog():
   def fn(tmpdir):
     env = os.environ.copy()
     env['PARAMS_COPY_PATH'] = tmpdir
-    subprocess.call("./bootlog", cwd=os.path.join(BASEDIR, "openpilot/system/loggerd"), env=env)
+    loggerd_dir = os.path.join(BASEDIR, "openpilot/system/loggerd")
+    bootlog = os.path.join(loggerd_dir, "bootlog")
+    if os.path.exists(bootlog):
+      subprocess.call(bootlog, cwd=loggerd_dir, env=env)
     shutil.rmtree(tmpdir)
   t = threading.Thread(target=fn, args=(tmp, ))
   t.daemon = True

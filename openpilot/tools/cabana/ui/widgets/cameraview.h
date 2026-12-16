@@ -14,7 +14,7 @@
 
 #include "imgui.h"
 #include "imgui_internal.h"
-#include "openpilot/cereal/visionstream.h"
+#include "msgq/visionipc/visionbuf.h"
 #include "tools/cabana/core/observable.h"
 #include "msgq/visionipc/visionipc_client.h"
 

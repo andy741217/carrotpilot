@@ -9,9 +9,7 @@
 #include "common/ratekeeper.h"
 #include "common/util.h"
 #include "common/version.h"
-#include "tools/replay/py_tools.h"
-
-#include "sunnypilot/common/version.h"
+#include "tools/replay/py_downloader.h"
 
 namespace {
 
@@ -62,7 +60,7 @@ ExitHandler do_exit;
 
 }  // namespace
 
-ConsoleUI::ConsoleUI(Replay *replay) : replay(replay), sm({"carState", "vehicleParameters"}) {
+ConsoleUI::ConsoleUI(Replay *replay) : replay(replay), sm({"carState", "liveParameters"}) {
   // Initialize curses
   initscr();
   clear();
@@ -127,7 +125,7 @@ void ConsoleUI::initWindows() {
 
   // set the title bar
   wbkgd(w[Win::Title], A_REVERSE);
-  mvwprintw(w[Win::Title], 0, 3, "sunnypilot replay %s", SUNNYPILOT_VERSION);
+  mvwprintw(w[Win::Title], 0, 3, "openpilot replay %s", COMMA_VERSION);
 
   // show windows on the real screen
   refresh();
@@ -176,7 +174,7 @@ void ConsoleUI::updateStatus() {
   std::string current_segment = " - " + std::to_string((int)(replay->currentSeconds() / 60));
   write_item(0, 25, "TIME:  ", time_string, current_segment, true);
 
-  auto p = sm["vehicleParameters"].getVehicleParameters();
+  auto p = sm["liveParameters"].getLiveParameters();
   write_item(1, 0, "STIFFNESS: ", util::string_format("%.2f %%", p.getStiffnessFactor() * 100), "  ");
   write_item(1, 25, "SPEED: ", util::string_format("%.2f", sm["carState"].getCarState().getVEgo()), " m/s");
   write_item(2, 0, "STEER RATIO: ", util::string_format("%.2f", p.getSteerRatio()), "");

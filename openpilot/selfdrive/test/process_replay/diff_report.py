@@ -1,13 +1,9 @@
-import json
 import os
 from collections import defaultdict
-from dataclasses import asdict
+
 from opendbc.car.tests.car_diff import format_diff, format_numeric_diffs
 from openpilot.selfdrive.test.process_replay.compare_logs import compare_logs
 from openpilot.selfdrive.test.process_replay.process_replay import PROC_REPLAY_DIR
-from openpilot.tools.lib.pr_comment import Section
-
-MAX_BODY = 50000  # leaves room in the PR comment for the other checks
 
 
 class MsgWrap:
@@ -53,8 +49,6 @@ def diff_format(diffs, ref, new, field) -> list[str]:
   msg_type = field.split(".")[0]
   ref_ts = [(m.logMonoTime, MsgWrap(m)) for m in ref.get(msg_type, [])]
   new_wrapped = [MsgWrap(m) for m in new.get(msg_type, [])]
-  if not ref_ts or not new_wrapped:
-    return format_numeric_diffs(diffs)
   return format_diff(diffs, ref_ts, new_wrapped, field)
 
 
@@ -71,38 +65,28 @@ def diff_report(replay_diffs, segments) -> None:
     else:
       with_diffs.append((plat, seg, proc, data))
 
-  changes = []
-  for plat, seg, proc, (diffs, ref, new) in with_diffs:
-    lines = []
-    by_field = defaultdict(list)
-    for d in diffs:
-      by_field[d[0]].append(d)
-    for field, fd in sorted(by_field.items()):
-      lines.append(f"\n  {field} ({len(fd)} diffs)")
-      lines.extend(diff_format(fd, ref, new, field))
-    changes.append((f"{plat} - {seg} [{proc}]", lines))
+  icon = "⚠️" if with_diffs else "✅"
+  lines = [
+    "## Process replay diff report",
+    "Replays driving segments through this PR and compares the behavior to master.",
+    "Please review any changes carefully to ensure they are expected.\n",
+    f"{icon}  {len(with_diffs)} changed, {n_passed} passed, {len(errors)} errors",
+  ]
 
-  errors = [f"{plat} - {seg} [{proc}]: {err}" for plat, seg, proc, err in errors]
-  lines = []
-  if errors:
-    lines += ["**Errors**", "```", *dict.fromkeys(errors), "```"]
-  if changes:
-    lines += ["Replays driving segments through this PR and compares the behavior to master. Review these changes carefully.", "", "```"]
-    size = sum(len(line) + 1 for line in lines)
-    for i, (name, change) in enumerate(changes):
-      size += len(name) + 2 + sum(len(line) + 1 for line in change)
-      if size > MAX_BODY:
-        lines.append(f"\n(... {len(changes) - i} more)")
-        break
-      lines += [f"\n{name}", *change]
-    lines.append("```")
+  for plat, seg, proc, err in errors:
+    lines.append(f"\nERROR {plat} - {seg} [{proc}]: {err}")
 
-  section = Section(
-    key="process_replay",
-    title="Process replay",
-    status="diff" if changes else "error" if errors else "ok",
-    summary=f"{len(changes)} changed, {n_passed} passed, {len(errors)} errors",
-    body="\n".join(lines),
-  )
-  with open(os.path.join(PROC_REPLAY_DIR, "diff_report.json"), "w") as f:
-    json.dump(asdict(section), f)
+  if with_diffs:
+    lines.append("<details><summary><b>Show changes</b></summary>\n\n```")
+    for plat, seg, proc, (diffs, ref, new) in with_diffs:
+      lines.append(f"\n{plat} - {seg} [{proc}]")
+      by_field = defaultdict(list)
+      for d in diffs:
+        by_field[d[0]].append(d)
+      for field, fd in sorted(by_field.items()):
+        lines.append(f"\n  {field} ({len(fd)} diffs)")
+        lines.extend(diff_format(fd, ref, new, field))
+    lines.append("```\n</details>")
+
+  with open(os.path.join(PROC_REPLAY_DIR, "diff_report.txt"), "w") as f:
+    f.write("\n".join(lines))

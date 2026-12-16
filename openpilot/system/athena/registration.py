@@ -6,12 +6,11 @@ from typing import cast
 from pathlib import Path
 
 from datetime import datetime, timedelta, UTC
-from openpilot.common.api import api_get, get_key_pair
+from openpilot.common.api import api_get, comma_connect_enabled, get_key_pair
 from openpilot.common.params import Params
 from openpilot.common.spinner import Spinner
-from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
-from openpilot.common.hardware import HARDWARE, PC
-from openpilot.common.hardware.hw import Paths
+from openpilot.system.hardware import HARDWARE
+from openpilot.system.hardware.hw import Paths
 from openpilot.common.swaglog import cloudlog
 
 
@@ -40,6 +39,12 @@ def register(show_spinner=False) -> str | None:
     with open(Paths.persist_root()+"/comma/dongle_id") as f:
       dongle_id = f.read().strip()
 
+  if not comma_connect_enabled():
+    # Keep the real identity for local logs; never register or replace it offline.
+    if dongle_id:
+      params.put("DongleId", dongle_id)
+    return dongle_id or UNREGISTERED_DONGLE_ID
+
   # Create registration token, in the future, this key will make JWTs directly
   jwt_algo, private_key, public_key = get_key_pair()
 
@@ -54,16 +59,17 @@ def register(show_spinner=False) -> str | None:
     # Block until we get the imei
     serial = HARDWARE.get_serial()
     start_time = time.monotonic()
-    imei: str | None = None
-    while imei is None:
+    imei1: str | None = None
+    imei2: str | None = None
+    while imei1 is None and imei2 is None:
       try:
-        imei = HARDWARE.get_imei()
+        imei1, imei2 = HARDWARE.get_imei(0), HARDWARE.get_imei(1)
       except Exception:
         cloudlog.exception("Error getting imei, trying again...")
         time.sleep(1)
 
       if time.monotonic() - start_time > 60 and show_spinner:
-        spinner.update(f"registering device - serial: {serial}, IMEI: {imei}")
+        spinner.update(f"registering device - serial: {serial}, IMEI: ({imei1}, {imei2})")
 
     backoff = 0
     start_time = time.monotonic()
@@ -72,9 +78,8 @@ def register(show_spinner=False) -> str | None:
         register_token = jwt.encode({'register': True, 'exp': datetime.now(UTC).replace(tzinfo=None) + timedelta(hours=1)},
                                     cast(str, private_key), algorithm=jwt_algo)
         cloudlog.info("getting pilotauth")
-        cloudlog.info("getting pilotauth")
         resp = api_get("v2/pilotauth/", method='POST', timeout=15,
-                       imei=imei, imei2="", serial=serial, public_key=public_key, register_token=register_token)
+                       imei=imei1, imei2=imei2, serial=serial, public_key=public_key, register_token=register_token)
 
         if resp.status_code in (402, 403):
           cloudlog.info(f"Unable to register device, got {resp.status_code}")
@@ -83,24 +88,20 @@ def register(show_spinner=False) -> str | None:
           dongleauth = json.loads(resp.text)
           dongle_id = dongleauth["dongle_id"]
         break
-      except NotImplementedError:
-        # dependency issues with PyJWT will hang the registration test in backoff loop otherwise
-        raise
       except Exception:
         cloudlog.exception("failed to authenticate")
         backoff = min(backoff + 1, 15)
         time.sleep(backoff)
 
       if time.monotonic() - start_time > 60 and show_spinner:
-        spinner.update(f"registering device - serial: {serial}, IMEI: {imei}")
-        return UNREGISTERED_DONGLE_ID  # hotfix to prevent an infinite wait for registration
+        spinner.update(f"registering device - serial: {serial}, IMEI: ({imei1}, {imei2})")
 
     if show_spinner:
       spinner.close()
 
   if dongle_id:
-    params.put("DongleId", dongle_id, block=True)
-    set_offroad_alert("Offroad_UnregisteredHardware", (dongle_id == UNREGISTERED_DONGLE_ID) and not PC)
+    params.put("DongleId", dongle_id)
+    #set_offroad_alert("Offroad_UnofficialHardware", (dongle_id == UNREGISTERED_DONGLE_ID) and not PC)
   return dongle_id
 
 

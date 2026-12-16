@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 import math
-import time
 import capnp
 import calendar
 import numpy as np
@@ -9,7 +8,6 @@ from dataclasses import dataclass
 
 from openpilot.cereal import log
 from openpilot.cereal import messaging
-from openpilot.common.params import Params
 from openpilot.system.ubloxd.ubx import Ubx
 from openpilot.system.ubloxd.gps import Gps
 from openpilot.system.ubloxd.glonass import Glonass
@@ -441,7 +439,7 @@ class UbloxMsgParser:
       mb[i].pseudorange = m.pr_mes
       mb[i].carrierCycles = m.cp_mes
       mb[i].doppler = m.do_mes
-      mb[i].gnssId = int(m.gnss_id)
+      mb[i].gnssId = int(m.gnss_id.value)
       mb[i].glonassFrequencyIndex = m.freq_id
       mb[i].locktime = m.lock_time
       mb[i].cno = m.cno
@@ -469,7 +467,7 @@ class UbloxMsgParser:
     svs = sr.init('svs', msg.num_svs)
     for i, s in enumerate(msg.svs):
       svs[i].svId = s.sv_id
-      svs[i].gnssId = int(s.gnss_id)
+      svs[i].gnssId = int(s.gnss_id.value)
       svs[i].flagsBitfield = s.flags
       svs[i].cno = s.cno
       svs[i].elevationDeg = s.elev
@@ -483,8 +481,8 @@ class UbloxMsgParser:
     hw.noisePerMS = msg.noise_per_ms
     hw.flags = msg.flags
     hw.agcCnt = msg.agc_cnt
-    hw.aStatus = int(msg.a_status)
-    hw.aPower = int(msg.a_power)
+    hw.aStatus = int(msg.a_status.value)
+    hw.aPower = int(msg.a_power.value)
     hw.jamInd = msg.jam_ind
     return ('ubloxGnss', dat)
 
@@ -512,8 +510,6 @@ def main():
   parser = UbloxMsgParser()
   pm = messaging.PubMaster(['ubloxGnss', 'gpsLocationExternal'])
   sock = messaging.sub_sock('ubloxRaw', timeout=100, conflate=False)
-  params = Params()
-  last_position_save = float('-inf')
 
   while True:
     msg = messaging.recv_one(sock)
@@ -532,10 +528,6 @@ def main():
         continue
       service, dat = res
       pm.send(service, dat)
-
-      if service == 'gpsLocationExternal' and dat.gpsLocationExternal.hasFix and time.monotonic() - last_position_save > 60:
-        params.put("LastGPSPosition", dat.to_bytes())
-        last_position_save = time.monotonic()
 
 
 if __name__ == '__main__':

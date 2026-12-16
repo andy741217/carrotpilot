@@ -9,7 +9,8 @@
 #include "media/cam_isp.h"
 #include "media/cam_sensor.h"
 
-#include "openpilot/cereal/gen/cpp/log.capnp.h"
+#include "cereal/gen/cpp/log.capnp.h"
+#include "system/camerad/sensors/ar0231_registers.h"
 #include "system/camerad/sensors/ox03c10_registers.h"
 #include "system/camerad/sensors/os04c10_registers.h"
 
@@ -29,6 +30,8 @@ public:
   uint32_t frame_offset = 0;
   uint32_t extra_height = 0;
   int out_scale = 1;
+  int registers_offset = -1;
+  int stats_offset = -1;
   int hdr_offset = -1;
 
   int exposure_time_min;
@@ -83,6 +86,14 @@ public:
   const int num() const {
     return static_cast<int>(image_sensor);
   };
+};
+
+class AR0231 : public SensorInfo {
+public:
+  AR0231();
+  std::vector<i2c_random_wr_payload> getExposureRegisters(int exposure_time, int new_exp_g, bool dc_gain_enabled) const override;
+  float getExposureScore(float desired_ev, int exp_t, int exp_g_idx, float exp_gain, int gain_idx) const override;
+  int getSlaveAddress(int port) const override;
 };
 
 class OX03C10 : public SensorInfo {

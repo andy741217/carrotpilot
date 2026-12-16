@@ -1,30 +1,25 @@
 import os
 import subprocess
 import time
-import unittest
+import pytest
 
 from multiprocessing import Queue
 
-from openpilot.common.test import OpenpilotTestCase
 from openpilot.cereal import messaging
 from openpilot.common.basedir import BASEDIR
-from openpilot.tools.sim.bridge.common import QueueMessageType, SimulatorBridge
+from openpilot.tools.sim.bridge.common import QueueMessageType
 
 SIM_DIR = os.path.join(BASEDIR, "openpilot/tools/sim")
 
-class TestSimBridgeBase(OpenpilotTestCase):
+class TestSimBridgeBase:
   @classmethod
   def setup_class(cls):
     if cls is TestSimBridgeBase:
-      raise unittest.SkipTest("Don't run this base class, run test_metadrive_bridge.py instead")
+      raise pytest.skip("Don't run this base class, run test_metadrive_bridge.py instead")
 
   def setup_method(self):
     self.processes = []
 
-  def create_bridge(self) -> SimulatorBridge:
-    raise NotImplementedError
-
-  @unittest.skip("TODO: re-enable simulator bridge test")
   def test_driving(self):
     # Startup manager and bridge.py. Check processes are running, then engage and verify.
     p_manager = subprocess.Popen("./launch_openpilot.sh", cwd=SIM_DIR)

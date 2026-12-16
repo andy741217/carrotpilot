@@ -5,28 +5,25 @@ import random
 import string
 import subprocess
 import time
-from collections.abc import Collection
 from collections import defaultdict
 from pathlib import Path
+import pytest
 
-from openpilot.common.parameterized import parameterized
-from openpilot.common.test import OpenpilotTestCase
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.common.timeout import Timeout
-from openpilot.common.hardware.hw import Paths
-from openpilot.common.hardware import COMMA_HARDWARE
+from openpilot.system.hardware.hw import Paths
+from openpilot.system.hardware import TICI
 from openpilot.system.loggerd.xattr_cache import getxattr
 from openpilot.system.loggerd.deleter import PRESERVE_ATTR_NAME, PRESERVE_ATTR_VALUE
 from openpilot.system.manager.process_config import managed_processes
-from openpilot.common.version import get_version
+from openpilot.system.version import get_version
 from openpilot.tools.lib.helpers import RE
 from openpilot.tools.lib.logreader import LogReader
-from openpilot.cereal.visionipc import VisionStreamType
-from msgq.visionipc import VisionIpcServer
+from msgq.visionipc import VisionIpcServer, VisionStreamType
 
 SentinelType = log.Sentinel.SentinelType
 
@@ -34,7 +31,7 @@ CEREAL_SERVICES = [f for f in log.Event.schema.union_fields if f in SERVICE_LIST
                    and SERVICE_LIST[f].should_log and "encode" not in f.lower()]
 
 
-class TestLoggerd(OpenpilotTestCase):
+class TestLoggerd:
   def _get_latest_log_dir(self):
     log_dirs = sorted(Path(Paths.log_root()).iterdir(), key=lambda f: f.stat().st_mtime)
     return log_dirs[-1]
@@ -77,15 +74,15 @@ class TestLoggerd(OpenpilotTestCase):
     end_type = SentinelType.endOfRoute if route else SentinelType.endOfSegment
     assert msgs[-1].sentinel.type == end_type
 
-  def _publish_random_messages(self, services: Collection[str]) -> dict[str, list]:
-    pm = messaging.PubMaster(list(services))
+  def _publish_random_messages(self, services: list[str]) -> dict[str, list]:
+    pm = messaging.PubMaster(services)
 
     managed_processes["loggerd"].start()
     for s in services:
-      assert pm.wait_for_readers_to_update(s, timeout=5, dt=0.001)
+      assert pm.wait_for_readers_to_update(s, timeout=5)
 
     sent_msgs = defaultdict(list)
-    for i in range(random.randint(2, 10) * 100):
+    for _ in range(random.randint(2, 10) * 100):
       for s in services:
         try:
           m = messaging.new_message(s)
@@ -94,14 +91,8 @@ class TestLoggerd(OpenpilotTestCase):
         pm.send(s, m)
         sent_msgs[s].append(m)
 
-      # Keep msgq's finite per-service queues from wrapping; this test asserts
-      # that loggerd logged every message we sent.
-      if (i + 1) % 100 == 0:
-        for s in services:
-          assert pm.wait_for_readers_to_update(s, timeout=5, dt=0.001)
-
     for s in services:
-      assert pm.wait_for_readers_to_update(s, timeout=5, dt=0.001)
+      assert pm.wait_for_readers_to_update(s, timeout=5)
     managed_processes["loggerd"].stop()
 
     return sent_msgs
@@ -112,32 +103,30 @@ class TestLoggerd(OpenpilotTestCase):
     w, h = 320, 240
     frame_spec = (w, h, w * h * 3 // 2, w, w * h)
     streams = [
-      (VisionStreamType.VISION_STREAM_NARROW_ROAD, frame_spec, "narrowRoadCameraState"),
-      (VisionStreamType.VISION_STREAM_CABIN, frame_spec, "cabinCameraState"),
+      (VisionStreamType.VISION_STREAM_ROAD, frame_spec, "roadCameraState"),
+      (VisionStreamType.VISION_STREAM_DRIVER, frame_spec, "driverCameraState"),
       (VisionStreamType.VISION_STREAM_WIDE_ROAD, frame_spec, "wideRoadCameraState"),
     ]
 
-    # set env before start_listener(), its thread calls getenv() which races with setenv()
-    os.environ["LOGGERD_TEST"] = "1"
-    os.environ["LOGGERD_SEGMENT_LENGTH"] = str(segment_length)
-
-    sm = messaging.SubMaster(["narrowRoadEncodeData"])
+    sm = messaging.SubMaster(["roadEncodeData"])
     pm = messaging.PubMaster([s for _, _, s in streams] + ["rawAudioData"])
     vipc_server = VisionIpcServer("camerad")
     for stream_type, frame_spec, _ in streams:
       vipc_server.create_buffers_with_sizes(stream_type, 40, *(frame_spec))
     vipc_server.start_listener()
 
+    os.environ["LOGGERD_TEST"] = "1"
+    os.environ["LOGGERD_SEGMENT_LENGTH"] = str(segment_length)
     managed_processes["loggerd"].start()
     managed_processes["encoderd"].start()
-    assert pm.wait_for_readers_to_update("narrowRoadCameraState", timeout=5, dt=0.001)
+    assert pm.wait_for_readers_to_update("roadCameraState", timeout=5)
 
     fps = 20
     for n in range(1, int(num_segs * segment_length * fps) + 1):
       # send video
       for stream_type, frame_spec, state in streams:
         dat = np.empty(frame_spec[2], dtype=np.uint8)
-        vipc_server.send(stream_type, dat[:].flatten().tobytes(), n, int(n / fps * 1e9), int(n / fps * 1e9))
+        vipc_server.send(stream_type, dat[:].flatten().tobytes(), n, n / fps, n / fps)
 
         camera_state = messaging.new_message(state)
         frame = getattr(camera_state, state)
@@ -172,8 +161,8 @@ class TestLoggerd(OpenpilotTestCase):
     ]
     params = Params()
     for k, _, v in fake_params:
-      params.put(k, v, block=True)
-    params.put("AccessToken", "abc", block=True)
+      params.put(k, v)
+    params.put("AccessToken", "abc")
 
     lr = list(LogReader(str(self._gen_bootlog())))
     initData = lr[0].initData
@@ -197,8 +186,9 @@ class TestLoggerd(OpenpilotTestCase):
       assert getattr(initData, initData_key) == v
       assert logged_params[param_key].decode() == v
 
+  @pytest.mark.xdist_group("camera_encoder_tests")  # setting xdist group ensures tests are run in same worker, prevents encoderd from crashing
   def test_rotation(self):
-    Params().put("RecordFront", True, block=True)
+    Params().put("RecordFront", True)
 
     expected_files = {"rlog.zst", "qlog.zst", "qcamera.ts", "fcamera.hevc", "dcamera.hevc", "ecamera.hevc"}
 
@@ -237,7 +227,7 @@ class TestLoggerd(OpenpilotTestCase):
     assert abs(boot.wallTimeNanos - time.time_ns()) < 5*1e9 # within 5s
     assert boot.launchLog == launch_log
 
-    if COMMA_HARDWARE:
+    if TICI:
       for fn in ["console-ramoops", "pmsg-ramoops-0"]:
         path = Path(os.path.join("/sys/fs/pstore/", fn))
         if path.is_file():
@@ -251,7 +241,6 @@ class TestLoggerd(OpenpilotTestCase):
     # next one should increment by one
     bl1 = re.match(RE.LOG_ID_V2, bootlog_path.name)
     bl2 = re.match(RE.LOG_ID_V2, self._gen_bootlog().name)
-    assert bl1 is not None and bl2 is not None
     assert bl1.group('uid') != bl2.group('uid')
     assert int(bl1.group('count')) == 0 and int(bl2.group('count')) == 1
 
@@ -282,9 +271,7 @@ class TestLoggerd(OpenpilotTestCase):
         assert recv_cnt == 0, f"got {recv_cnt} {s} msgs in qlog"
       else:
         # check logged message count matches decimation
-        decimation = SERVICE_LIST[s].decimation
-        assert decimation is not None
-        expected_cnt = (len(msgs) - 1) // decimation + 1
+        expected_cnt = (len(msgs) - 1) // SERVICE_LIST[s].decimation + 1
         assert recv_cnt == expected_cnt, f"expected {expected_cnt} msgs for {s}, got {recv_cnt}"
 
   def test_rlog(self):
@@ -312,26 +299,28 @@ class TestLoggerd(OpenpilotTestCase):
     assert getxattr(segment_dir, PRESERVE_ATTR_NAME) == PRESERVE_ATTR_VALUE
 
   def test_not_preserving_nonbookmarked_segments(self):
-    services = set(random.sample(CEREAL_SERVICES, random.randint(5, 10))) - {"userBookmark"}
+    services = set(random.sample(CEREAL_SERVICES, random.randint(5, 10))) - {"userBookmark", "audioFeedback"}
     self._publish_random_messages(services)
 
     segment_dir = self._get_latest_log_dir()
     assert getxattr(segment_dir, PRESERVE_ATTR_NAME) is None
 
-  @parameterized.expand([True, False])
+  @pytest.mark.xdist_group("camera_encoder_tests")  # setting xdist group ensures tests are run in same worker, prevents encoderd from crashing
+  @pytest.mark.parametrize("record_front", [True, False])
   def test_record_front(self, record_front):
     params = Params()
-    params.put_bool("RecordFront", record_front, block=True)
+    params.put_bool("RecordFront", record_front)
 
     self._publish_camera_and_audio_messages()
 
-    cabin_hevc_exists = os.path.exists(os.path.join(self._get_latest_log_dir(), 'dcamera.hevc'))
-    assert cabin_hevc_exists == record_front
+    dcamera_hevc_exists = os.path.exists(os.path.join(self._get_latest_log_dir(), 'dcamera.hevc'))
+    assert dcamera_hevc_exists == record_front
 
-  @parameterized.expand([True, False])
+  @pytest.mark.xdist_group("camera_encoder_tests")  # setting xdist group ensures tests are run in same worker, prevents encoderd from crashing
+  @pytest.mark.parametrize("record_audio", [True, False])
   def test_record_audio(self, record_audio):
     params = Params()
-    params.put_bool("RecordAudio", record_audio, block=True)
+    params.put_bool("RecordAudio", record_audio)
 
     self._publish_camera_and_audio_messages()
 

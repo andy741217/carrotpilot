@@ -5,10 +5,10 @@
 #include <string>
 #include <vector>
 
-#include "openpilot/cereal/gen/cpp/log.capnp.h"
+#include "cereal/gen/cpp/log.capnp.h"
 #include "tools/replay/util.h"
 
-const CameraType ALL_CAMERAS[] = {NarrowRoadCam, CabinCam, WideRoadCam};
+const CameraType ALL_CAMERAS[] = {RoadCam, DriverCam, WideRoadCam};
 const int MAX_CAMERAS = std::size(ALL_CAMERAS);
 
 class Event {

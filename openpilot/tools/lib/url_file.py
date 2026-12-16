@@ -9,7 +9,7 @@ from urllib3.response import BaseHTTPResponse
 from urllib3.util import Timeout
 
 from openpilot.common.utils import atomic_write
-from openpilot.common.hardware.hw import Paths
+from openpilot.system.hardware.hw import Paths
 from urllib3.exceptions import MaxRetryError
 
 #  Cache chunk size
@@ -21,7 +21,7 @@ logging.getLogger("urllib3").setLevel(logging.WARNING)
 
 
 def hash_url(link: str) -> str:
-  return md5(link.split("?", maxsplit=1)[0].encode('utf-8')).hexdigest()
+  return md5((link.split("?")[0]).encode('utf-8')).hexdigest()
 
 
 def prune_cache(new_entry: str | None = None) -> None:
@@ -125,7 +125,7 @@ class URLFile:
     file_begin = self._pos
     file_end = self._pos + ll if ll is not None else self.get_length()
     assert file_end != -1, f"Remote file is empty or doesn't exist: {self._url}"
-    #  We have to align with chunks we store. Position is the beginning of the latest chunk that starts before or at our file
+    #  We have to align with chunks we store. Position is the begginiing of the latest chunk that starts before or at our file
     position = (file_begin // CHUNK_SIZE) * CHUNK_SIZE
     response = b""
     while True:

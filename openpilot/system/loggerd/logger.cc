@@ -11,17 +11,15 @@
 #include "common/swaglog.h"
 #include "common/version.h"
 
-#include "sunnypilot/common/version.h"
-
 // ***** log metadata *****
-kj::Array<capnp::word> logger_build_init_data(bool route_log) {
+kj::Array<capnp::word> logger_build_init_data() {
   uint64_t wall_time = nanos_since_epoch();
 
   MessageBuilder msg;
   auto init = msg.initEvent().initInitData();
 
   init.setWallTimeNanos(wall_time);
-  init.setVersion(SUNNYPILOT_VERSION);
+  init.setVersion(COMMA_VERSION);
   init.setDirty(!getenv("CLEAN"));
   init.setDeviceType(Hardware::get_device_type());
 
@@ -49,11 +47,12 @@ kj::Array<capnp::word> logger_build_init_data(bool route_log) {
   init.setGitCommitDate(params_map["GitCommitDate"]);
   init.setGitBranch(params_map["GitBranch"]);
   init.setGitRemote(params_map["GitRemote"]);
+  init.setPassive(false);
   init.setDongleId(params_map["DongleId"]);
 
   // for prebuilt branches
-  init.setGitSrcCommit(util::read_file("../../../git_src_commit"));
-  init.setGitSrcCommitDate(util::read_file("../../../git_src_commit_date"));
+  init.setGitSrcCommit(util::read_file("../../git_src_commit"));
+  init.setGitSrcCommitDate(util::read_file("../../git_src_commit_date"));
 
   auto lparams = init.initParams().initEntries(params_map.size());
   int j = 0;
@@ -71,7 +70,7 @@ kj::Array<capnp::word> logger_build_init_data(bool route_log) {
     "df -h",  // usage for all filesystems
   };
 
-  auto hw_logs = Hardware::get_init_logs(route_log);
+  auto hw_logs = Hardware::get_init_logs();
 
   auto commands = init.initCommands().initEntries(log_commands.size() + hw_logs.size());
   for (int i = 0; i < log_commands.size(); i++) {
@@ -118,6 +117,42 @@ std::string logger_get_identifier(std::string key) {
   return util::string_format("%08x--%s", cnt, ss.str().c_str());
 }
 
+std::string zstd_decompress(const std::string &in) {
+  ZSTD_DCtx *dctx = ZSTD_createDCtx();
+  assert(dctx != nullptr);
+
+  // Initialize input and output buffers
+  ZSTD_inBuffer input = {in.data(), in.size(), 0};
+
+  // Estimate and reserve memory for decompressed data
+  size_t estimatedDecompressedSize = ZSTD_getFrameContentSize(in.data(), in.size());
+  if (estimatedDecompressedSize == ZSTD_CONTENTSIZE_ERROR || estimatedDecompressedSize == ZSTD_CONTENTSIZE_UNKNOWN) {
+    estimatedDecompressedSize = in.size() * 2;  // Use a fallback size
+  }
+
+  std::string decompressedData;
+  decompressedData.reserve(estimatedDecompressedSize);
+
+  const size_t bufferSize = ZSTD_DStreamOutSize();  // Recommended output buffer size
+  std::string outputBuffer(bufferSize, '\0');
+
+  while (input.pos < input.size) {
+    ZSTD_outBuffer output = {outputBuffer.data(), bufferSize, 0};
+
+    size_t result = ZSTD_decompressStream(dctx, &output, &input);
+    if (ZSTD_isError(result)) {
+      break;
+    }
+
+    decompressedData.append(outputBuffer.data(), output.pos);
+  }
+
+  ZSTD_freeDCtx(dctx);
+  decompressedData.shrink_to_fit();
+  return decompressedData;
+}
+
+
 static void log_sentinel(LoggerState *log, SentinelType type, int exit_signal = 0) {
   MessageBuilder msg;
   auto sen = msg.initEvent().initSentinel();
@@ -129,7 +164,7 @@ static void log_sentinel(LoggerState *log, SentinelType type, int exit_signal = 
 LoggerState::LoggerState(const std::string &log_root) {
   route_name = logger_get_identifier("RouteCount");
   route_path = log_root + "/" + route_name;
-  init_data = logger_build_init_data(true);
+  init_data = logger_build_init_data();
 }
 
 LoggerState::~LoggerState() {

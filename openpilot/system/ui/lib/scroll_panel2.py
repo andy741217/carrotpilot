@@ -1,11 +1,11 @@
 import os
 import math
-import raylib_nb as rl
+import pyray as rl
 from collections.abc import Callable
 from enum import Enum
 from typing import cast
 from openpilot.system.ui.lib.application import gui_app, MouseEvent
-from openpilot.common.hardware import COMMA_HARDWARE
+from openpilot.system.hardware import TICI
 from collections import deque
 
 MIN_VELOCITY = 10  # px/s, changes from auto scroll to steady state
@@ -14,25 +14,25 @@ MIN_DRAG_PIXELS = 12
 AUTO_SCROLL_TC_SNAP = 0.025
 AUTO_SCROLL_TC = 0.18
 BOUNCE_RETURN_RATE = 10.0
-SNAP_RATE = 6.3  # matches previous Scroller snapping. exp rate of approach to snap target, 1/s
 REJECT_DECELERATION_FACTOR = 3
 MAX_SPEED = 10000.0  # px/s
-FLING_VELOCITY_SAMPLES = 6  # ~50ms of touch on mici
 
 DEBUG = os.getenv("DEBUG_SCROLL", "0") == "1"
 
 
-# Fling velocity is the slope of a best fit line through the last few touch positions.
-# Touch timestamps are a bit noisy, and a fit smooths that out much better than the last few velocities.
-def fit_velocity(samples: deque[tuple[float, float]]) -> float:
-  if len(samples) < 2:
-    return 0.0
-  mean_t = sum(t for t, _ in samples) / len(samples)
-  mean_pos = sum(pos for _, pos in samples) / len(samples)
-  var_t = sum((t - mean_t) ** 2 for t, _ in samples)
-  if var_t == 0.0:
-    return 0.0
-  return sum((t - mean_t) * (pos - mean_pos) for t, pos in samples) / var_t
+# Weights older (steadier) velocity samples more heavily on release.
+# Finger-lift samples are noisy; trusting earlier samples gives consistent fling velocity.
+# Reverse-engineered from iOS UIScrollView (tuned at 120Hz touch) by Flutter team:
+# https://github.com/flutter/flutter/pull/60501
+# 3 samples ? 25ms at 120Hz (iOS) / ~21ms at 140Hz (comma). Scale if touch rate changes.
+def weighted_velocity(buffer: deque) -> float:
+  if len(buffer) >= 3:
+    return buffer[-3] * 0.6 + buffer[-2] * 0.35 + buffer[-1] * 0.05
+  elif len(buffer) == 2:
+    return buffer[-2] * 0.7 + buffer[-1] * 0.3
+  elif len(buffer) == 1:
+    return buffer[-1]
+  return 0.0
 
 
 # from https://ariya.io/2011/10/flick-list-with-its-momentum-scrolling-and-deceleration
@@ -44,15 +44,16 @@ class ScrollState(Enum):
 
 
 class GuiScrollPanel2:
-  def __init__(self, horizontal: bool = True) -> None:
+  def __init__(self, horizontal: bool = True, handle_out_of_bounds: bool = True) -> None:
     self._horizontal = horizontal
+    self._handle_out_of_bounds = handle_out_of_bounds
+    self._AUTO_SCROLL_TC = AUTO_SCROLL_TC_SNAP if not self._handle_out_of_bounds else AUTO_SCROLL_TC
     self._state = ScrollState.STEADY
     self._offset: rl.Vector2 = rl.Vector2(0, 0)
     self._initial_click_event: MouseEvent | None = None
     self._previous_mouse_event: MouseEvent | None = None
     self._velocity = 0.0  # pixels per second
-    self._velocity_buffer: deque[float] = deque(maxlen=12 if COMMA_HARDWARE else 6)
-    self._position_buffer: deque[tuple[float, float]] = deque(maxlen=FLING_VELOCITY_SAMPLES)  # (t, pos)
+    self._velocity_buffer: deque[float] = deque(maxlen=12 if TICI else 6)
     self._enabled: bool | Callable[[], bool] = True
 
   def set_enabled(self, enabled: bool | Callable[[], bool]) -> None:
@@ -62,19 +63,17 @@ class GuiScrollPanel2:
   def enabled(self) -> bool:
     return self._enabled() if callable(self._enabled) else self._enabled
 
-  def update(self, bounds: rl.Rectangle, content_size: float, snap_target: float | None = None) -> float:
+  def update(self, bounds: rl.Rectangle, content_size: float) -> float:
     if DEBUG:
       print('Old state:', self._state)
 
     bounds_size = bounds.width if self._horizontal else bounds.height
 
     for mouse_event in gui_app.mouse_events:
-      # ignore additional fingers to avoid jumping
-      if mouse_event.slot == 0:
-        self._handle_mouse_event(mouse_event, bounds, bounds_size, content_size)
-        self._previous_mouse_event = mouse_event
+      self._handle_mouse_event(mouse_event, bounds, bounds_size, content_size)
+      self._previous_mouse_event = mouse_event
 
-    self._update_state(bounds_size, content_size, snap_target)
+    self._update_state(bounds_size, content_size)
 
     if DEBUG:
       print('Velocity:', self._velocity)
@@ -87,7 +86,7 @@ class GuiScrollPanel2:
     """Returns (max_offset, min_offset) for the given bounds and content size."""
     return 0.0, min(0.0, bounds_size - content_size)
 
-  def _update_state(self, bounds_size: float, content_size: float, snap_target: float | None) -> None:
+  def _update_state(self, bounds_size: float, content_size: float) -> None:
     """Runs per render frame, independent of mouse events. Updates auto-scrolling state and velocity."""
     max_offset, min_offset = self._get_offset_bounds(bounds_size, content_size)
 
@@ -98,9 +97,8 @@ class GuiScrollPanel2:
 
     elif self._state == ScrollState.AUTO_SCROLL:
       # simple exponential return if out of bounds
-      # out of bounds is handled by snapping, so skip if set
       out_of_bounds = self.get_offset() > max_offset or self.get_offset() < min_offset
-      if out_of_bounds and snap_target is None:
+      if out_of_bounds and self._handle_out_of_bounds:
         target = max_offset if self.get_offset() > max_offset else min_offset
 
         dt = rl.get_frame_time() or 1e-6
@@ -123,22 +121,8 @@ class GuiScrollPanel2:
       # Update the offset based on the current velocity
       dt = rl.get_frame_time()
       self.set_offset(self.get_offset() + self._velocity * dt)  # Adjust the offset based on velocity
-      # fast decay in snap mode so velocity yields to the snap pull instead of fighting it
-      auto_scroll_tc = AUTO_SCROLL_TC_SNAP if snap_target is not None else AUTO_SCROLL_TC
-      alpha = 1 - (dt / (auto_scroll_tc + dt))
+      alpha = 1 - (dt / (self._AUTO_SCROLL_TC + dt))
       self._velocity *= alpha
-
-    # Ease toward snap target when not in user control. Composes with velocity coast above:
-    # high velocity dominates initially, snap dominates as velocity decays.
-    if snap_target is not None and self._state not in (ScrollState.PRESSED, ScrollState.MANUAL_SCROLL):
-      snap_target = max(min_offset, min(max_offset, snap_target))
-      dist = snap_target - self.get_offset()
-      if abs(dist) < 1:  # finished snap
-        self.set_offset(snap_target)
-      else:
-        dt = rl.get_frame_time() or 1e-6
-        factor = 1.0 - math.exp(-SNAP_RATE * dt)
-        self.set_offset(self.get_offset() + dist * factor)
 
   def _handle_mouse_event(self, mouse_event: MouseEvent, bounds: rl.Rectangle, bounds_size: float,
                           content_size: float) -> None:
@@ -155,10 +139,9 @@ class GuiScrollPanel2:
       self._state = ScrollState.STEADY
       self._velocity = 0.0
       self._velocity_buffer.clear()
-      self._position_buffer.clear()
 
     elif self._state == ScrollState.STEADY:
-      if rl.check_collision_point_rec(rl.Vector2(mouse_event.pos.x, mouse_event.pos.y), bounds):
+      if rl.check_collision_point_rec(mouse_event.pos, bounds):
         if mouse_event.left_pressed:
           self._state = ScrollState.PRESSED
           self._initial_click_event = mouse_event
@@ -186,7 +169,10 @@ class GuiScrollPanel2:
         # If velocity decelerates very quickly, assume user doesn't intend to auto scroll.
         # Catches two cases: 1) swipe, stop finger, then lift (stale high velocity in buffer)
         # 2) dirty finger lift where finger rotates/slides producing spurious velocity spike.
-        # Uses px moved per touch sample, not velocity, since noisy timestamps make steady swipes look like a sudden stop.
+        # TODO: this heuristic false-positives on fast swipes because 140Hz touch polling
+        #  jitter causes velocity to oscillate (not real deceleration). Better approaches:
+        #  - Use evdev kernel timestamps to eliminate velocity oscillation at the source
+        #  - Replace with a time-since-last-event check (40ms timeout) for swipe-stop-lift
         high_decel = False
         if len(self._velocity_buffer) > 2:
           # We limit max to first half since final few velocities can surpass first few
@@ -201,7 +187,7 @@ class GuiScrollPanel2:
               print('deceleration too high, going to STEADY')
             high_decel = True
 
-        self._velocity = max(-MAX_SPEED, min(MAX_SPEED, fit_velocity(self._position_buffer)))
+        self._velocity = weighted_velocity(self._velocity_buffer)
 
         # If final velocity is below some threshold, switch to steady state too
         low_speed = abs(self._velocity) <= MIN_VELOCITY_FOR_CLICKING * 1.5  # plus some margin
@@ -213,7 +199,6 @@ class GuiScrollPanel2:
           self._velocity = 0.0
           self._state = ScrollState.STEADY
         self._velocity_buffer.clear()
-        self._position_buffer.clear()
       else:
         # Update velocity for when we release the mouse button.
         # Do not update velocity on the same frame the mouse was released
@@ -222,12 +207,7 @@ class GuiScrollPanel2:
         delta_t = max((mouse_event.t - cast(MouseEvent, self._previous_mouse_event).t), 1e-6)
         self._velocity = delta_x / delta_t
         self._velocity = max(-MAX_SPEED, min(MAX_SPEED, self._velocity))
-        self._velocity_buffer.append(delta_x)
-
-        # start from the touch before the first drag sample, like the velocity buffer
-        if len(self._position_buffer) == 0:
-          self._position_buffer.append((cast(MouseEvent, self._previous_mouse_event).t, previous_mouse_pos))
-        self._position_buffer.append((mouse_event.t, mouse_pos))
+        self._velocity_buffer.append(self._velocity)
 
         # rubber-banding: reduce dragging when out of bounds
         # TODO: this drifts when dragging quickly
@@ -268,10 +248,6 @@ class GuiScrollPanel2:
   @property
   def state(self) -> ScrollState:
     return self._state
-
-  @property
-  def velocity(self) -> float:
-    return self._velocity
 
   def is_touch_valid(self) -> bool:
     # MIN_VELOCITY_FOR_CLICKING is checked in auto-scroll state

@@ -2,14 +2,13 @@ import itertools
 
 import matplotlib.pyplot as plt
 import numpy as np
-import raylib_nb as rl
+import pyray as rl
 
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.artist import Artist
 from matplotlib.offsetbox import AnchoredOffsetbox, HPacker, TextArea
 
 from openpilot.common.transformations.camera import get_view_frame_from_calib_frame
-from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
+from openpilot.selfdrive.controls.radar_constants import RADAR_TO_CAMERA
 
 
 RED = (255, 0, 0)
@@ -120,11 +119,11 @@ def init_plots(arr, name_to_arr_idx, plot_xlims, plot_ylims, plot_names, plot_co
       idxs.append(name_to_arr_idx[item])
       plot_select.append(i)
     # Build colored title: each label colored to match its plot line
-    title_texts: list[Artist] = []
+    title_texts = []
     for j2, (nm, cl) in enumerate(zip(pl_list, plot_colors[i], strict=False)):
       if j2 > 0:
-        title_texts.append(TextArea(", ", textprops={"color": "white", "fontsize": 10}))
-      title_texts.append(TextArea(nm, textprops={"color": label_palette[cl], "fontsize": 10}))
+        title_texts.append(TextArea(", ", textprops=dict(color="white", fontsize=10)))
+      title_texts.append(TextArea(nm, textprops=dict(color=label_palette[cl], fontsize=10)))
     packed = HPacker(children=title_texts, pad=0, sep=0)
     ab = AnchoredOffsetbox(loc='lower center', child=packed, bbox_to_anchor=(0.5, 1.0),
                            bbox_transform=axs[i].transAxes, frameon=False, pad=0)
@@ -151,7 +150,7 @@ def init_plots(arr, name_to_arr_idx, plot_xlims, plot_ylims, plot_names, plot_co
       axs[plot_select[i]].draw_artist(plots[i])
 
     raw_data = np.ascontiguousarray(canvas.buffer_rgba(), dtype=np.uint8)
-    rl.update_texture(plot_texture, raw_data)
+    rl.update_texture(plot_texture, rl.ffi.cast("void *", raw_data.ctypes.data))
     return plot_texture
 
   return draw_plots
@@ -188,7 +187,7 @@ def plot_model(m, img, calibration, top_down):
 
 def plot_lead(rs, top_down):
   for lead in [rs.leadOne, rs.leadTwo]:
-    if not lead.present:
+    if not lead.status:
       continue
 
     x = lead.dRel
@@ -198,10 +197,11 @@ def plot_lead(rs, top_down):
 
 
 def maybe_update_radar_points(lt, lid_overlay):
-  ar_pts = {}
+  ar_pts = []
   if lt is not None:
+    ar_pts = {}
     for track in lt:
-      ar_pts[track.trackId] = [track.dRel, track.yRel, track.vRel]
+      ar_pts[track.trackId] = [track.dRel, track.yRel, track.vRel, track.aRel]
   for pt in ar_pts.values():
     # negative here since radar is left positive
     px, py = to_topdown_pt(pt[0], -pt[1])

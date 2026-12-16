@@ -3,17 +3,15 @@
 Tests the state machine in isolation by constructing a WifiManager with mocked
 DBus, then calling _handle_state_change directly with NM state transitions.
 """
-import queue
-import unittest
+import pytest
 from jeepney.low_level import MessageType
+from pytest_mock import MockerFixture
 
-from openpilot.common.parameterized import parameterized
-from openpilot.common.test import Mocker, OpenpilotTestCase
 from openpilot.system.ui.lib.networkmanager import NMDeviceState, NMDeviceStateReason
 from openpilot.system.ui.lib.wifi_manager import WifiManager, WifiState, ConnectStatus
 
 
-def _make_wm(mocker: Mocker, connections=None):
+def _make_wm(mocker: MockerFixture, connections=None):
   """Create a WifiManager with only the fields _handle_state_change touches."""
   mocker.patch.object(WifiManager, '_initialize')
   wm = WifiManager.__new__(WifiManager)
@@ -52,7 +50,7 @@ def fire_wpa_connect(wm: WifiManager) -> None:
 # Basic transitions
 # ---------------------------------------------------------------------------
 
-class TestDisconnected(OpenpilotTestCase):
+class TestDisconnected:
   def test_generic_disconnect_clears_state(self, mocker):
     wm = _make_wm(mocker)
     wm._wifi_state = WifiState(ssid="Net", status=ConnectStatus.CONNECTED)
@@ -94,7 +92,7 @@ class TestDisconnected(OpenpilotTestCase):
     assert wm._wifi_state.status == ConnectStatus.DISCONNECTED
 
 
-class TestDeactivating(OpenpilotTestCase):
+class TestDeactivating:
   def test_deactivating_noop_for_non_connection_removed(self, mocker):
     """DEACTIVATING with non-CONNECTION_REMOVED reason is a no-op."""
     wm = _make_wm(mocker)
@@ -105,10 +103,10 @@ class TestDeactivating(OpenpilotTestCase):
     assert wm._wifi_state.ssid == "Net"
     assert wm._wifi_state.status == ConnectStatus.CONNECTED
 
-  @parameterized.expand([
+  @pytest.mark.parametrize("status, expected_clears", [
     (ConnectStatus.CONNECTED, True),
     (ConnectStatus.CONNECTING, False),
-  ], names=("status", "expected_clears"))
+  ])
   def test_deactivating_connection_removed(self, mocker, status, expected_clears):
     """DEACTIVATING(CONNECTION_REMOVED) clears CONNECTED but preserves CONNECTING.
 
@@ -132,7 +130,7 @@ class TestDeactivating(OpenpilotTestCase):
       assert wm._wifi_state.status == ConnectStatus.CONNECTING
 
 
-class TestPrepareConfig(OpenpilotTestCase):
+class TestPrepareConfig:
   def test_user_initiated_skips_dbus_lookup(self, mocker):
     """User called _set_connecting('B') — PREPARE must not overwrite via DBus.
 
@@ -150,7 +148,7 @@ class TestPrepareConfig(OpenpilotTestCase):
     assert wm._wifi_state.status == ConnectStatus.CONNECTING
     wm._get_active_wifi_connection.assert_not_called()
 
-  @parameterized.expand([NMDeviceState.PREPARE, NMDeviceState.CONFIG], names=("state",))
+  @pytest.mark.parametrize("state", [NMDeviceState.PREPARE, NMDeviceState.CONFIG])
   def test_auto_connect_looks_up_ssid(self, mocker, state):
     """Auto-connection (ssid=None): PREPARE and CONFIG must look up ssid from NM."""
     wm = _make_wm(mocker, connections={"AutoNet": "/path/auto"})
@@ -181,7 +179,7 @@ class TestPrepareConfig(OpenpilotTestCase):
     assert wm._wifi_state.status == ConnectStatus.CONNECTING
 
 
-class TestNeedAuth(OpenpilotTestCase):
+class TestNeedAuth:
   def test_wrong_password_fires_callback(self, mocker):
     """NEED_AUTH+SUPPLICANT_DISCONNECT from CONFIG = real wrong password."""
     wm = _make_wm(mocker)
@@ -274,16 +272,16 @@ class TestNeedAuth(OpenpilotTestCase):
     assert len(wm._callback_queue) == 0
 
 
-class TestPassthroughStates(OpenpilotTestCase):
+class TestPassthroughStates:
   """NEED_AUTH (generic), IP_CONFIG, IP_CHECK, SECONDARIES, FAILED (generic) are no-ops."""
 
-  @parameterized.expand([
+  @pytest.mark.parametrize("state", [
     NMDeviceState.NEED_AUTH,
     NMDeviceState.IP_CONFIG,
     NMDeviceState.IP_CHECK,
     NMDeviceState.SECONDARIES,
     NMDeviceState.FAILED,
-  ], names=("state",))
+  ])
   def test_passthrough_is_noop(self, mocker, state):
     wm = _make_wm(mocker)
     wm._set_connecting("Net")
@@ -295,7 +293,7 @@ class TestPassthroughStates(OpenpilotTestCase):
     assert len(wm._callback_queue) == 0
 
 
-class TestActivated(OpenpilotTestCase):
+class TestActivated:
   def test_sets_connected(self, mocker):
     """ACTIVATED sets status to CONNECTED and fires callback."""
     wm = _make_wm(mocker, connections={"MyNet": "/path/mynet"})
@@ -346,7 +344,7 @@ class TestActivated(OpenpilotTestCase):
 # guard) shrink these race windows significantly. The epoch counter closes the
 # remaining gaps.
 
-class TestThreadRaces(OpenpilotTestCase):
+class TestThreadRaces:
   def test_prepare_race_user_tap_during_dbus(self, mocker):
     """User taps B while PREPARE's DBus call is in flight for auto-connect.
 
@@ -418,7 +416,7 @@ class TestThreadRaces(OpenpilotTestCase):
 # Full sequences (NM signal order from real devices)
 # ---------------------------------------------------------------------------
 
-class TestFullSequences(OpenpilotTestCase):
+class TestFullSequences:
   def test_normal_connect(self, mocker):
     """User connects to saved network: full happy path.
 
@@ -773,7 +771,7 @@ class TestFullSequences(OpenpilotTestCase):
     wm.process_callbacks()
     cb.assert_called_once_with("Hotspot")
 
-  @unittest.expectedFailure  # "TODO: FAILED(SSID_NOT_FOUND) should emit error for UI"
+  @pytest.mark.xfail(reason="TODO: FAILED(SSID_NOT_FOUND) should emit error for UI")
   def test_ssid_not_found(self, mocker):
     """Network drops off while connected — hotspot turned off.
 
@@ -845,7 +843,7 @@ class TestFullSequences(OpenpilotTestCase):
 # Verified on device: when ActivateConnection returns UnknownConnection error,
 # NM emits no state signals. The worker error path is the only recovery point.
 
-class TestWorkerErrorRecovery(OpenpilotTestCase):
+class TestWorkerErrorRecovery:
   """Worker threads re-sync with NM via _init_wifi_state on DBus errors,
   preserving actual NM state instead of blindly clearing to DISCONNECTED."""
 
@@ -895,10 +893,13 @@ class TestWorkerErrorRecovery(OpenpilotTestCase):
 
     mock_init = self._mock_init_restores(wm, mocker, "A", ConnectStatus.CONNECTED)
 
-    # Run the request synchronously
-    wm._requests = queue.Queue()
+    # Run worker thread synchronously
+    workers = []
+    mocker.patch('openpilot.system.ui.lib.wifi_manager.threading.Thread',
+                 side_effect=lambda target, **kw: type('T', (), {'start': lambda self: workers.append(target)})())
+
     wm.connect_to_network("B", "password123")
-    wm._requests.get_nowait()()
+    workers[-1]()
 
     mock_init.assert_called_once()
     assert wm._wifi_state.ssid == "A"

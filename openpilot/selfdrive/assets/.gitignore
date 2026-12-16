@@ -1,2 +1,2 @@
-fonts/*.fnt
-fonts/*.png
+*.cc
+translations_assets.qrc

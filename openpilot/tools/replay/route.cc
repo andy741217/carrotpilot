@@ -5,8 +5,8 @@
 #include <regex>
 
 #include "json11/json11.hpp"
-#include "common/hardware/hw.h"
-#include "tools/replay/py_tools.h"
+#include "system/hardware/hw.h"
+#include "tools/replay/py_downloader.h"
 #include "tools/replay/replay.h"
 #include "tools/replay/util.h"
 
@@ -27,8 +27,8 @@ RouteIdentifier Route::parseRoute(const std::string &str) {
     const auto range_str = match[6].str();
     if (!range_str.empty()) {
       if (separator == "/") {
-        const auto pos = range_str.find(':');
-        int begin_seg = pos == 0 ? 0 : std::stoi(range_str.substr(0, pos));
+        int pos = range_str.find(':');
+        int begin_seg = std::stoi(range_str.substr(0, pos));
         identifier.begin_segment = identifier.end_segment = begin_seg;
         if (pos != std::string::npos) {
           auto end_seg_str = range_str.substr(pos + 1);
@@ -104,7 +104,7 @@ bool Route::loadFromAutoSource() {
 }
 
 bool Route::loadFromServer() {
-  std::string result = PyTools::getRouteFiles(route_.str);
+  std::string result = PyDownloader::getRouteFiles(route_.str);
   if (result.empty()) {
     err_ = RouteLoadError::NetworkError;
     rWarning("Failed to fetch route files from server");
@@ -123,7 +123,7 @@ bool Route::loadFromServer() {
   if (json.is_object() && json["error"].is_string()) {
     const std::string &error = json["error"].string_value();
     if (error == "unauthorized") {
-      rWarning(">> Unauthorized. Authenticate with openpilot/tools/lib/auth.py <<");
+      rWarning(">> Unauthorized. Authenticate with tools/lib/auth.py <<");
       err_ = RouteLoadError::Unauthorized;
     } else if (error == "not_found") {
       rWarning("The specified route could not be found on the server.");
@@ -180,9 +180,9 @@ void Route::addFileToSegment(int n, const std::string &file) {
   } else if (name == "qlog.bz2" || name == "qlog.zst" || name == "qlog") {
     segments_[n].qlog = file;
   } else if (name == "fcamera.hevc") {
-    segments_[n].narrow_road_cam = file;
+    segments_[n].road_cam = file;
   } else if (name == "dcamera.hevc") {
-    segments_[n].cabin_cam = file;
+    segments_[n].driver_cam = file;
   } else if (name == "ecamera.hevc") {
     segments_[n].wide_road_cam = file;
   } else if (name == "qcamera.ts") {
@@ -195,11 +195,11 @@ void Route::addFileToSegment(int n, const std::string &file) {
 Segment::Segment(int n, const SegmentFile &files, uint32_t flags, const std::vector<bool> &filters,
                  std::function<void(int, bool)> callback)
     : seg_num(n), flags(flags), filters_(filters), on_load_finished_(callback) {
-  // [NarrowRoadCam, CabinCam, WideRoadCam, log]. fallback to qcamera/qlog
+  // [RoadCam, DriverCam, WideRoadCam, log]. fallback to qcamera/qlog
   const std::array file_list = {
-      (flags & REPLAY_FLAG_QCAMERA) || files.narrow_road_cam.empty() ? files.qcamera : files.narrow_road_cam,
-      flags & REPLAY_FLAG_CABIN_CAMERA ? files.cabin_cam : "",
-      flags & REPLAY_FLAG_WIDE_ROAD ? files.wide_road_cam : "",
+      (flags & REPLAY_FLAG_QCAMERA) || files.road_cam.empty() ? files.qcamera : files.road_cam,
+      flags & REPLAY_FLAG_DCAM ? files.driver_cam : "",
+      flags & REPLAY_FLAG_ECAM ? files.wide_road_cam : "",
       files.rlog.empty() ? files.qlog : files.rlog,
   };
   for (int i = 0; i < file_list.size(); ++i) {

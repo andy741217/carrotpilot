@@ -5,31 +5,38 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import codecs
-from pathlib import Path
-import pickle
+import math
+import io
+from openpilot.sunnypilot.modeld_v2.helpers import _MetadataUnpickler
 import numpy as np
 
-from openpilot.common.basedir import BASEDIR
-from openpilot.sunnypilot.modeld_v2.frame_fusion import host_shapes, pack_layout, SPLIT_FRAMES
+from openpilot.common import sunny_model_package
+from openpilot.sunnypilot.modeld_v2.frame_fusion import pack_layout, SPLIT_FRAMES
 from openpilot.sunnypilot.modeld_v2.helpers import load_model
-from openpilot.sunnypilot.modeld_v2.compile_modeld import (POLICY_INPUTS, derive_frame_skip,
+from openpilot.sunnypilot.modeld_v2.runtime_queues import (POLICY_INPUTS, derive_frame_skip,
                                                            make_split_input_queues, make_supercombo_input_queues)
 from openpilot.sunnypilot.modeld_v2.stock_dependencies import make_input_queues as stock_make_input_queues, nv12_copy_size
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
+from tinygrad.device import Buffer
+from tinygrad.dtype import DType
 from tinygrad.tensor import Tensor
+from tinygrad.uop.ops import UOp
+
+
+def input_view(buffer: Buffer, shape: tuple[int, ...], dtype: DType, offset: int) -> Tensor:
+  view = buffer.view(math.prod(shape) * dtype.itemsize, offset).ensure_allocated()
+  return Tensor(UOp.from_buffer(view, dtype)).reshape(shape)
 
 
 class BaseModelAdapter:
-  frame_copy_size: int
-  numpy_inputs: dict[str, np.ndarray]
-  _vision_input_names: list[str]
-
-  def __init__(self, jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=False):
+  def __init__(self, jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=False,
+               library_key=sunny_model_package.LEGACY_KEY):
     self.jits = jits
     self.DEV = model_device
     self.QUEUE_DEV = queue_device
     self.WARP_DEV = warp_device
     self.chestnut = chestnut
+    self.library_key = library_key
     self.cam_w = cam_w
     self.cam_h = cam_h
     self._combined_model_type = 'supercombo'
@@ -61,7 +68,7 @@ class BaseModelAdapter:
       return self.jits[(self.cam_w, self.cam_h)]
 
     warp_name = f'{"big_" if self.chestnut else ""}driving_warp_{self.cam_w}x{self.cam_h}_tinygrad.pkl'
-    warp = load_model(str(Path(BASEDIR) / "openpilot/sunnypilot/modeld_v2/models" / warp_name), cache=False)
+    warp = load_model(str(sunny_model_package.warp_directory(self.library_key) / warp_name))
     self.warp_frame_size = warp['input_specs']['input_frame'][0][1]
     return warp['run']
 
@@ -122,6 +129,9 @@ class LegacyModelAdapter(BaseModelAdapter):
     else:
       for key in bufs.keys():
         data = bufs[key].data if hasattr(bufs[key], 'data') else bufs[key]
+        if isinstance(bufs[key], np.ndarray):
+          self.full_frames[key] = Tensor(bufs[key], device=self.WARP_DEV).contiguous().realize()
+          continue
         ptr = np.frombuffer(data, dtype=np.uint8).ctypes.data
         yuv_size = self.frame_buf_params[key][3]
         cache_key = (key, ptr)
@@ -146,7 +156,7 @@ class LegacyModelAdapter(BaseModelAdapter):
 
 
 class NativeTinygradAdapter(BaseModelAdapter):
-  def __init__(self, *args, **kwargs):
+  def __init__(self, *args, sampled_frame_size=None, **kwargs):
     super().__init__(*args, **kwargs)
     self.is_native = True
     self.input_specs = self.jits['input_specs']
@@ -156,10 +166,10 @@ class NativeTinygradAdapter(BaseModelAdapter):
     self.state_pairs = {name: f'next_{name}' for name in self.input_shapes if f'next_{name}' in self.jits['metadata']['output_shapes']}
 
     stride, y_height, uv_height, _ = get_nv12_info(self.cam_w, self.cam_h)
-    self.frame_copy_size = stride * (y_height + uv_height)
+    self.frame_copy_size = sampled_frame_size or stride * (y_height + uv_height)
 
     self._vision_input_names = ['img', 'big_img']
-    self.vision_output_slices = pickle.loads(codecs.decode(self.jits['metadata']['metadata']['output_slices'].encode(), 'base64'))
+    self.vision_output_slices = _MetadataUnpickler(io.BytesIO(codecs.decode(self.jits['metadata']['metadata']['output_slices'].encode(), 'base64'))).load()
 
     self.warp_frame_size = self.frame_copy_size
     self._init_common()
@@ -169,17 +179,23 @@ class NativeTinygradAdapter(BaseModelAdapter):
 
     self.input_queues = {name: Tensor(np.zeros(shape, dtype=dtype), device=self.model_device).realize()
                          for name, (shape, dtype) in self.input_shapes.items() if name in self.state_pairs}
-    shapes = host_shapes({name: shape for name, (shape, _) in self.input_shapes.items()}, self.state_pairs)
+    shapes = {name: shape for name, (shape, _) in self.input_shapes.items() if name not in self.state_pairs and name != 'new_img'}
     offsets, packed = pack_layout(shapes, 0 if self.split else self.warp_frame_size)
     self.packed_input = np.zeros(packed, dtype=np.uint8)
     self.host = Tensor(self.packed_input, device='NPY')
-    self.numpy_inputs = {name: np.ndarray(shape, dtype=np.float32, buffer=self.packed_input, offset=offsets[name])
+    self.numpy_inputs = {name: np.ndarray(shape, dtype=np.uint8 if name == 'light_img' else np.float32,
+                                          buffer=self.packed_input, offset=offsets[name])
                          for name, shape in ({'tfm': (2, 3, 3)} | shapes).items()}
     self.frames = self.packed_input[offsets['frames']:].reshape(2, -1)
 
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in self.jits['output_specs'].items()}
+    for name, next_name in self.state_pairs.items():
+      state = self.input_queues[name]
+      self.outputs[next_name] = input_view(state._buffer(), state.shape, state.dtype, 0)
 
   def copy_frames(self, bufs):
+    if 'light_img' in self.numpy_inputs:
+      np.copyto(self.numpy_inputs['light_img'], bufs['light_img'], casting='no')
     for i, key in enumerate(self._vision_input_names):
       if key not in bufs:
         continue
@@ -204,13 +220,14 @@ class NativeTinygradAdapter(BaseModelAdapter):
 
   def run(self):
     self.run_model(host=self.host, **self.input_queues, **self.frame_inputs, output_buffers=self.outputs)
-    for name, next_name in self.state_pairs.items():
-      self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
     return self.outputs['outputs']
 
 
-def get_model_adapter(jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=False):
+def get_model_adapter(jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=False,
+                      library_key=sunny_model_package.LEGACY_KEY):
   if 'input_specs' in jits:
-    return NativeTinygradAdapter(jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=chestnut)
+    return NativeTinygradAdapter(jits, cam_w, cam_h, model_device, queue_device, warp_device,
+                                 chestnut=chestnut, library_key=library_key)
   else:
-    return LegacyModelAdapter(jits, cam_w, cam_h, model_device, queue_device, warp_device, chestnut=chestnut)
+    return LegacyModelAdapter(jits, cam_w, cam_h, model_device, queue_device, warp_device,
+                              chestnut=chestnut, library_key=library_key)

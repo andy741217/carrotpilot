@@ -2,17 +2,18 @@
 import numpy as np
 
 from openpilot.common.pid import PIDController
-from openpilot.common.hardware import HARDWARE
 
-# raise fan setpoint on tici/tizi to reduce noise
-# after raising LMH threshold in AGNOS 18.1 to prevent CPU throttling
-OFFSET = 0 if HARDWARE.get_device_type() == "mici" else 5
+C3_FAN_DEVICE_TYPES = frozenset(("tici", "tizi"))
 
 
 class FanController:
-  def __init__(self, rate: int) -> None:
+  def __init__(self, rate: int, device_type: str) -> None:
     self.last_ignition = False
-    self.controller = PIDController(k_p=0, k_i=4e-3, rate=rate)
+    self.c3_fan_profile = device_type in C3_FAN_DEVICE_TYPES
+    self.target_temp = 75 if self.c3_fan_profile else 70
+    # C3/C3X use the proven temperature feed-forward from c3-wip. Keep the
+    # current C4/mici controller unchanged.
+    self.controller = PIDController(k_p=0, k_i=4e-3, k_f=1 if self.c3_fan_profile else 0, rate=rate)
 
   def update(self, cur_temp: float, ignition: bool) -> int:
     self.controller.pos_limit = 100 if ignition else 30
@@ -23,6 +24,6 @@ class FanController:
     self.last_ignition = ignition
 
     return int(self.controller.update(
-                 error=(cur_temp - (75 + OFFSET)),  # temperature setpoint in C
-                 feedforward=np.interp(cur_temp, [60.0 + OFFSET, 100.0 + OFFSET], [0, 100])
+                 error=(cur_temp - self.target_temp),
+                 feedforward=np.interp(cur_temp, [60.0, 100.0], [0, 100])
               ))

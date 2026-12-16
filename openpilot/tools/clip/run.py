@@ -11,7 +11,6 @@ import itertools
 import numpy as np
 import tqdm
 from argparse import ArgumentParser
-from collections.abc import Callable
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -22,8 +21,7 @@ from openpilot.tools.lib.framereader import FrameReader, ffprobe
 from openpilot.selfdrive.test.process_replay.migration import migrate_all
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.common.utils import Timer
-from openpilot.cereal.visionipc import VisionStreamType
-from msgq.visionipc import VisionIpcServer
+from msgq.visionipc import VisionIpcServer, VisionStreamType
 
 FRAMERATE = 20
 DEMO_ROUTE, DEMO_START, DEMO_END = '5beb9b58bd12b691/0000010a--a51155e496', 90, 105
@@ -113,7 +111,7 @@ def load_logs_parallel(log_paths: list[str], fps: int = 20) -> list[dict]:
 
 def patch_submaster(message_chunks, ui_state):
   # Reset started_frame so alerts render correctly (recv_frame must be >= started_frame)
-  ui_state._started_frame = 0
+  ui_state.started_frame = 0
   ui_state.started_time = time.monotonic()
 
   def mock_update(timeout=None):
@@ -140,7 +138,7 @@ def iter_segment_frames(camera_paths, start_time, end_time, fps=20, use_qcam=Fal
   frames_per_seg = fps * 60
   start_frame, end_frame = int(start_time * fps), int(end_time * fps)
   current_seg: int = -1
-  get_frame: Callable[[int], np.ndarray] | None = None
+  seg_frames: FrameReader | np.ndarray | None = None
 
   for global_idx in range(start_frame, end_frame):
     seg_idx, local_idx = global_idx // frames_per_seg, global_idx % frames_per_seg
@@ -159,12 +157,12 @@ def iter_segment_frames(camera_paths, start_time, end_time, fps=20, use_qcam=Fal
         if result.returncode != 0:
           raise RuntimeError(f"ffmpeg failed: {result.stderr.decode()}")
         seg_frames = np.frombuffer(result.stdout, dtype=np.uint8).reshape(-1, w * h * 3 // 2)
-        get_frame = seg_frames.__getitem__
       else:
-        get_frame = FrameReader(path, pix_fmt="nv12").get
+        seg_frames = FrameReader(path, pix_fmt="nv12")
 
-    assert get_frame is not None
-    yield global_idx, get_frame(local_idx)
+    assert seg_frames is not None
+    frame = seg_frames[local_idx] if use_qcam else seg_frames.get(local_idx)
+    yield global_idx, frame
 
 
 class FrameQueue:
@@ -221,7 +219,7 @@ def load_route_metadata(route):
   params = Params()
   for entry in init_data.params.entries:
     try:
-      params.put(entry.key, params.cpp2python(entry.key, entry.value), block=True)
+      params.put(entry.key, params.cpp2python(entry.key, entry.value))
     except UnknownKeyName:
       pass
 
@@ -234,7 +232,7 @@ def load_route_metadata(route):
 
 
 def draw_text_box(text, x, y, size, gui_app, font, color=None, center=False):
-  import raylib_nb as rl
+  import pyray as rl
   from openpilot.system.ui.lib.text_measure import measure_text_cached
   box_color, text_color = rl.Color(0, 0, 0, 85), color or rl.WHITE
   text_size = measure_text_cached(font, text, size)
@@ -286,7 +284,7 @@ def clip(route: Route, output: str, start: int, end: int, headless: bool = True,
          title: str | None = None, show_metadata: bool = True, show_time: bool = True, use_qcam: bool = False):
   timer, duration = Timer(), end - start
 
-  import raylib_nb as rl
+  import pyray as rl
   if big:
     from openpilot.selfdrive.ui.onroad.augmented_road_view import AugmentedRoadView
   else:
@@ -314,15 +312,8 @@ def clip(route: Route, output: str, start: int, end: int, headless: bool = True,
     camera_paths = route.qcamera_paths() if use_qcam else route.camera_paths()
     frame_queue = FrameQueue(camera_paths, start, end, fps=FRAMERATE, use_qcam=use_qcam)
 
-    ecamera_paths = route.ecamera_paths() if not use_qcam else []
-    wide_frame_queue: FrameQueue | None = None
-    if any(p for p in ecamera_paths[seg_start:seg_end] if p):
-      wide_frame_queue = FrameQueue(ecamera_paths, start, end, fps=FRAMERATE)
-
     vipc = VisionIpcServer("camerad")
-    vipc.create_buffers(VisionStreamType.VISION_STREAM_NARROW_ROAD, 4, frame_queue.frame_w, frame_queue.frame_h)
-    if wide_frame_queue:
-      vipc.create_buffers(VisionStreamType.VISION_STREAM_WIDE_ROAD, 4, wide_frame_queue.frame_w, wide_frame_queue.frame_h)
+    vipc.create_buffers(VisionStreamType.VISION_STREAM_ROAD, 4, frame_queue.frame_w, frame_queue.frame_h)
     vipc.start_listener()
 
     patch_submaster(message_chunks, ui_state)
@@ -335,14 +326,11 @@ def clip(route: Route, output: str, start: int, end: int, headless: bool = True,
 
     frame_idx = 0
     with tqdm.tqdm(total=len(message_chunks), desc="Rendering", unit="frame") as pbar:
-      for should_render, _, _ in gui_app.render():
+      for should_render in gui_app.render():
         if frame_idx >= len(message_chunks):
           break
         _, frame_bytes = frame_queue.get()
-        vipc.send(VisionStreamType.VISION_STREAM_NARROW_ROAD, frame_bytes, frame_idx, int(frame_idx * 5e7), int(frame_idx * 5e7))
-        if wide_frame_queue:
-          _, wide_bytes = wide_frame_queue.get()
-          vipc.send(VisionStreamType.VISION_STREAM_WIDE_ROAD, wide_bytes, frame_idx, int(frame_idx * 5e7), int(frame_idx * 5e7))
+        vipc.send(VisionStreamType.VISION_STREAM_ROAD, frame_bytes, frame_idx, int(frame_idx * 5e7), int(frame_idx * 5e7))
         ui_state.update()
         if should_render:
           road_view.render()
@@ -352,8 +340,6 @@ def clip(route: Route, output: str, start: int, end: int, headless: bool = True,
     timer.lap("render")
 
     frame_queue.stop()
-    if wide_frame_queue:
-      wide_frame_queue.stop()
     gui_app.close()
     timer.lap("ffmpeg")
 

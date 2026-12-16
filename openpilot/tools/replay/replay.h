@@ -16,8 +16,8 @@
 
 enum REPLAY_FLAGS {
   REPLAY_FLAG_NONE = 0x0000,
-  REPLAY_FLAG_CABIN_CAMERA = 0x0002,
-  REPLAY_FLAG_WIDE_ROAD = 0x0004,
+  REPLAY_FLAG_DCAM = 0x0002,
+  REPLAY_FLAG_ECAM = 0x0004,
   REPLAY_FLAG_NO_LOOP = 0x0010,
   REPLAY_FLAG_NO_FILE_CACHE = 0x0020,
   REPLAY_FLAG_QCAMERA = 0x0040,
@@ -101,14 +101,13 @@ private:
   std::atomic<bool> exit_ = false;
   std::atomic<bool> interrupt_requested_ = false;
   bool events_ready_ = false;
-  std::time_t route_date_time_ = 0;
+  std::time_t route_date_time_;
   uint64_t route_start_ts_ = 0;
   std::atomic<uint64_t> cur_mono_time_ = 0;
   cereal::Event::Which cur_which_ = cereal::Event::Which::INIT_DATA;
   double min_seconds_ = 0;
   double max_seconds_ = 0;
   SubMaster *sm_ = nullptr;
-  std::vector<const char *> active_services_;
   std::unique_ptr<PubMaster> pm_;
   std::vector<const char*> sockets_;
   std::unique_ptr<CameraServer> camera_server_;

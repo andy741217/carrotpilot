@@ -127,7 +127,7 @@ void CameraWidget::paint() {
   }
 
   VideoPlacement placement = videoPlacement(rect_, frameAspectRatio(), settings.crop_video);
-  if (active_stream_type_ == VISION_STREAM_CABIN) {
+  if (active_stream_type_ == VISION_STREAM_DRIVER) {
     // mirror cabin camera horizontally
     std::swap(placement.uv0.x, placement.uv1.x);
   }

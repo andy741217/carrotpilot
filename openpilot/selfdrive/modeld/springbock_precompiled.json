@@ -1,0 +1,31 @@
+{
+  "protocol": 1,
+  "format": "comma-generic-onnx",
+  "serialization": "persistent-buffer-v1",
+  "gpu_arch": "gfx1200",
+  "frame_skip": 4,
+  "camera_resolutions": [
+    [
+      1928,
+      1208
+    ],
+    [
+      1344,
+      760
+    ]
+  ],
+  "model_sha256": "165e00a350b6361bf8fb06c296fb8e5f1f5b65464b48836bb88080f32d2b1ed0",
+  "model_checkpoint": "f22e06e5-3b3f-48d2-a6b9-2f32dc20e707/56320/96459b27-133d-440c-9c50-3eb0f95bcb58/32768",
+  "source_commit": "83fa09bf8b2979aed56d5e638e4a0d2d3c0aadb8",
+  "tinygrad_commit": "9ae5c0bd3d41b172e156ad3298b7be17d9321afe",
+  "pickle": {
+    "url": "big_driving_tinygrad.pkl",
+    "size": 764648487,
+    "sha256": "165e00a350b6361bf8fb06c296fb8e5f1f5b65464b48836bb88080f32d2b1ed0"
+  },
+  "runtime": {
+    "url": "precompiled-runtime.tar.gz",
+    "size": 3001284,
+    "sha256": "f0660608e381557aa51103b8cc4c3058826caac87da707f9c830a2bd6e3cd5bf"
+  }
+}

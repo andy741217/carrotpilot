@@ -1,17 +1,13 @@
-#!/usr/bin/env python3
-
 import os
 import copy
 import random
 import time
-import unittest
+import pytest
 from collections import defaultdict
 from pprint import pprint
 
-from openpilot.common.test import OpenpilotTestCase
 import openpilot.cereal.messaging as messaging
-from openpilot.cereal import log
-from opendbc.car.structs import car
+from openpilot.cereal import car, log
 from opendbc.car.can_definitions import CanData
 from openpilot.common.utils import retry
 from openpilot.common.params import Params
@@ -20,24 +16,17 @@ from openpilot.selfdrive.pandad import can_list_to_can_capnp
 from openpilot.selfdrive.test.helpers import with_processes
 
 
-def publish_device_state(pm, started):
-  msg = messaging.new_message('deviceState')
-  msg.deviceState.started = started
-  pm.send('deviceState', msg)
-
 @retry(attempts=3)
 def setup_pandad():
   params = Params()
   params.clear_all()
+  params.put_bool("IsOnroad", False)
 
-  pm = messaging.PubMaster(['deviceState'])
   sm = messaging.SubMaster(['pandaStates'])
-  publish_device_state(pm, False)
   with Timeout(90, "pandad didn't start"):
     while sm.recv_frame['pandaStates'] < 1 or len(sm['pandaStates']) == 0 or \
         any(ps.pandaType == log.PandaState.PandaType.unknown for ps in sm['pandaStates']):
-      publish_device_state(pm, False)
-      sm.update(100)
+      sm.update(1000)
 
   # pandad safety setting relies on these params
   cp = car.CarParams.new_message()
@@ -46,15 +35,14 @@ def setup_pandad():
   safety_config.safetyModel = car.CarParams.SafetyModel.allOutput
   cp.safetyConfigs = [safety_config]
 
-  params.put_bool("FirmwareQueryDone", True, block=True)
-  params.put_bool("ControlsReady", True, block=True)
-  params.put("CarParams", cp.to_bytes(), block=True)
+  params.put_bool("IsOnroad", True)
+  params.put_bool("FirmwareQueryDone", True)
+  params.put_bool("ControlsReady", True)
+  params.put("CarParams", cp.to_bytes())
 
-  publish_device_state(pm, True)
   with Timeout(90, "pandad didn't set safety mode"):
     while any(ps.safetyModel != car.CarParams.SafetyModel.allOutput for ps in sm['pandaStates']):
-      publish_device_state(pm, True)
-      sm.update(100)
+      sm.update(1000)
 
 def send_random_can_messages(sendcan, count):
   sent_msgs = defaultdict(set)
@@ -72,8 +60,8 @@ def send_random_can_messages(sendcan, count):
   return sent_msgs
 
 
-class TestBoarddLoopback(OpenpilotTestCase):
-  COMMA_HARDWARE_TEST = True
+@pytest.mark.tici
+class TestBoarddLoopback:
   @classmethod
   def setup_class(cls):
     os.environ['STARTED'] = '1'
@@ -117,7 +105,3 @@ class TestBoarddLoopback(OpenpilotTestCase):
       pprint(sm['pandaStates'])  # may drop messages due to RX buffer overflow
       for bus in sent_loopback.keys():
         assert not len(sent_loopback[bus]), f"loop {i}: bus {bus} missing {len(sent_loopback[bus])} out of {sent_total[bus]} messages"
-
-
-if __name__ == "__main__":
-  unittest.main()

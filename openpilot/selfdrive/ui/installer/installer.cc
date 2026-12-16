@@ -1,12 +1,17 @@
 #include <array>
 #include <cassert>
+#include <cstdio>
 #include <fstream>
 #include <map>
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include "common/swaglog.h"
 #include "common/util.h"
-#include "common/hardware/hw.h"
-#include "raylib.h"
+#include "system/hardware/hw.h"
+#include "third_party/raylib/include/raylib.h"
 
 int freshClone();
 int cachedFetch(const std::string &cache);
@@ -24,6 +29,7 @@ const std::string BRANCH_STR = get_str(BRANCH "?                                
 
 #define GIT_SSH_URL "git@github.com:commaai/openpilot.git"
 #define CONTINUE_PATH "/data/continue.sh"
+#define CONTINUE_NEW_PATH "/data/continue.sh.new"
 
 const std::string INSTALL_PATH = "/data/openpilot";
 const std::string VALID_CACHE_PATH = "/data/.openpilot_cache";
@@ -32,14 +38,14 @@ const std::string VALID_CACHE_PATH = "/data/.openpilot_cache";
 
 const int FONT_SIZE = 160;
 
-extern const uint8_t str_continue[] asm("_binary_openpilot_selfdrive_ui_installer_continue_openpilot_sh_start");
-extern const uint8_t str_continue_end[] asm("_binary_openpilot_selfdrive_ui_installer_continue_openpilot_sh_end");
-extern const uint8_t inter_ttf[] asm("_binary_openpilot_selfdrive_ui_installer_inter_ascii_ttf_start");
-extern const uint8_t inter_ttf_end[] asm("_binary_openpilot_selfdrive_ui_installer_inter_ascii_ttf_end");
-extern const uint8_t inter_light_ttf[] asm("_binary_openpilot_selfdrive_assets_fonts_Inter_Light_ttf_start");
-extern const uint8_t inter_light_ttf_end[] asm("_binary_openpilot_selfdrive_assets_fonts_Inter_Light_ttf_end");
-extern const uint8_t inter_bold_ttf[] asm("_binary_openpilot_selfdrive_assets_fonts_Inter_Bold_ttf_start");
-extern const uint8_t inter_bold_ttf_end[] asm("_binary_openpilot_selfdrive_assets_fonts_Inter_Bold_ttf_end");
+extern const uint8_t str_continue[] asm("_binary_selfdrive_ui_installer_continue_openpilot_sh_start");
+extern const uint8_t str_continue_end[] asm("_binary_selfdrive_ui_installer_continue_openpilot_sh_end");
+extern const uint8_t inter_ttf[] asm("_binary_selfdrive_ui_installer_inter_ascii_ttf_start");
+extern const uint8_t inter_ttf_end[] asm("_binary_selfdrive_ui_installer_inter_ascii_ttf_end");
+extern const uint8_t inter_light_ttf[] asm("_binary_selfdrive_assets_fonts_Inter_Light_ttf_start");
+extern const uint8_t inter_light_ttf_end[] asm("_binary_selfdrive_assets_fonts_Inter_Light_ttf_end");
+extern const uint8_t inter_bold_ttf[] asm("_binary_selfdrive_assets_fonts_Inter_Bold_ttf_start");
+extern const uint8_t inter_bold_ttf_end[] asm("_binary_selfdrive_assets_fonts_Inter_Bold_ttf_end");
 
 Font font_inter;
 Font font_roman;
@@ -124,7 +130,6 @@ int doInstall() {
 
   // cleanup previous install attempts
   run("rm -rf " TMP_INSTALL_PATH);
-  setenv("GIT_LFS_SKIP_SMUDGE", "1", 1);
 
   // do the install
   if (util::file_exists(INSTALL_PATH) && util::file_exists(VALID_CACHE_PATH)) {
@@ -145,7 +150,6 @@ int cachedFetch(const std::string &cache) {
   LOGD("Fetching with cache: %s", cache.c_str());
 
   run(util::string_format("cp -rp %s %s", cache.c_str(), TMP_INSTALL_PATH).c_str());
-  run(util::string_format("cd %s && git remote set-url origin %s", TMP_INSTALL_PATH, GIT_URL.c_str()).c_str());
   run(util::string_format("cd %s && git remote set-branches --add origin %s", TMP_INSTALL_PATH, migrated_branch.c_str()).c_str());
 
   renderProgress(10);
@@ -156,9 +160,9 @@ int cachedFetch(const std::string &cache) {
 int executeGitCommand(const std::string &cmd) {
   static const std::array stages = {
     // prefix, weight in percentage
-    std::pair{"Receiving objects: ", 73},
+    std::pair{"Receiving objects: ", 91},
     std::pair{"Resolving deltas: ", 2},
-    std::pair{"Updating files: ", 5},
+    std::pair{"Updating files: ", 7},
   };
 
   FILE *pipe = popen(cmd.c_str(), "r");
@@ -188,16 +192,14 @@ void cloneFinished(int exitCode) {
   LOGD("git finished with %d", exitCode);
   assert(exitCode == 0);
 
+  renderProgress(100);
+
   // ensure correct branch is checked out
   int err = chdir(TMP_INSTALL_PATH);
   assert(err == 0);
   run(("git checkout " + migrated_branch).c_str());
   run(("git reset --hard origin/" + migrated_branch).c_str());
   run("git submodule update --init");
-  if (!util::check_output("git ls-files ':(attr:filter=lfs)'").empty()) {
-    run(util::file_exists("tools/lfs.sh") ? "./tools/lfs.sh pull" : "git lfs pull");
-  }
-  renderProgress(100);
 
   // move into place
   run(("rm -f " + VALID_CACHE_PATH).c_str());
@@ -212,7 +214,6 @@ void cloneFinished(int exitCode) {
   std::map<std::string, std::string> params = {
     {"SshEnabled", "1"},
     {"RecordFrontLock", "1"},
-    {"AlwaysOnDMLock", "1"},
     {"GithubSshKeys", ssh_keys},
   };
   for (const auto& [key, value] : params) {
@@ -227,16 +228,24 @@ void cloneFinished(int exitCode) {
 #endif
 
   // write continue.sh
-  FILE *of = fopen("/data/continue.sh.new", "wb");
+  FILE *of = fopen(CONTINUE_NEW_PATH, "wb");
   assert(of != NULL);
 
   size_t num = str_continue_end - str_continue;
   size_t num_written = fwrite(str_continue, 1, num, of);
   assert(num == num_written);
-  fclose(of);
+  assert(fflush(of) == 0);
+  assert(fchmod(fileno(of), 0755) == 0);
+  assert(fsync(fileno(of)) == 0);
+  assert(fclose(of) == 0);
+  assert(rename(CONTINUE_NEW_PATH, CONTINUE_PATH) == 0);
 
-  run("chmod +x /data/continue.sh.new");
-  run("mv /data/continue.sh.new " CONTINUE_PATH);
+  // Persist the rename before waiting for the newly installed UI. Otherwise a
+  // reset at this point can leave only continue.sh.new and boot back to setup.
+  int data_dir_fd = open("/data", O_RDONLY | O_DIRECTORY);
+  assert(data_dir_fd >= 0);
+  assert(fsync(data_dir_fd) == 0);
+  assert(close(data_dir_fd) == 0);
 
   // wait for the installed software's UI to take over
   finishInstall();

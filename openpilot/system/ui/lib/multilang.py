@@ -2,24 +2,20 @@ from importlib.resources import files
 import json
 import os
 import re
-from typing import TYPE_CHECKING
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.swaglog import cloudlog
 
-if TYPE_CHECKING:
+try:
   from openpilot.common.params import Params
-else:
-  try:
-    from openpilot.common.params import Params
-  except (ImportError, OSError):
-    Params = None
+except ImportError:
+  Params = None
 
-SYSTEM_UI_DIR = os.path.join(BASEDIR, "openpilot/system", "ui")
+SYSTEM_UI_DIR = os.path.join(BASEDIR, "openpilot", "system", "ui")
 UI_DIR = files("openpilot.selfdrive.ui")
 TRANSLATIONS_DIR = UI_DIR.joinpath("translations")
 LANGUAGES_FILE = TRANSLATIONS_DIR.joinpath("languages.json")
 
-FONT_FALLBACK_LANGUAGES = [
+UNIFONT_LANGUAGES = [
   "th",
   "zh-CHT",
   "zh-CHS",
@@ -36,7 +32,6 @@ PLURAL_SELECTORS = {
   'es': lambda n: 0 if n == 1 else 1,
   'tr': lambda n: 0 if n == 1 else 1,
   'uk': lambda n: 0 if n % 10 == 1 and n % 100 != 11 else (1 if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14 else 2),
-  'ro': lambda n: 0 if n == 1 else (1 if n == 0 or 0 < n % 100 < 20 else 2),
   'th': lambda n: 0,
   'zh-CHT': lambda n: 0,
   'zh-CHS': lambda n: 0,
@@ -98,8 +93,7 @@ def load_translations(path) -> tuple[dict[str, str], dict[str, list[str]]]:
         max_idx = max(msgstr_plurals.keys()) if msgstr_plurals else 0
         plurals[msgid] = [msgstr_plurals.get(i, '') for i in range(max_idx + 1)]
       else:
-        if msgstr:
-          translations[msgid] = msgstr
+        translations[msgid] = msgstr
     msgid = msgid_plural = msgstr = ""
     msgstr_plurals = {}
     field = None
@@ -166,8 +160,9 @@ class Multilang:
   def language(self) -> str:
     return self._language
 
-  def requires_font_fallback(self) -> bool:
-    return self._language in FONT_FALLBACK_LANGUAGES
+  def requires_unifont(self) -> bool:
+    """Certain languages require unifont to render their glyphs."""
+    return self._language in UNIFONT_LANGUAGES
 
   def setup(self):
     try:
@@ -181,7 +176,7 @@ class Multilang:
       self._plurals = {}
 
   def change_language(self, language_code: str) -> None:
-    self._params.put("LanguageSetting", language_code, block=True)
+    self._params.put("LanguageSetting", language_code)
     self._language = language_code
     self.setup()
 

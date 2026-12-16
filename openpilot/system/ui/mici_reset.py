@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-import subprocess
+import os
 import sys
 import time
 import threading
 from enum import IntEnum
 
-import raylib_nb as rl
+import pyray as rl
 
-from openpilot.common.hardware import HARDWARE, PC
+from openpilot.system.hardware import HARDWARE, PC
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets.scroller import Scroller
 from openpilot.system.ui.mici_setup import GreyBigButton, FailedPage
@@ -105,12 +105,12 @@ class Reset(Scroller):
       return
 
     # Removing data and formatting
-    rm = subprocess.run("sudo rm -rf /data/*", shell=True).returncode
-    subprocess.run(f"sudo umount {USERDATA}", shell=True)
-    fmt = subprocess.run(f"yes | sudo mkfs.ext4 {USERDATA}", shell=True).returncode
+    rm = os.system("sudo rm -rf /data/*")
+    os.system(f"sudo umount {USERDATA}")
+    fmt = os.system(f"yes | sudo mkfs.ext4 {USERDATA}")
 
     if rm == 0 or fmt == 0:
-      subprocess.run("sudo reboot", shell=True)
+      os.system("sudo reboot")
     else:
       self._reset_failed = True
 
@@ -131,7 +131,7 @@ class Reset(Scroller):
       self._previous_active_widget = active_widget
       self._timeout_st = time.monotonic()
     elif self._mode != ResetMode.RECOVER and active_widget != self._resetting_page and (time.monotonic() - self._timeout_st) > TIMEOUT:
-      sys.exit(0)
+      exit(0)
 
 
 def main():

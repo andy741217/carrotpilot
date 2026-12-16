@@ -1,17 +1,24 @@
-* text=auto eol=lf
+* text=auto -filter
 
-# to move existing files into LFS:
-# git add --renormalize .
-*.onnx filter=lfs diff=lfs merge=lfs -text
-openpilot/selfdrive/modeld/models/big_*_tinygrad.pkl filter=lfs diff=lfs merge=lfs -text
-openpilot/sunnypilot/modeld_v2/models/*.pkl filter=lfs diff=lfs merge=lfs -text
-*.svg filter=lfs diff=lfs merge=lfs -text
-*.png filter=lfs diff=lfs merge=lfs -text
-*.gif filter=lfs diff=lfs merge=lfs -text
-*.ttf filter=lfs diff=lfs merge=lfs -text
-*.otf filter=lfs diff=lfs merge=lfs -text
-*.wav filter=lfs diff=lfs merge=lfs -text
-*.npz filter=lfs diff=lfs merge=lfs -text
+# Offline bootstrap payloads must match Linux image bytes on every workstation.
+tools/jetlink/*.py text eol=lf
 
-openpilot/selfdrive/car/tests/test_models_segs.txt filter=lfs diff=lfs merge=lfs -text
-openpilot/common/hardware/comma/updater filter=lfs diff=lfs merge=lfs -text
+# Store bundled artifacts as ordinary Git blobs, without LFS bandwidth usage.
+# Keep their exact bytes on every platform. Larger external models stay on NAS.
+*.onnx -diff -merge -text
+openpilot/system/hardware/tici/updater -diff -merge -text
+
+# Image / font / sound types are shipped as REAL blobs in this fork. Declaring
+# them as LFS while the committed blob is real content made git-lfs report
+# phantom "modified" files ("Encountered files that should have been pointers,
+# but weren't") and blocked git pull on agnos. So they are NOT LFS by type.
+# -text also keeps them out of EOL renormalization.
+*.svg -filter -diff -merge -text
+*.png -filter -diff -merge -text
+*.gif -filter -diff -merge -text
+*.ttf -filter -diff -merge -text
+*.otf -filter -diff -merge -text
+*.wav -filter -diff -merge -text
+
+# Pinned PEAK source hashes must be identical on Windows and Linux.
+tools/jetlink/peak_usb/* text eol=lf

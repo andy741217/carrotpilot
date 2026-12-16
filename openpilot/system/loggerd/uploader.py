@@ -11,11 +11,11 @@ from collections.abc import Iterator
 
 from openpilot.cereal import log
 import openpilot.cereal.messaging as messaging
-from openpilot.common.api import Api
+from openpilot.common.api import Api, comma_connect_enabled
 from openpilot.common.utils import get_upload_stream
 from openpilot.common.params import Params
 from openpilot.common.realtime import set_core_affinity
-from openpilot.common.hardware.hw import Paths
+from openpilot.system.hardware.hw import Paths
 from openpilot.system.loggerd.xattr_cache import getxattr, setxattr
 from openpilot.common.swaglog import cloudlog
 
@@ -46,7 +46,9 @@ class FakeResponse:
 
 
 def get_directory_sort(d: str) -> list[str]:
-  return [s.rjust(10, '0') for s in d.rsplit('--', 1)]
+  # ensure old format is sorted sooner
+  o = ["0", ] if d.startswith("2024-") else ["1", ]
+  return o + [s.rjust(10, '0') for s in d.rsplit('--', 1)]
 
 def listdir_by_creation(d: str) -> list[str]:
   if not os.path.isdir(d):
@@ -84,6 +86,8 @@ class Uploader:
 
     self.immediate_folders = ["crash/", "boot/"]
     self.immediate_priority = {"qlog": 0, "qlog.zst": 0, "qcamera.ts": 1}
+    #if (self.params.get_int("EnableConnect") == 2):
+    #  self.immediate_priority.update({"rlog": 0, "rlog.zst": 0})
 
   def list_upload_files(self, metered: bool) -> Iterator[tuple[str, str, str]]:
     r = self.params.get("AthenadRecentlyViewedRoutes")
@@ -225,6 +229,9 @@ class Uploader:
 
 
 def main(exit_event: threading.Event | None = None) -> None:
+  if not comma_connect_enabled():
+    return
+
   if exit_event is None:
     exit_event = threading.Event()
 

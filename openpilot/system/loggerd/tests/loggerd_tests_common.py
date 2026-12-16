@@ -1,14 +1,12 @@
 import os
 import random
 from pathlib import Path
-from unittest import mock
 
 
-from openpilot.common.test import OpenpilotTestCase
 import openpilot.system.loggerd.deleter as deleter
 import openpilot.system.loggerd.uploader as uploader
 from openpilot.common.params import Params
-from openpilot.common.hardware.hw import Paths
+from openpilot.system.hardware.hw import Paths
 from openpilot.system.loggerd.xattr_cache import setxattr
 
 
@@ -55,7 +53,7 @@ class MockApiIgnore:
   def get_token(self):
     return "fake-token"
 
-class UploaderTestCase(OpenpilotTestCase):
+class UploaderTestCase:
   f_type = "UNKNOWN"
 
   root: Path
@@ -65,10 +63,10 @@ class UploaderTestCase(OpenpilotTestCase):
   seg_dir: str
 
   def set_ignore(self):
-    self.enterContext(mock.patch.object(uploader, "Api", MockApiIgnore))
+    uploader.Api = MockApiIgnore
 
   def setup_method(self):
-    self.enterContext(mock.patch.object(uploader, "Api", MockApi))
+    uploader.Api = MockApi
     uploader.fake_upload = True
     uploader.force_wifi = True
     uploader.allow_sleep = False
@@ -78,8 +76,8 @@ class UploaderTestCase(OpenpilotTestCase):
     self.seg_dir = self.seg_format.format(self.seg_num)
 
     self.params = Params()
-    self.params.put("IsOffroad", True, block=True)
-    self.params.put("DongleId", "0000000000000000", block=True)
+    self.params.put("IsOffroad", True)
+    self.params.put("DongleId", "0000000000000000")
 
   def make_file_with_data(self, f_dir: str, fn: str, size_mb: float = .1, lock: bool = False,
                           upload_xattr: bytes | None = None, preserve_xattr: bytes | None = None) -> Path:

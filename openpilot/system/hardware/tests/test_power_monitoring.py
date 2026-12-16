@@ -1,8 +1,8 @@
-from openpilot.common.parameterized import parameterized
-from openpilot.common.test import OpenpilotTestCase
+import pytest
+
 from openpilot.common.params import Params
 from openpilot.system.hardware.power_monitoring import PowerMonitoring, CAR_BATTERY_CAPACITY_uWh, \
-  CAR_CHARGING_RATE_W, VBATT_PAUSE_CHARGING, DELAY_SHUTDOWN_TIME_S, MAX_TIME_OFFROAD_S
+                                                CAR_CHARGING_RATE_W, VBATT_PAUSE_CHARGING, DELAY_SHUTDOWN_TIME_S
 
 # Create fake time
 ssb = 0.
@@ -10,10 +10,6 @@ def mock_time_monotonic():
   global ssb
   ssb += 1.
   return ssb
-
-def set_mock_time(value):
-  global ssb
-  ssb = value
 
 TEST_DURATION_S = 50
 GOOD_VOLTAGE = 12 * 1e3
@@ -26,16 +22,20 @@ def pm_patch(mocker, name, value, constant=False):
     mocker.patch(f"openpilot.system.hardware.power_monitoring.{name}", return_value=value)
 
 
-class TestPowerMonitoring(OpenpilotTestCase):
+@pytest.fixture(autouse=True)
+def mock_time(mocker):
+  mocker.patch("time.monotonic", mock_time_monotonic)
+
+
+class TestPowerMonitoring:
   def setup_method(self):
-    self._fixture("mocker").patch("time.monotonic", mock_time_monotonic)
     self.params = Params()
 
   # Test to see that it doesn't do anything when pandaState is None
   def test_panda_state_present(self):
     pm = PowerMonitoring()
     for _ in range(10):
-      pm.calculate(None, False)
+      pm.calculate(None, None)
     assert pm.get_power_used() == 0
     assert pm.get_car_battery_capacity() == (CAR_BATTERY_CAPACITY_uWh / 10)
 
@@ -110,9 +110,10 @@ class TestPowerMonitoring(OpenpilotTestCase):
     pm.car_battery_capacity_uWh = CAR_BATTERY_CAPACITY_uWh
     start_time = ssb
     ignition = False
-    set_mock_time(start_time + MOCKED_MAX_OFFROAD_TIME - 1)
-    assert not pm.should_shutdown(ignition, True, start_time, False)
-    set_mock_time(start_time + MOCKED_MAX_OFFROAD_TIME)
+    while ssb <= start_time + MOCKED_MAX_OFFROAD_TIME:
+      pm.calculate(GOOD_VOLTAGE, ignition)
+      if (ssb - start_time) % 1000 == 0 and ssb < start_time + MOCKED_MAX_OFFROAD_TIME:
+        assert not pm.should_shutdown(ignition, True, start_time, False)
     assert pm.should_shutdown(ignition, True, start_time, False)
 
   def test_car_voltage(self, mocker):
@@ -138,7 +139,7 @@ class TestPowerMonitoring(OpenpilotTestCase):
   def test_disable_power_down(self, mocker):
     POWER_DRAW = 0 # To stop shutting down for other reasons
     TEST_TIME = 100
-    self.params.put_bool("DisablePowerDown", True, block=True)
+    self.params.put_bool("DisablePowerDown", True)
     pm_patch(mocker, "HARDWARE.get_current_power_draw", POWER_DRAW)
     pm = PowerMonitoring()
     pm.car_battery_capacity_uWh = CAR_BATTERY_CAPACITY_uWh
@@ -187,45 +188,12 @@ class TestPowerMonitoring(OpenpilotTestCase):
     started_seen = True
     pm.calculate(VOLTAGE_BELOW_PAUSE_CHARGING, ignition)
 
-    set_mock_time(offroad_timestamp + DELAY_SHUTDOWN_TIME_S - 1)
-    assert not pm.should_shutdown(ignition, in_car, offroad_timestamp, started_seen), \
-                     f"Should not shutdown before {DELAY_SHUTDOWN_TIME_S} seconds offroad time"
-    set_mock_time(offroad_timestamp + DELAY_SHUTDOWN_TIME_S)
+    while ssb < offroad_timestamp + DELAY_SHUTDOWN_TIME_S:
+      assert not pm.should_shutdown(ignition, in_car,
+                                          offroad_timestamp,
+                                          started_seen), \
+                       f"Should not shutdown before {DELAY_SHUTDOWN_TIME_S} seconds offroad time"
     assert pm.should_shutdown(ignition, in_car,
                                        offroad_timestamp,
                                        started_seen), \
                     f"Should shutdown after {DELAY_SHUTDOWN_TIME_S} seconds offroad time"
-
-  @parameterized.expand(
-    [
-      # No max time set - fallback to default (30 hours)
-      (None, 0, False),
-      (None, MAX_TIME_OFFROAD_S + 1, True),  # exceeds 30h (1800+ mins)
-
-      # Valid max time values (in minutes)
-      (60, 59, False),  # under limit
-      (60, 120, True),  # over limit
-      (10, 8, False),  # under limit
-      (10, 11, True),  # over limit
-
-      # Edge case: max time is zero → no limit enforced
-      (0, 0, False),
-      (0, 400, False),
-
-      # Invalid max time formats or negative values → fallback to 30 hours
-      (-100, 100, False),  # should fallback to 30h
-      (-1, MAX_TIME_OFFROAD_S + 1, True),  # should fallback to 30h, and exceed it
-    ]
-  )
-  def test_max_time_offroad_exceeded(self, max_time_offroad, offroad_time_min, expected_result):
-    # Set the parameter if provided
-    if max_time_offroad is not None:
-      self.params.put("MaxTimeOffroad", max_time_offroad, block=True)
-
-    # Convert offroad time from minutes to seconds
-    offroad_time_s = offroad_time_min * 60
-
-    pm = PowerMonitoring()
-    result = pm.max_time_offroad_exceeded(offroad_time_s)
-
-    assert result == expected_result

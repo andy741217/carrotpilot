@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import sys
+import os
 import argparse
 import threading
 import numpy as np
@@ -8,7 +8,7 @@ from inputs import UnpluggedError, get_gamepad
 from openpilot.cereal import messaging
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
-from openpilot.common.hardware import HARDWARE, PC
+from openpilot.system.hardware import HARDWARE
 from openpilot.tools.lib.kbhit import KBHit
 
 EXPO = 0.4
@@ -110,7 +110,7 @@ def send_thread(joystick):
 
 
 def joystick_control_thread(joystick):
-  Params().put_bool('JoystickDebugMode', True, block=True)
+  Params().put_bool('JoystickDebugMode', True)
   threading.Thread(target=send_thread, args=(joystick,), daemon=True).start()
   while True:
     joystick.update()
@@ -128,9 +128,9 @@ if __name__ == '__main__':
   parser.add_argument('--keyboard', action='store_true', help='Use your keyboard instead of a joystick')
   args = parser.parse_args()
 
-  if not PC and not Params().get_bool("IsOffroad"):
+  if not Params().get_bool("IsOffroad") and "ZMQ" not in os.environ:
     print("The car must be off before running joystick_control.")
-    sys.exit()
+    exit()
 
   print()
   if args.keyboard:
@@ -140,7 +140,7 @@ if __name__ == '__main__':
     print('- `R`: Resets axes')
     print('- `C`: Cancel cruise control')
   else:
-    print('Using joystick, make sure to run openpilot/system/webrtc/bridge.py if running over the network!')
+    print('Using joystick, make sure to run cereal/messaging/bridge on your device if running over the network!')
     print('If not running on a comma device, the mapping may need to be adjusted.')
 
   joystick = Keyboard() if args.keyboard else Joystick()

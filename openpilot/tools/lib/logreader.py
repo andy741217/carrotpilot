@@ -22,8 +22,6 @@ from openpilot.tools.lib.file_sources import comma_api_source, internal_source, 
 from openpilot.tools.lib.route import SegmentRange, FileName
 from openpilot.tools.lib.log_time_series import msgs_to_time_series
 
-from openpilot.sunnypilot.tools.lib.sunnypilot_car_segments import sunnypilot_car_segments_source
-
 LogMessage = type[capnp._DynamicStructReader]
 LogIterable = Iterable[LogMessage]
 RawLogIterable = Iterable[bytes]
@@ -52,7 +50,7 @@ def decompress_stream(data: bytes):
 
 
 class CachedEventReader:
-  __slots__ = ('_enum', '_evt')
+  __slots__ = ('_evt', '_enum')
 
   def __init__(self, evt: capnp._DynamicStructReader, _enum: str | None = None):
     """All capnp attribute accesses are expensive, and which() is often called multiple times"""
@@ -186,7 +184,7 @@ def auto_source(identifier: str, sources: list[Source], default_mode: ReadMode) 
           raise FileNotFoundError(f"Did not find {fn} for seg idxs {needed_seg_idxs} of {sr.route_name}")
 
       except Exception as e:
-        exceptions[getattr(source, '__name__', repr(source))] = e
+        exceptions[source.__name__] = e
 
     if fn == try_fns[0]:
       missing_logs = len(needed_seg_idxs)
@@ -248,7 +246,7 @@ class LogReader:
   def __init__(self, identifier: str | list[str], default_mode: ReadMode = ReadMode.RLOG,
                sources: list[Source] | None = None, sort_by_time=False, only_union_types=False):
     if sources is None:
-      sources = [internal_source, comma_api_source, openpilotci_source, comma_car_segments_source, sunnypilot_car_segments_source]
+      sources = [internal_source, comma_api_source, openpilotci_source, comma_car_segments_source]
 
     self.default_mode = default_mode
     self.sources = sources

@@ -22,6 +22,13 @@
 
 // ************** low level camera helpers ****************
 
+int get_bps_blob_index(const SensorInfo *sensor) {
+  if (sensor->image_sensor == cereal::FrameData::ImageSensor::AR0231) {
+    return 2;
+  }
+  return sensor->num();
+}
+
 int do_cam_control(int fd, int op_code, void *handle, int size) {
   struct cam_control camcontrol = {0};
   camcontrol.op_code = op_code;
@@ -93,12 +100,13 @@ void *alloc_w_mmu_hdl(int video0_fd, int len, uint32_t *handle, int align, int f
   mem_mgr_alloc_cmd.align = align;
   mem_mgr_alloc_cmd.flags = flags;
   mem_mgr_alloc_cmd.num_hdl = 0;
-  // -1 is the only invalid IOMMU handle: the kernel makes them (context bank index << 16) | 16 random bits, and the
-  // ISP's bank is index 0, so its handle is 0 on 1 boot in 65536
-  for (int hdl : {mmu_hdl, mmu_hdl2}) {
-    if (hdl != -1) {
-      mem_mgr_alloc_cmd.mmu_hdls[mem_mgr_alloc_cmd.num_hdl++] = hdl;
-    }
+  if (mmu_hdl != 0) {
+    mem_mgr_alloc_cmd.mmu_hdls[0] = mmu_hdl;
+    mem_mgr_alloc_cmd.num_hdl++;
+  }
+  if (mmu_hdl2 != 0) {
+    mem_mgr_alloc_cmd.mmu_hdls[1] = mmu_hdl2;
+    mem_mgr_alloc_cmd.num_hdl++;
   }
 
   do_cam_control(video0_fd, CAM_REQ_MGR_ALLOC_BUF, &mem_mgr_alloc_cmd, sizeof(mem_mgr_alloc_cmd));
@@ -239,6 +247,7 @@ SpectraCamera::SpectraCamera(SpectraMaster *master, const CameraConfig &config)
 }
 
 SpectraCamera::~SpectraCamera() {
+  frame_wait.reset();
   if (open) {
     camera_close();
   }
@@ -608,7 +617,7 @@ void SpectraCamera::config_bps(int idx, int request_id) {
     tmp.header = CAM_ICP_CMD_GENERIC_BLOB_CLK;
     tmp.header |= (sizeof(cam_icp_clk_bw_request)) << 8;
     tmp.clk.budget_ns = 0x1fca058;
-    tmp.clk.frame_cycles = 20000000; // force max BPS clock (600 MHz)
+    tmp.clk.frame_cycles = sensor->frame_width * sensor->frame_height; // matches striping lib pixelCount
     tmp.clk.rt_flag = 0x0;
     tmp.clk.uncompressed_bw = 0x38512180;
     tmp.clk.compressed_bw = 0x38512180;
@@ -1034,6 +1043,11 @@ void SpectraCamera::camera_map_bufs() {
 
 bool SpectraCamera::openSensor() {
   sensor_fd = open_v4l_by_name_and_index("cam-sensor-driver", cc.camera_num);
+  if (sensor_fd < 0 && cc.stream_type == VISION_STREAM_DRIVER) {
+    LOGE("driver sensor node unavailable; continuing with interaction-based driver monitoring");
+    enabled = false;
+    return false;
+  }
   assert(sensor_fd >= 0);
   LOGD("opened sensor for %d", cc.camera_num);
 
@@ -1045,7 +1059,8 @@ bool SpectraCamera::openSensor() {
   };
 
   // Figure out which sensor we have
-  if (!init_sensor_lambda(new OS04C10) &&
+  if (!init_sensor_lambda(new AR0231) &&
+      !init_sensor_lambda(new OS04C10) &&
       !init_sensor_lambda(new OX03C10)) {
     LOGE("** sensor %d FAILED bringup, disabling", cc.camera_num);
     enabled = false;
@@ -1166,11 +1181,13 @@ void SpectraCamera::configICP() {
 
   int cfg_handle;
 
+  const int bps_idx = get_bps_blob_index(sensor.get());
+  LOGW("camera %d sensor %d: using BPS blob index %d", cc.camera_num, sensor->num(), bps_idx);
   uint32_t cfg_size = sizeof(bps_cfg[0]) / sizeof(bps_cfg[0][0]);
   void *cfg = alloc_w_mmu_hdl(m->video0_fd, cfg_size, (uint32_t*)&cfg_handle, 0x1,
                               CAM_MEM_FLAG_HW_READ_WRITE | CAM_MEM_FLAG_UMD_ACCESS | CAM_MEM_FLAG_HW_SHARED_ACCESS,
                               m->icp_device_iommu);
-  memcpy(cfg, bps_cfg[sensor->num()], cfg_size);
+  memcpy(cfg, bps_cfg[bps_idx], cfg_size);
 
   struct cam_icp_acquire_dev_info icp_info = {
     .scratch_mem_size = 0x0,
@@ -1200,12 +1217,12 @@ void SpectraCamera::configICP() {
   release(m->video0_fd, cfg_handle);
 
   // BPS has a lot of buffers to init
-  bps_cmd.init(m, 464, 0x20, true, m->icp_device_iommu, -1, ife_buf_depth);
+  bps_cmd.init(m, 464, 0x20, true, m->icp_device_iommu, 0, ife_buf_depth);
 
   // BPSIQSettings struct
   uint32_t settings_size = sizeof(bps_settings[0]) / sizeof(bps_settings[0][0]);
   bps_iq.init(m, settings_size, 0x20, true, m->icp_device_iommu);
-  memcpy(bps_iq.ptr, bps_settings[sensor->num()], settings_size);
+  memcpy(bps_iq.ptr, bps_settings[bps_idx], settings_size);
 
   // for cdm register writes, just make it bigger than you need
   bps_cdm_program_array.init(m, 0x1000, 0x20, true, m->icp_device_iommu);
@@ -1213,7 +1230,7 @@ void SpectraCamera::configICP() {
   // striping lib output
   uint32_t striping_size = sizeof(bps_striping_output[0]) / sizeof(bps_striping_output[0][0]);
   bps_striping.init(m, striping_size, 0x20, true, m->icp_device_iommu);
-  memcpy(bps_striping.ptr, bps_striping_output[sensor->num()], striping_size);
+  memcpy(bps_striping.ptr, bps_striping_output[bps_idx], striping_size);
 
   // used internally by the BPS, we just allocate it.
   // size comes from the BPSStripingLib
@@ -1397,54 +1414,83 @@ bool SpectraCamera::handle_camera_event(const cam_req_mgr_message *event_data) {
   */
 
   uint64_t request_id = event_data->u.frame_msg.request_id;  // ID from the camera request manager
-  uint64_t ife_frame_id = event_data->u.frame_msg.frame_id;  // kernel counter incremented on each IFE SOF event
-  uint64_t timestamp = event_data->u.frame_msg.timestamp;    // timestamped in the kernel's SOF IRQ callback
-  //LOGD("handle cam %d ts %lu req id %lu frame id %lu", cc.camera_num, timestamp, request_id, ife_frame_id);
+  uint64_t frame_id_raw = event_data->u.frame_msg.frame_id;  // raw as opposed to our re-indexed frame ID
+  uint64_t timestamp = event_data->u.frame_msg.timestamp;    // BOOT_TS from the kernel SOF handling path
+  //LOGD("handle cam %d ts %lu req id %lu frame id %lu", cc.camera_num, timestamp, request_id, frame_id_raw);
 
   // if there's a lag, some more frames could have already come in before
   // we cleared the queue, so we'll still get them with valid (> 0) request IDs.
   if (timestamp < last_requeue_ts) {
-    LOGD("skipping frame: ts before requeue / cam %d ts %lu req id %lu frame id %lu", cc.camera_num, timestamp, request_id, ife_frame_id);
+    LOGD("skipping frame: ts before requeue / cam %d ts %lu req id %lu frame id %lu", cc.camera_num, timestamp, request_id, frame_id_raw);
     return false;
+  }
+
+  const uint64_t received = nanos_since_boot();
+  const auto timing = event_timing.observe(timestamp, received);
+  if (timing.report) {
+    LOGW("camera SOF timing: camera %d raw_id %lu request %lu sof_boot_ns %lu received_ns %lu "
+         "sof_delta_ms %.3f event_age_ms %.3f sof_status %u last_valid_raw %lu last_valid_request %lu "
+         "last_requeue_ns %lu suppressed %lu",
+         cc.camera_num, frame_id_raw, request_id, timestamp, received,
+         timing.sof_delta_ns * 1e-6, timing.event_age_ns * 1e-6, event_data->u.frame_msg.sof_status,
+         frame_id_raw_last, request_id_last, last_requeue_ts, timing.suppressed);
   }
 
   if (stress_test("skipping SOF event")) {
     return false;
   }
 
-  if (!validateEvent(request_id, ife_frame_id)) {
+  if (!validateEvent(request_id, frame_id_raw)) {
     return false;
   }
 
   // Update tracking variables
-  if (request_id == last_valid_request_id + 1) {
+  if (request_id == request_id_last + 1) {
     skip_expected = false;
   }
-  last_valid_ife_frame_id = ife_frame_id;
-  last_valid_request_id = request_id;
+  frame_id_raw_last = frame_id_raw;
+  request_id_last = request_id;
 
-  // Wait until frame's fully read out and processed
-  if (!waitForFrameReady(request_id)) {
+  auto wait = frameWaitTask(request_id);
+  if (cc.stream_type == VISION_STREAM_DRIVER) {
+    if (!frame_wait) frame_wait = std::make_unique<AsyncFrameWait>();
+    pending_request = request_id;
+    pending_frame = frame_id_raw;
+    pending_timestamp = timestamp;
+    frame_wait->submit(std::move(wait));
+    return false;
+  }
+  return finishFrame(request_id, frame_id_raw, timestamp, wait());
+}
+
+bool SpectraCamera::complete_frame_wait() {
+  const auto ready = frame_wait->take();
+  if (!ready.has_value()) return false;
+  return finishFrame(pending_request, pending_frame, pending_timestamp, *ready);
+}
+
+bool SpectraCamera::finishFrame(uint64_t request_id, uint64_t frame_id_raw, uint64_t timestamp, bool ready) {
+  if (!ready) {
     // Reset queue on sync failure to prevent frame tearing
-    LOGE("camera %d sync failure %ld %ld ", cc.camera_num, request_id, ife_frame_id);
+    LOGE("camera %d sync failure %ld %ld ", cc.camera_num, request_id, frame_id_raw);
     clearAndRequeue(request_id + 1);
     return false;
   }
 
   int buf_idx = request_id % ife_buf_depth;
-  bool ret = processFrame(buf_idx, request_id, ife_frame_id, timestamp);
+  bool ret = processFrame(buf_idx, request_id, frame_id_raw, timestamp);
   destroySyncObjectAt(buf_idx);
   enqueue_frame(request_id + ife_buf_depth);  // request next frame for this slot
   return ret;
 }
 
-bool SpectraCamera::validateEvent(uint64_t request_id, uint64_t ife_frame_id) {
+bool SpectraCamera::validateEvent(uint64_t request_id, uint64_t frame_id_raw) {
   // check if the request ID is even valid. this happens after queued
   // requests are cleared. unclear if it happens any other time.
   if (request_id == 0) {
     if (invalid_request_count++ > ife_buf_depth+2) {
       LOGE("camera %d reset after half second of invalid requests", cc.camera_num);
-      clearAndRequeue(last_valid_request_id + 1);
+      clearAndRequeue(request_id_last + 1);
       invalid_request_count = 0;
     }
     return false;
@@ -1453,14 +1499,14 @@ bool SpectraCamera::validateEvent(uint64_t request_id, uint64_t ife_frame_id) {
 
   // check for skips in frame_id or request_id
   if (!skip_expected) {
-    if (ife_frame_id != last_valid_ife_frame_id + 1) {
-      LOGE("camera %d frame ID skipped, %lu -> %lu", cc.camera_num, last_valid_ife_frame_id, ife_frame_id);
+    if (frame_id_raw != frame_id_raw_last + 1) {
+      LOGE("camera %d frame ID skipped, %lu -> %lu", cc.camera_num, frame_id_raw_last, frame_id_raw);
       clearAndRequeue(request_id + 1);
       return false;
     }
 
-    if (request_id != last_valid_request_id + 1) {
-      LOGE("camera %d requests skipped %ld -> %ld", cc.camera_num, last_valid_request_id, request_id);
+    if (request_id != request_id_last + 1) {
+      LOGE("camera %d requests skipped %ld -> %ld", cc.camera_num, request_id_last, request_id);
       clearAndRequeue(request_id + 1);
       return false;
     }
@@ -1479,40 +1525,47 @@ void SpectraCamera::clearAndRequeue(uint64_t from_request_id) {
   skip_expected = true;
 }
 
-bool SpectraCamera::waitForFrameReady(uint64_t request_id) {
+std::function<bool()> SpectraCamera::frameWaitTask(uint64_t request_id) {
   int buf_idx = request_id % ife_buf_depth;
   assert(sync_objs_ife[buf_idx]);
 
-  if (stress_test("sync sleep time")) {
-    util::sleep_for(350);
-    return false;
-  }
+  // Evaluate stress-test state on the owner thread too; the worker only waits.
+  const bool stress_sleep = stress_test("sync sleep time");
+  const int ife_timeout = stress_test("IFE sync") ? 1 : 100;
+  const int bps_timeout = stress_test("BPS sync") ? 1 : 50;
+  const int ife_sync = sync_objs_ife[buf_idx], bps_sync = sync_objs_bps[buf_idx];
+  return [this, stress_sleep, ife_timeout, bps_timeout, ife_sync, bps_sync] {
+    if (stress_sleep) {
+      util::sleep_for(350);
+      return false;
+    }
+    auto waitForSync = [&](uint32_t sync_obj, int timeout_ms, const char *sync_type) {
+      double st = millis_since_boot();
+      struct cam_sync_wait sync_wait = {};
+      sync_wait.sync_obj = sync_obj;
+      sync_wait.timeout_ms = timeout_ms;
+      bool ret = do_sync_control(m->cam_sync_fd, CAM_SYNC_WAIT, &sync_wait, sizeof(sync_wait)) == 0;
+      double et = millis_since_boot();
+      if (!ret) LOGE("camera %d %s failed after %.2fms", cc.camera_num, sync_type, et-st);
+      return ret;
+    };
 
-  auto waitForSync = [&](uint32_t sync_obj, int timeout_ms, const char *sync_type) {
-    double st = millis_since_boot();
-    struct cam_sync_wait sync_wait = {};
-    sync_wait.sync_obj = sync_obj;
-    sync_wait.timeout_ms = stress_test(sync_type) ? 1 : timeout_ms;
-    bool ret = do_sync_control(m->cam_sync_fd, CAM_SYNC_WAIT, &sync_wait, sizeof(sync_wait)) == 0;
-    double et = millis_since_boot();
-    if (!ret) LOGE("camera %d %s failed after %.2fms", cc.camera_num, sync_type, et-st);
-    return ret;
+    // wait for frame from IFE
+    // - in RAW_OUTPUT mode, this time is just the frame readout from the sensor
+    // - in IFE_PROCESSED mode, this time also includes image processing (~1ms)
+    bool success = waitForSync(ife_sync, ife_timeout, "IFE sync");
+    if (success && bps_sync) {
+      // BPS is typically 7ms
+      success = waitForSync(bps_sync, bps_timeout, "BPS sync");
+    }
+
+    return success;
   };
-
-  // wait for frame from IFE
-  // - in RAW_OUTPUT mode, this time is just the frame readout from the sensor
-  // - in IFE_PROCESSED mode, this time also includes image processing (~1ms)
-  bool success = waitForSync(sync_objs_ife[buf_idx], 100, "IFE sync");
-  if (success && sync_objs_bps[buf_idx]) {
-    // BPS is typically 7ms
-    success = waitForSync(sync_objs_bps[buf_idx], 50, "BPS sync");
-  }
-
-  return success;
 }
 
-bool SpectraCamera::processFrame(int buf_idx, uint64_t request_id, uint64_t ife_frame_id, uint64_t timestamp) {
-  if (!syncFirstFrame(cc.camera_num, request_id, ife_frame_id, timestamp, cc.staggered_sof)) {
+bool SpectraCamera::processFrame(int buf_idx, uint64_t request_id, uint64_t frame_id_raw, uint64_t timestamp) {
+  const bool staggered_sof = cc.staggered_sof && sensor->image_sensor != cereal::FrameData::ImageSensor::AR0231;
+  if (!syncFirstFrame(cc.camera_num, request_id, frame_id_raw, timestamp, staggered_sof)) {
     return false;
   }
 
@@ -1522,7 +1575,7 @@ bool SpectraCamera::processFrame(int buf_idx, uint64_t request_id, uint64_t ife_
   // Update buffer and frame data
   buf.cur_buf_idx = buf_idx;
   buf.cur_frame_data = {
-    .frame_id = (uint32_t)(ife_frame_id - camera_sync_data[cc.camera_num].frame_id_offset),
+    .frame_id = (uint32_t)(frame_id_raw - camera_sync_data[cc.camera_num].frame_id_offset),
     .request_id = (uint32_t)request_id,
     .timestamp_sof = timestamp,
     .timestamp_eof = timestamp_eof,
@@ -1531,24 +1584,11 @@ bool SpectraCamera::processFrame(int buf_idx, uint64_t request_id, uint64_t ife_
   return true;
 }
 
-bool SpectraCamera::syncFirstFrame(int camera_id, uint64_t request_id, uint64_t ife_frame_id, uint64_t timestamp, bool staggered) {
+bool SpectraCamera::syncFirstFrame(int camera_id, uint64_t request_id, uint64_t raw_id, uint64_t timestamp, bool staggered) {
   if (first_frame_synced) return true;
 
-  // The sensors free-run for their first frames, then each jumps onto its FSIN pulse. The frame that lands on FSIN
-  // isn't settled yet: rarely a stray frame start follows it (CSID UNBOUNDED_FRAME), and the sensor slips a frame
-  // getting back onto FSIN. Syncing on that landing frame leaves the camera's frame IDs off by one for the whole
-  // session. Only sync on a frame that came one frame period after the camera's previous frame.
-  const uint64_t period_ns = 50 * 1000000ULL;        // 50ms
-  const uint64_t tolerance_ns = 200000ULL;           // 0.2ms
-  bool settled = false;
-  if (auto prev = camera_sync_data.find(camera_id); prev != camera_sync_data.end() &&
-      ife_frame_id == prev->second.frame_id_offset && timestamp > prev->second.timestamp) {
-    uint64_t dt = timestamp - prev->second.timestamp;
-    settled = (dt > period_ns ? dt - period_ns : period_ns - dt) <= tolerance_ns;
-  }
-
   // Store the frame data for this camera
-  camera_sync_data[camera_id] = SyncData{timestamp, ife_frame_id + 1, staggered, settled};
+  camera_sync_data[camera_id] = SyncData{timestamp, raw_id + 1, staggered};
 
   // Ensure all cameras are up
   int enabled_camera_count = std::count_if(std::begin(ALL_CAMERA_CONFIGS), std::end(ALL_CAMERA_CONFIGS),
@@ -1558,12 +1598,10 @@ bool SpectraCamera::syncFirstFrame(int camera_id, uint64_t request_id, uint64_t 
   // Check that camera timestamps are properly aligned:
   // - non-staggered cameras should be within 0.2ms of each other
   // - staggered cameras should be within 0.2ms of a 25ms offset from non-staggered cameras
-  const uint64_t half_period_ns = period_ns / 2;  // 25ms
+  const uint64_t half_period_ns = 25 * 1000000ULL;  // 25ms
+  const uint64_t tolerance_ns = 200000ULL;           // 0.2ms
   bool all_cams_synced = true;
   for (const auto &[cam, sync_data] : camera_sync_data) {
-    if (!sync_data.settled) {
-      all_cams_synced = false;
-    }
     if (cam == camera_id) continue;
     uint64_t diff = std::max(timestamp, sync_data.timestamp) -
                     std::min(timestamp, sync_data.timestamp);
@@ -1583,8 +1621,13 @@ bool SpectraCamera::syncFirstFrame(int camera_id, uint64_t request_id, uint64_t 
   }
 
   // Timeout in case the timestamps never line up
-  if (ife_frame_id > 40) {
-    LOGE("camera first frame sync timed out");
+  if (raw_id > 40) {
+    LOGE("camera first frame sync timed out: camera %d request %lu raw_id %lu timestamp %lu cams %zu/%d",
+         camera_id, request_id, raw_id, timestamp, camera_sync_data.size(), enabled_camera_count);
+    for (const auto &[cam, sync_data] : camera_sync_data) {
+      LOGE("camera %d first frame sync data: frame_id_offset %lu timestamp %lu staggered %d",
+           cam, sync_data.frame_id_offset, sync_data.timestamp, sync_data.staggered);
+    }
     first_frame_synced = true;
   }
 

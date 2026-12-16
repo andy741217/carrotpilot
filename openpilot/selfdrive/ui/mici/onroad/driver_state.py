@@ -1,35 +1,35 @@
-import raylib_nb as rl
+import pyray as rl
+import numpy as np
 import math
 from openpilot.cereal import log
 from openpilot.common.filter_simple import FirstOrderFilter
-from openpilot.selfdrive.monitoring.policy import DRIVER_MONITOR_SETTINGS
 from openpilot.system.ui.lib.application import gui_app
 from openpilot.system.ui.widgets import Widget
-from openpilot.selfdrive.ui.mici.onroad import glow_highlight_texture
-from openpilot.selfdrive.ui.mici.onroad.status import lerp_color
 from openpilot.selfdrive.ui.ui_state import ui_state
-
 
 AlertSize = log.SelfdriveState.AlertSize
 
 DEBUG = False
 
-CONE_COLOR_GREEN = (0, 255, 64)
-CONE_COLOR_ORANGE = (255, 115, 0)
-PERSON_WHITE = rl.Color(255, 255, 255, 255)
-PERSON_ORANGE = rl.Color(*CONE_COLOR_ORANGE, 255)
-NATURAL_YAW = DRIVER_MONITOR_SETTINGS()._YAW_NATURAL_OFFSET
+LOOKING_CENTER_THRESHOLD_UPPER = math.radians(6)
+LOOKING_CENTER_THRESHOLD_LOWER = math.radians(3)
 
 
 class DriverStateRenderer(Widget):
   BASE_SIZE = 60
-  AWARENESS_UNFULL_PERCENT = 95  # ~0.5s
+  LINES_ANGLE_INCREMENT = 5
+  LINES_STALE_ANGLES = 3.0  # seconds
+  AWARENESS_UNFULL_PERCENT = 100.0
 
-  def __init__(self, inset: bool = False, background: bool = True):
+  def __init__(self, lines: bool = False, inset: bool = False):
     super().__init__()
-    self._background = background
     self.set_rect(rl.Rectangle(0, 0, self.BASE_SIZE, self.BASE_SIZE))
+    self._lines = lines
     self._inset = inset
+
+    # In line mode, track smoothed angles
+    assert 360 % self.LINES_ANGLE_INCREMENT == 0
+    self._head_angles = {i * self.LINES_ANGLE_INCREMENT: FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps) for i in range(360 // self.LINES_ANGLE_INCREMENT)}
 
     self._is_active = False
     self._is_rhd = False
@@ -37,18 +37,16 @@ class DriverStateRenderer(Widget):
     self._face_pitch = 0.
     self._face_yaw = 0.
     self._should_draw = False
-    self._dimmed = 0.0
-    self._show_under_alerts = False
     self._force_active = False
+    self._looking_center = False
     self._awareness_unfull = False
-    self._warning = False
 
-    self._fade_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
-    self._color_fade_filter = FirstOrderFilter(1.0, 0.1, 1 / gui_app.target_fps) # 1.0 = full green, 0.0 = full orange
+    self._fade_filter = FirstOrderFilter(0.0, 0.05, 1 / gui_app.target_fps)
+    self._color_fade_filter = FirstOrderFilter(1.0, 0.05, 1 / gui_app.target_fps) # 1.0 = full green, 0.0 = full orange
     self._pitch_filter = FirstOrderFilter(0.0, 0.05, 1 / gui_app.target_fps, initialized=False)
     self._yaw_filter = FirstOrderFilter(0.0, 0.05, 1 / gui_app.target_fps, initialized=False)
     self._rotation_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps, initialized=False)
-    self._warning_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
+    self._looking_center_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
 
     # Load the driver face icons
     self.load_icons()
@@ -66,28 +64,18 @@ class DriverStateRenderer(Widget):
 
     self._dm_person = gui_app.texture("icons_mici/onroad/driver_monitoring/dm_person.png", cone_and_person_size, cone_and_person_size)
     self._dm_cone = gui_app.texture("icons_mici/onroad/driver_monitoring/dm_cone.png", cone_and_person_size, cone_and_person_size)
-    self._dm_person_highlight = glow_highlight_texture("icons_mici/onroad/driver_monitoring/dm_person.png", cone_and_person_size,
-                                                       center=(64.42 / 128, 79 / 128), radius=(40.82 / 128, 49 / 128))
+    center_size = round(36 / self.BASE_SIZE * self._rect.width)
+    self._dm_center = gui_app.texture("icons_mici/onroad/driver_monitoring/dm_center.png", center_size, center_size)
     self._dm_background = gui_app.texture("icons_mici/onroad/driver_monitoring/dm_background.png", int(self._rect.width), int(self._rect.height))
 
   def set_should_draw(self, should_draw: bool):
     self._should_draw = should_draw
 
-  def set_dimmed(self, dimmed: float):
-    """Draw grayed out without the cone, like when monitoring is inactive. 0 to 1 so it can fade with the rest of the UI"""
-    self._dimmed = dimmed
-
-  def set_warning(self, warning: bool):
-    self._warning = warning
-
-  def set_show_under_alerts(self, show_under_alerts: bool):
-    self._show_under_alerts = show_under_alerts
-
   @property
   def should_draw(self):
-    # dimmed doesn't need driver data, so it also shows offroad
-    return (self._should_draw and (self._show_under_alerts or ui_state.sm["selfdriveState"].alertSize == AlertSize.none) and
-            (self._dimmed > 0 or ui_state.received_since_started("driverStateV2")))
+    return (self._should_draw and ui_state.sm["selfdriveState"].alertSize == AlertSize.none and
+            (not ui_state.is_onroad() or not ui_state.sm["driverMonitoringState"].dm2Disabled) and
+            ui_state.sm.recv_frame["driverStateV2"] > ui_state.started_frame)
 
   def set_force_active(self, force_active: bool):
     """Force the dmoji to always appear active (green) regardless of actual state"""
@@ -106,21 +94,16 @@ class DriverStateRenderer(Widget):
     if DEBUG:
       rl.draw_rectangle_lines_ex(self._rect, 1, rl.RED)
 
-    if self._background:
-      rl.draw_texture_ex(self._dm_background,
-                         rl.Vector2(self._rect.x, self._rect.y), 0.0, 1.0,
-                         rl.Color(255, 255, 255, int(255 * self._fade_filter.x)))
+    rl.draw_texture_ex(self._dm_background,
+                       rl.Vector2(self._rect.x, self._rect.y), 0.0, 1.0,
+                       rl.Color(255, 255, 255, int(255 * self._fade_filter.x)))
 
-    warning = self._warning_filter.update(self._warning)
-    person_pos = rl.Vector2(self._rect.x + (self._rect.width - self._dm_person.width) / 2,
-                            self._rect.y + (self._rect.height - self._dm_person.height) / 2)
-    person_color = lerp_color(PERSON_WHITE, PERSON_ORANGE, warning)
-    person_alpha = 255 * 0.9 * self._fade_filter.x
-    rl.draw_texture_ex(self._dm_person, person_pos, 0.0, 1.0, rl.Color(person_color.r, person_color.g, person_color.b, int(person_alpha)))
-    rl.draw_texture_ex(self._dm_person_highlight, person_pos, 0.0, 1.0, rl.Color(255, 255, 255, int(person_alpha * warning)))
+    rl.draw_texture_ex(self._dm_person,
+                       rl.Vector2(self._rect.x + (self._rect.width - self._dm_person.width) / 2,
+                                  self._rect.y + (self._rect.height - self._dm_person.height) / 2), 0.0, 1.0,
+                       rl.Color(255, 255, 255, int(255 * 0.9 * self._fade_filter.x)))
 
-    green_amount = self._color_fade_filter.update(0.0 if self._awareness_unfull or self._warning else 1.0)
-    if self.effective_active and self._dimmed < 1:
+    if self.effective_active:
       source_rect = rl.Rectangle(0, 0, self._dm_cone.width, self._dm_cone.height)
       dest_rect = rl.Rectangle(
         self._rect.x + self._rect.width / 2,
@@ -129,21 +112,68 @@ class DriverStateRenderer(Widget):
         self._dm_cone.height,
       )
 
-      cone_color = lerp_color(rl.Color(*CONE_COLOR_ORANGE, 255), rl.Color(*CONE_COLOR_GREEN, 255), green_amount)
-      cone_color.a = int(255 * self._fade_filter.x * (1 - self._dimmed))
-      rl.draw_texture_pro(self._dm_cone, source_rect, dest_rect, rl.Vector2(dest_rect.width / 2, dest_rect.height / 2),
-                          self._rotation_filter.x - 90, cone_color)
+      if not self._lines:
+        rl.draw_texture_pro(
+          self._dm_cone,
+          source_rect,
+          dest_rect,
+          rl.Vector2(dest_rect.width / 2, dest_rect.height / 2),
+          self._rotation_filter.x - 90,
+          rl.Color(255, 255, 255, int(255 * self._fade_filter.x * (1 - self._looking_center_filter.x))),
+        )
+
+        rl.draw_texture_ex(
+          self._dm_center,
+          (int(self._rect.x + (self._rect.width - self._dm_center.width) / 2),
+           int(self._rect.y + (self._rect.height - self._dm_center.height) / 2)),
+          0,
+          1.0,
+          rl.Color(255, 255, 255, int(255 * self._fade_filter.x * self._looking_center_filter.x)),
+        )
+
+      else:
+        # remove old angles
+        for angle, f in self._head_angles.items():
+          dst_from_current = ((angle - self._rotation_filter.x) % 360) - 180
+          target = 1.0 if abs(dst_from_current) <= self.LINES_ANGLE_INCREMENT * 5 else 0.0
+          if not self._face_detected:
+            target = 0.0
+
+          # Reduce all line lengths when looking center
+          if self._looking_center:
+            target = np.interp(self._looking_center_filter.x, [0.0, 1.0], [target, 0.45])
+
+          f.update(target)
+          self._draw_line(angle, f, self._looking_center)
+
+  def _draw_line(self, angle: int, f: FirstOrderFilter, grey: bool):
+    line_length = self._rect.width / 6
+    line_length = round(np.interp(f.x, [0.0, 1.0], [0, line_length]))
+    line_offset = self._rect.width / 2 - line_length * 2  # ensure line ends within rect
+    center_x = self._rect.x + self._rect.width / 2
+    center_y = self._rect.y + self._rect.height / 2
+    start_x = center_x + (line_offset + line_length) * math.cos(math.radians(angle))
+    start_y = center_y + (line_offset + line_length) * math.sin(math.radians(angle))
+    end_x = start_x + line_length * math.cos(math.radians(angle))
+    end_y = start_y + line_length * math.sin(math.radians(angle))
+    color = rl.Color(0, 255, 64, 255)
+
+    if grey:
+      color = rl.Color(166, 166, 166, 255)
+
+    if f.x > 0.01:
+      rl.draw_line_ex((start_x, start_y), (end_x, end_y), 12, color)
 
   def get_driver_data(self):
     sm = ui_state.sm
 
     dm_state = sm["driverMonitoringState"]
-    self._is_active = sm.valid["driverMonitoringState"] and dm_state.activePolicy == log.DriverMonitoringState.MonitoringPolicy.vision
+    self._is_active = dm_state.activePolicy == log.DriverMonitoringState.MonitoringPolicy.vision
     self._is_rhd = dm_state.isRHD
     self._face_detected = dm_state.visionPolicyState.faceDetected
-    self._awareness_unfull = self.effective_active and not self._force_active and dm_state.visionPolicyState.awarenessPercent < self.AWARENESS_UNFULL_PERCENT
-    self._face_pitch = dm_state.visionPolicyState.pose.pitch + math.radians(10)  # calib or DM pose is not accurate, add a fake upward pitch to bias forward
-    self._face_yaw = (dm_state.visionPolicyState.pose.yaw - NATURAL_YAW) * (1 if self._is_rhd else -1)  # undo sign flip in face_orientation_from_model
+    self._awareness_unfull = self.effective_active and dm_state.visionPolicyState.awarenessPercent < self.AWARENESS_UNFULL_PERCENT
+    self._face_pitch = dm_state.visionPolicyState.pose.pitch + math.radians(6) # calib or DM pose is not accurate, add a fake upward pitch to bias forward
+    self._face_yaw = -dm_state.visionPolicyState.pose.yaw # undo sign flip in face_orientation_from_model to match UI convention
 
     driverstate = sm["driverStateV2"]
     driver_data = driverstate.rightDriverData if self._is_rhd else driverstate.leftDriverData
@@ -151,25 +181,41 @@ class DriverStateRenderer(Widget):
 
   def _update_state(self):
     # Get monitoring state
-    _ = self.get_driver_data()
-    pitch = self._pitch_filter.update(self._face_pitch)
-    yaw = self._yaw_filter.update(self._face_yaw)
+    driver_data = self.get_driver_data()
+    driver_orient = driver_data.faceOrientation
+
+    if len(driver_orient) != 3:
+      return
+
+    pitch, yaw, roll = driver_orient
+    pitch = self._pitch_filter.update(pitch)
+    yaw = self._yaw_filter.update(yaw)
+
+    # hysteresis on looking center
+    if abs(pitch) < LOOKING_CENTER_THRESHOLD_LOWER and abs(yaw) < LOOKING_CENTER_THRESHOLD_LOWER:
+      self._looking_center = True
+    elif abs(pitch) > LOOKING_CENTER_THRESHOLD_UPPER or abs(yaw) > LOOKING_CENTER_THRESHOLD_UPPER:
+      self._looking_center = False
+    self._looking_center_filter.update(1 if self._looking_center else 0)
 
     if DEBUG:
       pitchd = math.degrees(pitch)
       yawd = math.degrees(yaw)
+      rolld = math.degrees(roll)
 
-      rl.draw_line_ex(rl.Vector2(0, 100), rl.Vector2(200, 100), 3, rl.RED)
-      rl.draw_line_ex(rl.Vector2(0, 120), rl.Vector2(200, 120), 3, rl.RED)
-      rl.draw_line_ex(rl.Vector2(0, 140), rl.Vector2(200, 140), 3, rl.RED)
+      rl.draw_line_ex((0, 100), (200, 100), 3, rl.RED)
+      rl.draw_line_ex((0, 120), (200, 120), 3, rl.RED)
+      rl.draw_line_ex((0, 140), (200, 140), 3, rl.RED)
 
       pitch_x = 100 + pitchd
       yaw_x = 100 + yawd
+      roll_x = 100 + rolld
       rl.draw_circle(int(pitch_x), 100, 5, rl.GREEN)
       rl.draw_circle(int(yaw_x), 120, 5, rl.GREEN)
+      rl.draw_circle(int(roll_x), 140, 5, rl.GREEN)
 
     # filter head rotation, handling wrap-around
-    rotation = math.degrees(math.atan2(pitch * 2, yaw))  # reduce yaw sensitivity
+    rotation = math.degrees(math.atan2(pitch, yaw))
     angle_diff = rotation - self._rotation_filter.x
     angle_diff = ((angle_diff + 180) % 360) - 180
     self._rotation_filter.update(self._rotation_filter.x + angle_diff)
@@ -179,4 +225,4 @@ class DriverStateRenderer(Widget):
     elif not self.effective_active:
       self._fade_filter.update(0.35)
     else:
-      self._fade_filter.update(1.0 - 0.65 * self._dimmed)
+      self._fade_filter.update(1.0)

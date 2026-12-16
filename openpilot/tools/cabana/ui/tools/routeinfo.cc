@@ -37,8 +37,8 @@ bool RouteInfoDlg::draw() {
         }
         ImGui::SetItemTooltip("Click on a row to seek to the corresponding segment.");
         ImGui::PopID();
-        const char *cells[] = {yn(seg.rlog), yn(seg.narrow_road_cam), yn(seg.wide_road_cam),
-                               yn(seg.cabin_cam), yn(seg.qlog), yn(seg.qcamera)};
+        const char *cells[] = {yn(seg.rlog), yn(seg.road_cam), yn(seg.wide_road_cam),
+                               yn(seg.driver_cam), yn(seg.qlog), yn(seg.qcamera)};
         for (int c = 1; c < 7; ++c) {
           ImGui::TableSetColumnIndex(c);
           ImGui::TextUnformatted(cells[c - 1]);

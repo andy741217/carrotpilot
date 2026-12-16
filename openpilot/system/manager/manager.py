@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import datetime
+import importlib
 import os
 import signal
 import sys
@@ -8,57 +9,94 @@ import traceback
 
 from openpilot.cereal import log
 import openpilot.cereal.messaging as messaging
+import openpilot.system.sentry as sentry
 from openpilot.common.utils import atomic_write
+from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params, ParamKeyFlag
+from openpilot.common.atc_params import migrate_atc_params
+from openpilot.common.lateral_geometry_params import migrate_lateral_geometry_params
+from openpilot.common.stopping_params import get_stopping_speed
+from openpilot.common.repo_update import release_boot_lock
 from openpilot.common.text_window import TextWindow
-from openpilot.common.hardware import HARDWARE, PC
-from openpilot.system.manager.helpers import unblock_stdout, save_bootlog
+from openpilot.system.hardware import HARDWARE
+from openpilot.system.manager.camera_config import configure_wide_camera
+from openpilot.selfdrive.monitoring.config import configure_monitoring
+from openpilot.system.manager.helpers import unblock_stdout, write_onroad_params, save_bootlog
 from openpilot.system.manager.process import ensure_running
 from openpilot.system.manager.process_config import managed_processes
+from openpilot.system.manager.update_status import UpdateStatus
+from openpilot.system.manager.xiaoge_startup import XiaogeStartupGate
 from openpilot.system.athena.registration import register, UNREGISTERED_DONGLE_ID
 from openpilot.common.swaglog import cloudlog, add_file_handler
-from openpilot.common.version import get_build_metadata
-from openpilot.common.hardware.hw import Paths
+from openpilot.system.version import get_build_metadata
+from openpilot.system.hardware.hw import Paths
 
-from openpilot.sunnypilot.system.params_migration import run_migration
+def set_default_params():
+  params = Params()
+  for k in params.all_keys():
+    default_value = params.get_default_value(k)
+    if default_value is not None:
+      params.put(k, default_value)
+      print(f"SetToDefault[{k}]={default_value}")
+
+def get_default_params_key():
+  return Params().all_keys()
+  #default_params = get_default_params()
+  #all_keys = [key for key, _ in default_params]
+  #return all_keys
 
 
-def manager_init() -> None:
+def write_supported_cars_files() -> None:
+  params_path = Params().get_param_path()
+  for brand, filename in (
+    ("hyundai", "SupportedCars"),
+    ("gm", "SupportedCars_gm"),
+    ("toyota", "SupportedCars_toyota"),
+    ("mazda", "SupportedCars_mazda"),
+    ("ford", "SupportedCars_ford"),
+    ("volkswagen", "SupportedCars_vw"),
+    ("tesla", "SupportedCars_tesla"),
+  ):
+    try:
+      values = importlib.import_module(f"opendbc.car.{brand}.values")
+      cars = sorted(doc.name for platform in values.CAR for doc in platform.config.car_docs)
+      with open(os.path.join(params_path, filename), "w") as f:
+        f.write("\n".join(cars))
+        if cars:
+          f.write("\n")
+    except Exception:
+      cloudlog.exception(f"failed to write {filename} from opendbc.car.{brand}.values")
+
+def manager_init() -> UpdateStatus:
   save_bootlog()
 
   build_metadata = get_build_metadata()
+  update_status = UpdateStatus(BASEDIR)
 
   params = Params()
   params.clear_all(ParamKeyFlag.CLEAR_ON_MANAGER_START)
   params.clear_all(ParamKeyFlag.CLEAR_ON_ONROAD_TRANSITION)
   params.clear_all(ParamKeyFlag.CLEAR_ON_OFFROAD_TRANSITION)
   params.clear_all(ParamKeyFlag.CLEAR_ON_IGNITION_ON)
-  # if build_metadata.release_channel:
-  #   params.clear_all(ParamKeyFlag.DEVELOPMENT_ONLY)
-
-  # device boot mode
-  if params.get("DeviceBootMode") == 1:  # start in Always Offroad mode
-    params.put_bool("OffroadMode", True, block=True)
-
-  # quick boot
-  if params.get_bool("QuickBootToggle") and not PC:
-    prebuilt_path = "/data/openpilot/prebuilt"
-    if not os.path.exists(prebuilt_path):
-      open(prebuilt_path, 'x').close()
+  Params('/dev/shm/params').remove('NavDestinationTemporary')
+  if build_metadata.release_channel:
+    params.clear_all(ParamKeyFlag.DEVELOPMENT_ONLY)
 
   if params.get_bool("RecordFrontLock"):
-    params.put_bool("RecordFront", True, block=True)
+    params.put_bool("RecordFront", True)
 
-  if not PC:
-    run_migration(params)
-  if params.get_bool("AlwaysOnDMLock"):
-    params.put_bool("AlwaysOnDM", True, block=True)
+  configure_monitoring(params)
+  migrate_atc_params(params)
+  migrate_lateral_geometry_params(params)
 
   # set unset params to their default value
   for k in params.all_keys():
     default_value = params.get_default_value(k)
     if default_value is not None and params.get(k) is None:
-      params.put(k, default_value, block=True)
+      params.put(k, default_value)
+
+  get_stopping_speed(params, blocking=True)
+  configure_wide_camera(params)
 
   # Create folders needed for msgq
   try:
@@ -70,16 +108,14 @@ def manager_init() -> None:
 
   # set params
   serial = HARDWARE.get_serial()
-  params.put("Version", build_metadata.openpilot.version, block=True)
-  params.put("GitCommit", build_metadata.openpilot.git_commit, block=True)
-  params.put("GitCommitDate", build_metadata.openpilot.git_commit_date, block=True)
-  params.put("GitBranch", build_metadata.channel, block=True)
-  params.put("GitRemote", build_metadata.openpilot.git_origin, block=True)
-  params.put_bool("IsDevelopmentBranch", build_metadata.development_channel, block=True)
-  params.put_bool("IsTestedBranch", build_metadata.tested_channel, block=True)
-  params.put_bool("IsReleaseBranch", build_metadata.release_channel, block=True)
-  params.put_bool("IsReleaseSpBranch", build_metadata.release_sp_channel, block=True)
-  params.put("HardwareSerial", serial, block=True)
+  params.put("Version", build_metadata.openpilot.version)
+  params.put("GitCommit", build_metadata.openpilot.git_commit)
+  params.put("GitCommitDate", build_metadata.openpilot.git_commit_date)
+  params.put("GitBranch", build_metadata.channel)
+  params.put("GitRemote", build_metadata.openpilot.git_origin)
+  params.put_bool("IsTestedBranch", build_metadata.tested_channel)
+  params.put_bool("IsReleaseBranch", build_metadata.release_channel)
+  params.put("HardwareSerial", serial)
 
   # set dongle id
   reg_res = register(show_spinner=True)
@@ -96,6 +132,7 @@ def manager_init() -> None:
     os.environ['CLEAN'] = '1'
 
   # init logging
+  sentry.init(sentry.SentryProject.SELFDRIVE)
   cloudlog.bind_global(dongle_id=dongle_id,
                        version=build_metadata.openpilot.version,
                        origin=build_metadata.openpilot.git_normalized_origin,
@@ -103,6 +140,13 @@ def manager_init() -> None:
                        commit=build_metadata.openpilot.git_commit,
                        dirty=build_metadata.openpilot.is_dirty,
                        device=HARDWARE.get_device_type())
+
+  # preimport all processes
+  for p in managed_processes.values():
+    p.prepare()
+
+  return update_status
+
 
 def manager_cleanup() -> None:
   # send signals to kill all procs
@@ -116,7 +160,24 @@ def manager_cleanup() -> None:
   cloudlog.info("everything is dead")
 
 
-def manager_thread() -> None:
+def clear_ignition_on_params(params: Params) -> None:
+  # dm2d can have a session-disable write queued in Params' async writer. Stop
+  # it first so an old-session write cannot land after the ignition reset.
+  managed_processes["dmonitoringd"].stop(block=True)
+  params.clear_all(ParamKeyFlag.CLEAR_ON_IGNITION_ON)
+
+
+def read_rss_kb(pid: int) -> int:
+  try:
+    with open(f"/proc/{pid}/status") as f:
+      for line in f:
+        if line.startswith("VmRSS:"):
+          return int(line.split()[1])  # kB
+  except Exception:
+    pass
+  return 0
+
+def manager_thread(update_status: UpdateStatus) -> None:
   cloudlog.bind(daemon="manager")
   cloudlog.info("manager start")
   cloudlog.info({"environ": os.environ})
@@ -130,17 +191,25 @@ def manager_thread() -> None:
     ignore.append("pandad")
   ignore += [x for x in os.getenv("BLOCK", "").split(",") if len(x) > 0]
 
-  sm = messaging.SubMaster(['deviceState', 'carParams', 'pandaStates'], poll='deviceState')
-  pm = messaging.PubMaster(['managerState'])
+  if params.get_bool("HardwareC3xLite"):
+    ignore += ["micd", "soundd", "loggerd"]
+    params.put_bool("RecordAudio", False)
 
-  params.put_bool("IsOffroad", True, block=True)
+  sm = messaging.SubMaster(['deviceState', 'carParams', 'pandaStates', 'selfdriveState', 'modelV2', 'carState'], poll='deviceState')
+  pm = messaging.PubMaster(['managerState'])
+  xiaoge_startup = XiaogeStartupGate()
+
+  write_onroad_params(False, params)
   ensure_running(managed_processes.values(), False, params=params, CP=sm['carParams'], not_run=ignore)
+
+  print_timer = 0
 
   started_prev = False
   ignition_prev = False
 
   while True:
     sm.update(1000)
+    now = time.monotonic()
 
     started = sm['deviceState'].started
 
@@ -148,28 +217,35 @@ def manager_thread() -> None:
       params.clear_all(ParamKeyFlag.CLEAR_ON_ONROAD_TRANSITION)
     elif not started and started_prev:
       params.clear_all(ParamKeyFlag.CLEAR_ON_OFFROAD_TRANSITION)
+      Params('/dev/shm/params').remove('NavDestinationTemporary')
 
     ignition = any(ps.ignitionLine or ps.ignitionCan for ps in sm['pandaStates'] if ps.pandaType != log.PandaState.PandaType.unknown)
     if ignition and not ignition_prev:
-      params.clear_all(ParamKeyFlag.CLEAR_ON_IGNITION_ON)
+      clear_ignition_on_params(params)
 
-    # update offroad state for services that don't subscribe to deviceState
+    # update onroad params, which drives pandad's safety setter thread
     if started != started_prev:
-      params.put_bool("IsOffroad", not started, block=True)
+      write_onroad_params(started, params)
 
     started_prev = started
     ignition_prev = ignition
 
-    ensure_running(managed_processes.values(), started, params=params, CP=sm['carParams'], not_run=ignore)
+    xiaoge_ready = xiaoge_startup.update(started, sm, sm['carParams'], params.get_bool('ControlsReady'), now)
+    not_run = ignore if xiaoge_ready else [*ignore, 'xiaoge_data']
+    ensure_running(managed_processes.values(), started, params=params, CP=sm['carParams'], not_run=not_run)
 
     running = ' '.join("{}{}\u001b[0m".format("\u001b[32m" if p.proc.is_alive() else "\u001b[31m", p.name)
                        for p in managed_processes.values() if p.proc)
-    print(running)
+    print_timer = (print_timer + 1)%10
+    if print_timer == 0:
+      print(running)
     cloudlog.debug(running)
 
     # send managerState
     msg = messaging.new_message('managerState', valid=True)
     msg.managerState.processes = [p.get_process_state_msg() for p in managed_processes.values()]
+    # Check in the normal-priority manager, never in the 100 Hz control loop.
+    msg.managerState.rebootRequired = update_status.update(now)
     pm.send('managerState', msg)
 
     # kick AGNOS power monitoring watchdog
@@ -185,15 +261,19 @@ def manager_thread() -> None:
     for param in ("DoUninstall", "DoShutdown", "DoReboot"):
       if params.get_bool(param):
         shutdown = True
-        params.put("LastManagerExitReason", f"{param} {datetime.datetime.now()}", block=True)
+        params.put("LastManagerExitReason", f"{param} {datetime.datetime.now()}")
         cloudlog.warning(f"Shutting down manager - {param} set")
 
     if shutdown:
       break
 
-
 def main() -> None:
-  manager_init()
+  try:
+    update_status = manager_init()
+    write_supported_cars_files()
+  finally:
+    release_boot_lock()
+
   if os.getenv("PREPAREONLY") is not None:
     return
 
@@ -201,10 +281,10 @@ def main() -> None:
   signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(1))
 
   try:
-    manager_thread()
+    manager_thread(update_status)
   except Exception:
     traceback.print_exc()
-    cloudlog.exception("crash")
+    sentry.capture_exception()
   finally:
     manager_cleanup()
 
@@ -239,8 +319,9 @@ if __name__ == "__main__":
     # Show last 3 lines of traceback
     error = traceback.format_exc(-3)
     error = "Manager failed to start\n\n" + error
-    with TextWindow(error) as t:
-      t.wait_for_exit()
+    if os.getenv("CARROT_STARTUP_RECOVERY") != "1":
+      with TextWindow(error) as t:
+        t.wait_for_exit()
 
     raise
 

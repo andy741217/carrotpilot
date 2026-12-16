@@ -19,15 +19,43 @@ function retry() {
   return 1
 }
 
+function is_ubuntu_pc() {
+  [[ ! -e "/AGNOS" && ! -e "/TICI" && -r "/etc/os-release" ]] || return 1
+  (source /etc/os-release && [[ "${ID:-}" == "ubuntu" ]])
+}
+
 function install_linux_deps() {
-  SUDO=()
+  SUDO=""
 
   if [[ ! $(id -u) -eq 0 ]]; then
     if [[ -z $(which sudo) ]]; then
       echo "Please install sudo or run as root"
       exit 1
     fi
-    SUDO=(sudo)
+    SUDO="sudo"
+  fi
+
+  local -a ubuntu_tool_deps=()
+  if command -v apt-get > /dev/null 2>&1 && is_ubuntu_pc; then
+    # Runtime and plugin dependencies for the prebuilt PlotJuggler bundle.
+    # Development package names stay stable across supported Ubuntu releases
+    # while pulling in the release-specific runtime names (including t64).
+    ubuntu_tool_deps=(
+      qtbase5-dev
+      libgles-dev
+      libqt5charts5-dev
+      libqt5svg5-dev
+      libqt5websockets5-dev
+      libqt5serialport5-dev
+      libqt5opengl5-dev
+      libqt5x11extras5-dev
+      qtwayland5
+      libprotoc-dev
+      libzmq3-dev
+      liblz4-dev
+      libzstd-dev
+      python3-dev
+    )
   fi
 
   local missing_linux_deps=0
@@ -38,42 +66,44 @@ function install_linux_deps() {
     fi
   done
 
-  # ------------------------------------------------
-  # dependencies should never be added to this list.
-  # these are only for inflating bare docker images
-  # to their desktop equivalents.
-  #
-  # from a real desktop OS image, we install uv
-  # then use that to install all the dependencies
-  # specified in pyproject.toml.
-  # ------------------------------------------------
+  if [[ "$missing_linux_deps" -eq 0 ]]; then
+    for package in "${ubuntu_tool_deps[@]}"; do
+      if ! dpkg-query -W -f='${Status}\n' "$package" 2>/dev/null | grep -q '^install ok installed$'; then
+        missing_linux_deps=1
+        break
+      fi
+    done
+  fi
+
+  # normal stuff, this mostly for bare docker images
   if [[ "$missing_linux_deps" -eq 0 ]]; then
     # the native package managers are slow, so skip if we can
     echo "[ ] system packages already installed t=$SECONDS"
   elif command -v apt-get > /dev/null 2>&1; then
-    "${SUDO[@]}" apt-get update
-    "${SUDO[@]}" apt-get install -y --no-install-recommends ca-certificates build-essential curl libcurl4-openssl-dev locales git xclip wl-clipboard
+    $SUDO apt-get update
+    $SUDO apt-get install -y --no-install-recommends \
+      ca-certificates build-essential curl libcurl4-openssl-dev locales git \
+      "${ubuntu_tool_deps[@]}"
   elif command -v dnf > /dev/null 2>&1; then
-    "${SUDO[@]}" dnf install -y ca-certificates gcc gcc-c++ make curl libcurl-devel glibc-langpack-en git
+    $SUDO dnf install -y ca-certificates gcc gcc-c++ make curl libcurl-devel glibc-langpack-en git
   elif command -v yum > /dev/null 2>&1; then
-    "${SUDO[@]}" yum install -y ca-certificates gcc gcc-c++ make curl libcurl-devel glibc-langpack-en git
+    $SUDO yum install -y ca-certificates gcc gcc-c++ make curl libcurl-devel glibc-langpack-en git
   elif command -v pacman > /dev/null 2>&1; then
-    "${SUDO[@]}" pacman -Syu --noconfirm --needed base-devel ca-certificates curl git
+    $SUDO pacman -Syu --noconfirm --needed base-devel ca-certificates curl git
   elif command -v zypper > /dev/null 2>&1; then
-    "${SUDO[@]}" zypper --non-interactive refresh
-    "${SUDO[@]}" zypper --non-interactive install ca-certificates gcc gcc-c++ make curl libcurl-devel glibc-locale git
+    $SUDO zypper --non-interactive refresh
+    $SUDO zypper --non-interactive install ca-certificates gcc gcc-c++ make curl libcurl-devel glibc-locale git
   elif command -v apk > /dev/null 2>&1; then
-    "${SUDO[@]}" apk add --no-cache ca-certificates build-base curl curl-dev musl-locales git
+    $SUDO apk add --no-cache ca-certificates build-base curl curl-dev musl-locales git
   elif command -v xbps-install > /dev/null 2>&1; then
-    "${SUDO[@]}" xbps-install -Syu base-devel ca-certificates curl git libcurl-devel glibc-locales
+    $SUDO xbps-install -Syu base-devel ca-certificates curl git libcurl-devel glibc-locales
   else
     echo "Unsupported Linux distribution. Supported package managers: apt-get, dnf, yum, pacman, zypper, apk, xbps-install."
     exit 1
   fi
 
   if [[ -d "/etc/udev/rules.d/" ]]; then
-    local udev_rules
-    udev_rules=$(cat <<-EOF
+    $SUDO tee /etc/udev/rules.d/11-openpilot.rules > /dev/null <<-EOF
 	# Panda Jungle devices
 	SUBSYSTEM=="usb", ATTRS{idVendor}=="3801", ATTRS{idProduct}=="ddcf", MODE="0666"
 	SUBSYSTEM=="usb", ATTRS{idVendor}=="3801", ATTRS{idProduct}=="ddef", MODE="0666"
@@ -90,17 +120,11 @@ function install_linux_deps() {
 	# comma devices over ADB
 	SUBSYSTEM=="usb", ATTR{idVendor}=="04d8", ATTR{idProduct}=="1234", ENV{adb_user}="yes"
 	EOF
-    )
 
-    if ! cmp -s /etc/udev/rules.d/11-openpilot.rules <<< "$udev_rules" ||
-       [[ -e /etc/udev/rules.d/11-panda.rules || -e /etc/udev/rules.d/12-panda_jungle.rules || -e /etc/udev/rules.d/50-comma-adb.rules ]]; then
-      "${SUDO[@]}" tee /etc/udev/rules.d/11-openpilot.rules > /dev/null <<< "$udev_rules"
+    # delete the old ones
+    $SUDO rm -f /etc/udev/rules.d/11-panda.rules /etc/udev/rules.d/12-panda_jungle.rules /etc/udev/rules.d/50-comma-adb.rules
 
-      # delete the old ones
-      "${SUDO[@]}" rm -f /etc/udev/rules.d/11-panda.rules /etc/udev/rules.d/12-panda_jungle.rules /etc/udev/rules.d/50-comma-adb.rules
-
-      "${SUDO[@]}" udevadm control --reload-rules && "${SUDO[@]}" udevadm trigger || true
-    fi
+    $SUDO udevadm control --reload-rules && $SUDO udevadm trigger || true
   fi
 }
 
@@ -123,7 +147,7 @@ function install_python_deps() {
   uv self update || true
 
   echo "installing python packages..."
-  UV_PROJECT_ENVIRONMENT="$ROOT/.venv" uv sync --frozen --all-extras
+  uv sync --frozen --all-extras
   source .venv/bin/activate
 }
 

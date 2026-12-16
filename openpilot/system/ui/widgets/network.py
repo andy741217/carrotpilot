@@ -1,8 +1,8 @@
 from enum import IntEnum
 from functools import partial
-from typing import Any, cast
+from typing import cast
 
-import raylib_nb as rl
+import pyray as rl
 from openpilot.system.ui.lib.application import gui_app, TextAlignment
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.scroll_panel import GuiScrollPanel
@@ -15,21 +15,15 @@ from openpilot.system.ui.widgets.label import gui_label
 from openpilot.system.ui.widgets.scroller_tici import Scroller
 from openpilot.system.ui.widgets.list_view import ButtonAction, ListItem, MultipleButtonAction, ToggleAction, button_item, text_item
 
-if gui_app.sunnypilot_ui():
-  from openpilot.system.ui.sunnypilot.widgets.list_view import button_item_sp as button_item
-  from openpilot.system.ui.sunnypilot.widgets.list_view import ListItemSP as ListItem
-  from openpilot.system.ui.sunnypilot.widgets.list_view import ToggleActionSP as ToggleAction
-  from openpilot.system.ui.sunnypilot.widgets.list_view import MultipleButtonActionSP as MultipleButtonAction
-
 # These are only used for AdvancedNetworkSettings, standalone apps just need WifiManagerUI
 try:
   from openpilot.common.params import Params
   from openpilot.selfdrive.ui.ui_state import ui_state
   from openpilot.selfdrive.ui.lib.prime_state import PrimeType
 except Exception:
-  Params: Any = None
-  ui_state: Any = None
-  PrimeType: Any = None
+  Params = None
+  ui_state = None
+  PrimeType = None
 
 NM_DEVICE_STATE_NEED_AUTH = 60
 MIN_PASSWORD_LENGTH = 8
@@ -111,16 +105,10 @@ class NetworkUI(Widget):
 
 class AdvancedNetworkSettings(Widget):
   def __init__(self, wifi_manager: WifiManager):
-    # AdvancedNetworkSettings needs the full openpilot environment, standalone apps just use WifiManagerUI
-    from openpilot.common.params import Params
-    from openpilot.selfdrive.ui.ui_state import ui_state
-    from openpilot.selfdrive.ui.lib.prime_state import PrimeType
     super().__init__()
     self._wifi_manager = wifi_manager
     self._wifi_manager.add_callbacks(networks_updated=self._on_network_updated)
     self._params = Params()
-    self._prime_state = ui_state.prime_state
-    self._cell_prime_types = (PrimeType.NONE, PrimeType.LITE)
 
     self._keyboard = Keyboard(max_text_size=MAX_PASSWORD_LENGTH, min_text_size=MIN_PASSWORD_LENGTH, show_password_toggle=True)
 
@@ -187,7 +175,7 @@ class AdvancedNetworkSettings(Widget):
     self._wifi_manager.set_tethering_active(checked)
 
   def _toggle_roaming(self):
-    self._params.put_bool("GsmRoaming", self._roaming_action.get_state(), block=True)
+    self._params.put_bool("GsmRoaming", self._roaming_action.get_state())
 
   def _edit_apn(self):
     def update_apn(result: DialogResult):
@@ -198,7 +186,7 @@ class AdvancedNetworkSettings(Widget):
       if apn == "":
         self._params.remove("GsmApn")
       else:
-        self._params.put("GsmApn", apn, block=True)
+        self._params.put("GsmApn", apn)
 
     current_apn = self._params.get("GsmApn") or ""
     self._keyboard.reset(min_text_size=0)
@@ -208,7 +196,7 @@ class AdvancedNetworkSettings(Widget):
     gui_app.push_widget(self._keyboard)
 
   def _toggle_cellular_metered(self):
-    self._params.put_bool("GsmMetered", self._cellular_metered_action.get_state(), block=True)
+    self._params.put_bool("GsmMetered", self._cellular_metered_action.get_state())
 
   def _toggle_wifi_metered(self, metered):
     metered_type = {0: MeteredType.UNKNOWN, 1: MeteredType.YES, 2: MeteredType.NO}.get(metered, MeteredType.UNKNOWN)
@@ -265,7 +253,7 @@ class AdvancedNetworkSettings(Widget):
     self._wifi_manager.process_callbacks()
 
     # If not using prime SIM, show GSM settings and enable IPv4 forwarding
-    show_cell_settings = self._prime_state.get_type() in self._cell_prime_types
+    show_cell_settings = ui_state.prime_state.get_type() in (PrimeType.NONE, PrimeType.LITE)
     self._wifi_manager.set_ipv4_forward(show_cell_settings)
     self._roaming_btn.set_visible(show_cell_settings)
     self._apn_btn.set_visible(show_cell_settings)
@@ -297,6 +285,9 @@ class WifiManagerUI(Widget):
                                      networks_updated=self._on_network_updated,
                                      disconnected=self._on_disconnected)
 
+    #add
+    self.ip_address = self._wifi_manager.ipv4_address
+
   def show_event(self):
     super().show_event()
     # start/stop scanning when widget is visible
@@ -312,6 +303,7 @@ class WifiManagerUI(Widget):
 
   def _update_state(self):
     self._wifi_manager.process_callbacks()
+    self.ip_address = self._wifi_manager.ipv4_address
 
   def _render(self, rect: rl.Rectangle):
     if not self._networks:

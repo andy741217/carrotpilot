@@ -6,10 +6,10 @@
 #include <utility>
 
 #include "common/util.h"
-#include "common/yuv.h"
-#include "tools/replay/py_tools.h"
+#include "libyuv.h"
+#include "tools/replay/py_downloader.h"
 #include "tools/replay/util.h"
-#include "common/hardware/hw.h"
+#include "system/hardware/hw.h"
 
 #ifdef __APPLE__
 #define HW_DEVICE_TYPE AV_HWDEVICE_TYPE_VIDEOTOOLBOX
@@ -42,7 +42,7 @@ struct DecoderManager {
     std::unique_ptr<VideoDecoder> decoder;
     #ifndef __APPLE__
     if (!Hardware::PC() && hw_decoder) {
-      decoder = std::make_unique<V4LVideoDecoder>();
+      decoder = std::make_unique<QcomVideoDecoder>();
     } else
     #endif
     {
@@ -75,7 +75,7 @@ FrameReader::~FrameReader() {
 bool FrameReader::load(CameraType type, const std::string &url, bool no_hw_decoder, std::atomic<bool> *abort, bool local_cache) {
   std::string local_file_path;
   if (url.find("https://") == 0 || url.find("http://") == 0) {
-    local_file_path = PyTools::download(url, local_cache, abort);
+    local_file_path = PyDownloader::download(url, local_cache, abort);
     if (local_file_path.empty()) return false;
   } else {
     local_file_path = url;
@@ -258,29 +258,29 @@ bool FFmpegVideoDecoder::copyBuffer(AVFrame *f, VisionBuf *buf) {
       memcpy(buf->uv + i*buf->stride, f->data[1] + i*f->linesize[1], width);
     }
   } else {
-    yuv::i420_to_nv12(f->data[0], f->linesize[0],
-                      f->data[1], f->linesize[1],
-                      f->data[2], f->linesize[2],
-                      buf->y, buf->stride,
-                      buf->uv, buf->stride,
-                      width, height);
+    libyuv::I420ToNV12(f->data[0], f->linesize[0],
+                       f->data[1], f->linesize[1],
+                       f->data[2], f->linesize[2],
+                       buf->y, buf->stride,
+                       buf->uv, buf->stride,
+                       width, height);
   }
   return true;
 }
 
 #ifndef __APPLE__
-bool V4LVideoDecoder::open(AVCodecParameters *codecpar, bool hw_decoder) {
+bool QcomVideoDecoder::open(AVCodecParameters *codecpar, bool hw_decoder) {
   if (codecpar->codec_id != AV_CODEC_ID_HEVC) {
     rError("Hardware decoder only supports HEVC codec");
     return false;
   }
   width = codecpar->width;
   height = codecpar->height;
-  v4l_decoder.init(V4LDecoder::DEVICE, width, height, V4L2_PIX_FMT_HEVC);
+  msm_vidc.init(VIDEO_DEVICE, width, height, V4L2_PIX_FMT_HEVC);
   return true;
 }
 
-bool V4LVideoDecoder::decode(FrameReader *reader, int idx, VisionBuf *buf) {
+bool QcomVideoDecoder::decode(FrameReader *reader, int idx, VisionBuf *buf) {
   int from_idx = idx;
   if (idx != reader->prev_idx + 1) {
     // seeking to the nearest key frame
@@ -301,10 +301,10 @@ bool V4LVideoDecoder::decode(FrameReader *reader, int idx, VisionBuf *buf) {
   reader->prev_idx = idx;
   bool result = false;
   AVPacket pkt;
-  v4l_decoder.avctx = reader->input_ctx;
+  msm_vidc.avctx = reader->input_ctx;
   for (int i = from_idx; i <= idx; ++i) {
     if (av_read_frame(reader->input_ctx, &pkt) == 0) {
-      result = v4l_decoder.decodeFrame(&pkt, buf) && (i == idx);
+      result = msm_vidc.decodeFrame(&pkt, buf) && (i == idx);
       av_packet_unref(&pkt);
     }
   }

@@ -1,4 +1,3 @@
-from openpilot.common.test import OpenpilotTestCase
 from openpilot.cereal import log
 from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.selfdrived.state import StateMachine, SOFT_DISABLE_TIME
@@ -14,15 +13,15 @@ ALL_STATES = tuple(State.schema.enumerants.values())
 ENABLE_EVENT_TYPES = (ET.ENABLE, ET.PRE_ENABLE, ET.OVERRIDE_LATERAL, ET.OVERRIDE_LONGITUDINAL)
 
 
-def make_event(event_types: list[str | None]):
-  EVENTS[0] = {}
+def make_event(event_types):
+  event = {}
   for ev in event_types:
-    if ev is not None:
-      EVENTS[0][ev] = NormalPermanentAlert("alert")
+    event[ev] = NormalPermanentAlert("alert")
+  EVENTS[0] = event
   return 0
 
 
-class TestStateMachine(OpenpilotTestCase):
+class TestStateMachine:
   def setup_method(self):
     self.events = Events()
     self.state_machine = StateMachine()

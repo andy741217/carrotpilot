@@ -1,26 +1,28 @@
-import unittest
+import pytest
 import subprocess
 import threading
 import time
 from typing import cast
 
-from openpilot.common.test import OpenpilotTestCase
+from openpilot.common.api import comma_connect_enabled
 from openpilot.common.params import Params
 from openpilot.common.timeout import Timeout
 from openpilot.system.athena import athenad
-from openpilot.common.hardware import COMMA_HARDWARE
+from openpilot.system.manager.helpers import write_onroad_params
+from openpilot.system.hardware import TICI
 
 TIMEOUT_TOLERANCE = 20  # seconds
 
 
 def wifi_radio(on: bool) -> None:
-  if not COMMA_HARDWARE:
+  if not TICI:
     return
   print(f"wifi {'on' if on else 'off'}")
   subprocess.run(["nmcli", "radio", "wifi", "on" if on else "off"], check=True)
 
 
-class TestAthenadPing(OpenpilotTestCase):
+@pytest.mark.skipif(not comma_connect_enabled(), reason="requires explicit cloud opt-in")
+class TestAthenadPing:
   params: Params
   dongle_id: str
 
@@ -56,14 +58,14 @@ class TestAthenadPing(OpenpilotTestCase):
       self.athenad.join()
 
   def assertTimeout(self, reconnect_time: float, subtests, mocker) -> None:
-    # each connection attempt is a forked session process
-    mock_fork = mocker.patch.object(athenad, "fork", wraps=athenad.fork)
-    def sessions() -> int:
-      return sum(call.args[0] is athenad.run_session for call in mock_fork.call_args_list)
-
     self.athenad.start()
+
+    mock_create_connection = mocker.patch('openpilot.system.athena.athenad.create_connection',
+                                          new_callable=lambda: mocker.MagicMock(wraps=athenad.create_connection))
+
     time.sleep(1)
-    assert sessions() == 1
+    mock_create_connection.assert_called_once()
+    mock_create_connection.reset_mock()
 
     # check normal behavior, server pings on connection
     with subtests.test("Wi-Fi: receives ping"), Timeout(70, "no ping received"):
@@ -71,7 +73,7 @@ class TestAthenadPing(OpenpilotTestCase):
         time.sleep(0.1)
       print("ping received")
 
-    assert sessions() == 1
+    mock_create_connection.assert_not_called()
 
     # websocket should attempt reconnect after short time
     with subtests.test("LTE: attempt reconnect"):
@@ -79,7 +81,7 @@ class TestAthenadPing(OpenpilotTestCase):
       print("waiting for reconnect attempt")
       start_time = time.monotonic()
       with Timeout(reconnect_time, "no reconnect attempt"):
-        while sessions() == 1:
+        while not mock_create_connection.called:
           time.sleep(0.1)
         print(f"reconnect attempt after {time.monotonic() - start_time:.2f}s")
 
@@ -91,12 +93,12 @@ class TestAthenadPing(OpenpilotTestCase):
         time.sleep(0.1)
       print("ping received")
 
-  @unittest.skipIf(not COMMA_HARDWARE, "only run on desk")
+  @pytest.mark.skipif(not TICI, reason="only run on desk")
   def test_offroad(self, subtests, mocker) -> None:
-    self.params.put_bool("IsOffroad", True, block=True)
+    write_onroad_params(False, self.params)
     self.assertTimeout(60 + TIMEOUT_TOLERANCE, subtests, mocker)  # based using TCP keepalive settings
 
-  @unittest.skipIf(not COMMA_HARDWARE, "only run on desk")
+  @pytest.mark.skipif(not TICI, reason="only run on desk")
   def test_onroad(self, subtests, mocker) -> None:
-    self.params.put_bool("IsOffroad", False, block=True)
+    write_onroad_params(True, self.params)
     self.assertTimeout(21 + TIMEOUT_TOLERANCE, subtests, mocker)

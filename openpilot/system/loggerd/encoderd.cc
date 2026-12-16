@@ -1,16 +1,10 @@
 #include <cassert>
-#ifdef __COMMA_HARDWARE__
-#include <exception>
-#include <stdexcept>
-#endif
 
-#ifdef __COMMA_HARDWARE__
-#include "system/loggerd/clip_encoder.h"
-#endif
+#include "common/params.h"
 #include "system/loggerd/loggerd.h"
 #include "system/loggerd/encoder/jpeg_encoder.h"
 
-#ifdef __COMMA_HARDWARE__
+#ifdef __TICI__
 #include "system/loggerd/encoder/v4l_encoder.h"
 #define Encoder V4LEncoder
 #else
@@ -51,32 +45,18 @@ bool sync_encoders(EncoderdState *s, VisionStreamType cam_type, uint32_t frame_i
   }
 }
 
-void encoder_set_bitrate(std::unique_ptr<Encoder> &e) {
-  static Params params;
-  std::string val = params.get("LivestreamEncoderBitrate");
-  if (val.empty()) return;
-  int bitrate = std::stoi(val);
-  e->set_bitrate(bitrate);
-}
 
-void encoder_request_keyframe(std::unique_ptr<Encoder> &e) {
-  static Params params;
-  if (!params.getBool("LivestreamRequestKeyframe")) return;
-  e->request_keyframe();
-}
-
-void encoder_thread(EncoderdState *s, const LogCameraInfo &cam_info) {
+void encoder_thread(EncoderdState *s, const LogCameraInfo &cam_info, bool encode_on_demand) {
   util::set_thread_name(cam_info.thread_name);
 
   std::vector<std::unique_ptr<Encoder>> encoders;
-
   VisionIpcClient vipc_client = VisionIpcClient("camerad", cam_info.stream_type, false);
+  Params params;
 
   std::unique_ptr<JpegEncoder> jpeg_encoder;
 
-  const bool live = std::all_of(cam_info.encoder_infos.begin(), cam_info.encoder_infos.end(), [](auto &e) { return e.is_live; });
-
   int cur_seg = 0;
+  bool prewarm_pending = encode_on_demand;
   while (!do_exit) {
     if (!vipc_client.connect(false)) {
       util::sleep_for(5);
@@ -91,6 +71,7 @@ void encoder_thread(EncoderdState *s, const LogCameraInfo &cam_info) {
 
       for (const auto &encoder_info : cam_info.encoder_infos) {
         auto &e = encoders.emplace_back(new Encoder(encoder_info, buf_info.width, buf_info.height));
+        e->set_idle(false);
         e->encoder_open();
       }
 
@@ -101,8 +82,6 @@ void encoder_thread(EncoderdState *s, const LogCameraInfo &cam_info) {
     }
 
     bool lagging = false;
-    bool subscribed = false;
-    int frames_waited = 0;
     while (!do_exit) {
       VisionIpcBufExtra extra;
       VisionBuf* buf = vipc_client.recv(&extra);
@@ -118,21 +97,25 @@ void encoder_thread(EncoderdState *s, const LogCameraInfo &cam_info) {
       }
       lagging = false;
 
-      // creating our publishers kicked out any subscriber that was already connected (loggerd), and they lose
-      // everything we send until they reconnect, like the first keyframe. so wait for them, but not forever
-      if (!live && !subscribed) {
-        subscribed = std::all_of(encoders.begin(), encoders.end(), [](auto &e) { return e->subscribed(); }) || ++frames_waited > MAIN_FPS * 2;
-        if (!subscribed) continue;
-      }
-
-      if (!live && !sync_encoders(s, cam_info.stream_type, extra.frame_id)) {
+      if (!sync_encoders(s, cam_info.stream_type, extra.frame_id)) {
         continue;
       }
       if (do_exit) break;
 
+      // Prime VIDC with one frame so firmware loading, DMA mapping, and codec
+      // headers are complete before a user requests Carrot Vision.
+      const bool session_active = !encode_on_demand || params.getBool("CarrotVisionActive");
+      const bool idle = !session_active && !prewarm_pending;
+      for (auto &e : encoders) {
+        e->set_idle(idle);
+      }
+      if (idle) {
+        continue;
+      }
+
       // do rotation if required
       const int frames_per_seg = SEGMENT_LENGTH * MAIN_FPS;
-      if (!live && extra.frame_id >= ((cur_seg + 1) * frames_per_seg) + s->start_frame_id) {
+      if (!encode_on_demand && cur_seg >= 0 && extra.frame_id >= ((cur_seg + 1) * frames_per_seg) + s->start_frame_id) {
         for (auto &e : encoders) {
           e->encoder_close();
           e->encoder_open();
@@ -142,17 +125,13 @@ void encoder_thread(EncoderdState *s, const LogCameraInfo &cam_info) {
 
       // encode a frame
       for (int i = 0; i < encoders.size(); ++i) {
-        if (cam_info.encoder_infos[i].is_live) {
-          encoder_set_bitrate(encoders[i]);
-          encoder_request_keyframe(encoders[i]);
-        }
-
         int out_id = encoders[i]->encode_frame(buf, &extra);
 
         if (out_id == -1) {
           LOGE("Failed to encode frame. frame_id: %d", extra.frame_id);
         }
       }
+      prewarm_pending = false;
 
       if (jpeg_encoder && (extra.frame_id % 1200 == 100)) {
         jpeg_encoder->pushThumbnail(buf, extra);
@@ -162,7 +141,7 @@ void encoder_thread(EncoderdState *s, const LogCameraInfo &cam_info) {
 }
 
 template <size_t N>
-void encoderd_thread(const LogCameraInfo (&cameras)[N]) {
+void encoderd_thread(const LogCameraInfo (&cameras)[N], bool encode_on_demand = false) {
   EncoderdState s;
 
   std::set<VisionStreamType> streams;
@@ -179,9 +158,11 @@ void encoderd_thread(const LogCameraInfo (&cameras)[N]) {
     for (auto stream : streams) {
       auto it = std::find_if(std::begin(cameras), std::end(cameras),
                              [stream](auto &cam) { return cam.stream_type == stream; });
-      assert(it != std::end(cameras));
+      if (it == std::end(cameras)) {
+        continue;
+      }
       ++s.max_waiting;
-      encoder_threads.push_back(std::thread(encoder_thread, &s, *it));
+      encoder_threads.push_back(std::thread(encoder_thread, &s, *it, encode_on_demand));
     }
 
     for (auto &t : encoder_threads) t.join();
@@ -189,50 +170,28 @@ void encoderd_thread(const LogCameraInfo (&cameras)[N]) {
 }
 
 int main(int argc, char* argv[]) {
-#ifdef __COMMA_HARDWARE__
-  if (argc > 1 && std::string(argv[1]) == "--clip") {
-    if (argc < 6) {
-      fprintf(stderr, "usage: encoderd --clip OUTPUT START DURATION [--bitrate BPS] [--speedup N] "
-                      "[--metadata JSON] SEGMENT [SEGMENT ...]\n");
-      return 2;
-    }
-    try {
-      int bitrate = 5'000'000;
-      int speedup = 1;
-      std::string metadata;
-      int input_arg = 5;
-      while (input_arg < argc && std::string(argv[input_arg]).rfind("--", 0) == 0) {
-        const std::string option = argv[input_arg++];
-        if (option == "--") break;
-        if (input_arg == argc) throw std::invalid_argument("missing clip option value");
-        if (option == "--bitrate") bitrate = std::stoi(argv[input_arg++]);
-        else if (option == "--speedup") speedup = std::stoi(argv[input_arg++]);
-        else if (option == "--metadata") metadata = argv[input_arg++];
-        else throw std::invalid_argument("unknown clip option: " + option);
-      }
-      if (input_arg == argc) throw std::invalid_argument("missing clip input");
-      std::vector<std::string> inputs(argv + input_arg, argv + argc);
-      return encode_clip(inputs, argv[2], std::stod(argv[3]), std::stod(argv[4]),
-                         bitrate, speedup, metadata);
-    } catch (const std::exception &e) {
-      fprintf(stderr, "clip encoding failed: %s\n", e.what());
-      return 1;
-    }
-  }
-#endif
+  const std::string mode = argc > 1 ? argv[1] : "";
+  const bool carrot_vision_mode = mode == "--carrot-vision-road";
   if (!Hardware::PC()) {
-    int ret;
-    ret = util::set_realtime_priority(52);
-    assert(ret == 0);
-    ret = util::set_core_affinity({3});
+    // Carrot Vision is optional and may drop frames. Keeping its V4L setup and
+    // worker threads out of SCHED_FIFO prevents on-demand video work from
+    // delaying control and camera services.
+    if (!carrot_vision_mode) {
+      int ret = util::set_realtime_priority(52);
+      assert(ret == 0);
+    }
+    // Main/logging encoders keep their established core 3 placement. Keep the
+    // independent Carrot Vision encoder off the UI and camera/control cores.
+    int ret = util::set_core_affinity({carrot_vision_mode ? 0 : 3});
     assert(ret == 0);
   }
   if (argc > 1) {
-    std::string arg1(argv[1]);
-    if (arg1 == "--stream") {
+    if (mode == "--stream") {
       encoderd_thread(stream_cameras_logged);
+    } else if (carrot_vision_mode) {
+      encoderd_thread(carrot_vision_cameras_logged, true);
     } else {
-      LOGE("Argument '%s' is not supported", arg1.c_str());
+      LOGE("Argument '%s' is not supported", mode.c_str());
     }
   } else {
     encoderd_thread(cameras_logged);

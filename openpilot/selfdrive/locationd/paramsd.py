@@ -2,16 +2,22 @@
 import os
 import numpy as np
 import capnp
+import time
+
+import json
+import math
 
 import openpilot.cereal.messaging as messaging
-from openpilot.cereal import log
-from opendbc.car.structs import car
+from openpilot.cereal import car, log
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process, DT_MDL
 from openpilot.selfdrive.locationd.models.car_kf import CarKalman, ObservationKind, States
 from openpilot.selfdrive.locationd.models.constants import GENERATED_DIR
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 from openpilot.common.swaglog import cloudlog
+
+from openpilot.common.gps import get_gps_location_service
+from opendbc.car.lateral_geometry import LateralGeometry, requested_center_to_front_ratio
 
 MAX_ANGLE_OFFSET_DELTA = 20 * DT_MDL  # Max 20 deg/s
 ROLL_MAX_DELTA = np.radians(20.0) * DT_MDL  # 20deg in 1 second is well within curvature limits
@@ -26,7 +32,7 @@ LOW_ACTIVE_SPEED = 10.0
 
 
 class VehicleParamsLearner:
-  def __init__(self, CP: car.CarParams, steer_ratio: float, stiffness_factor: float, angle_offset: float, P_initial: np.ndarray | None = None):
+  def __init__(self, CP: car.CarParams, steer_ratio: float, stiffness_factor: float, angle_offset: float, P_initial: np.ndarray | None = None, geometry_ratio: float | None = None):
     self.kf = CarKalman(GENERATED_DIR)
 
     self.x_initial = CarKalman.initial_x.copy()
@@ -35,13 +41,11 @@ class VehicleParamsLearner:
     self.x_initial[States.ANGLE_OFFSET] = angle_offset
     self.P_initial = P_initial if P_initial is not None else CarKalman.P_initial
 
-    self.kf.set_globals(
-      rotational_inertia=CP.rotationalInertiaPerMass,
-      center_to_front=CP.centerToFront,
-      center_to_rear=CP.wheelbase - CP.centerToFront,
-      stiffness_front=CP.tireStiffnessFrontPerMass,
-      stiffness_rear=CP.tireStiffnessRearPerMass
-    )
+    self.geometry = LateralGeometry(CP)
+    self.mass, self.rotational_inertia = CP.mass, CP.rotationalInertia
+    if geometry_ratio is not None:
+      self.geometry.update(geometry_ratio)
+    self.apply_geometry()
 
     self.min_sr, self.max_sr = 0.5 * CP.steerRatio, 2.0 * CP.steerRatio
 
@@ -57,6 +61,22 @@ class VehicleParamsLearner:
 
     self.reset(None)
 
+  def apply_geometry(self):
+    self.kf.set_globals(
+      mass=self.mass,
+      rotational_inertia=self.rotational_inertia,
+      center_to_front=self.geometry.center_to_front,
+      center_to_rear=self.geometry.wheelbase - self.geometry.center_to_front,
+      stiffness_front=self.geometry.stiffness_front,
+      stiffness_rear=self.geometry.stiffness_rear,
+    )
+
+  def update_geometry(self, target: float, dt: float):
+    if self.geometry.step(target, dt):
+      self.apply_geometry()
+      # Keep learned state/covariance; old rewind history used a different model.
+      self.kf.filter.reset_rewind()
+
   def reset(self, t: float | None):
     self.kf.init_state(self.x_initial, covs=self.P_initial, filter_time=t)
 
@@ -64,10 +84,10 @@ class VehicleParamsLearner:
     self.avg_angle_offset = self.angle_offset
 
   def handle_log(self, t: float, which: str, msg: capnp._DynamicStructReader):
-    if which == 'deviceMotion':
+    if which == 'livePose':
       t = msg.timestamp * 1e-9
-      device_motion = Pose.from_device_motion(msg)
-      calibrated_pose = self.calibrator.build_calibrated_pose(device_motion)
+      device_pose = Pose.from_live_pose(msg)
+      calibrated_pose = self.calibrator.build_calibrated_pose(device_pose)
 
       yaw_rate, yaw_rate_std = calibrated_pose.angular_velocity.z, calibrated_pose.angular_velocity.z_std
       yaw_rate_valid = msg.angularVelocityDevice.valid
@@ -78,7 +98,7 @@ class VehicleParamsLearner:
         yaw_rate, yaw_rate_std = 0.0, np.radians(10.0)
       self.observed_yaw_rate = yaw_rate
 
-      localizer_roll, localizer_roll_std = device_motion.orientation.x, device_motion.orientation.x_std
+      localizer_roll, localizer_roll_std = device_pose.orientation.x, device_pose.orientation.x_std
       localizer_roll_std = np.radians(1) if np.isnan(localizer_roll_std) else localizer_roll_std
       roll_valid = (localizer_roll_std < ROLL_STD_MAX) and (ROLL_MIN < localizer_roll < ROLL_MAX) and msg.sensorsOK
       if roll_valid:
@@ -112,15 +132,15 @@ class VehicleParamsLearner:
         self.kf.predict_and_observe(t, ObservationKind.STIFFNESS, np.array([[stiffness]]))
         self.kf.predict_and_observe(t, ObservationKind.STEER_RATIO, np.array([[steer_ratio]]))
 
-    elif which == 'extrinsicsCalibration':
-      self.calibrator.feed_extrinsics_calibration(msg)
+    elif which == 'liveCalibration':
+      self.calibrator.feed_live_calib(msg)
 
     elif which == 'carState':
       steering_angle = msg.steeringAngleDeg
 
       in_linear_region = abs(steering_angle) < 45
       self.observed_speed = msg.vEgo
-      self.active = self.observed_speed > MIN_ACTIVE_SPEED and in_linear_region and msg.gearShifter != car.CarState.GearShifter.reverse
+      self.active = self.observed_speed > MIN_ACTIVE_SPEED and in_linear_region
 
       if self.active:
         self.kf.predict_and_observe(t, ObservationKind.STEER_ANGLE, np.array([[np.radians(steering_angle)]]))
@@ -135,7 +155,7 @@ class VehicleParamsLearner:
     x = self.kf.x
     P = np.sqrt(self.kf.P.diagonal())
     if not np.all(np.isfinite(x)):
-      cloudlog.error("NaN in vehicleParameters estimate. Resetting to default values")
+      cloudlog.error("NaN in liveParameters estimate. Resetting to default values")
       self.reset(self.kf.t)
       x = self.kf.x
 
@@ -155,38 +175,39 @@ class VehicleParamsLearner:
     self.total_offset_valid = check_valid_with_hysteresis(self.total_offset_valid, self.angle_offset, OFFSET_MAX, OFFSET_LOWERED_MAX)
     self.roll_valid = check_valid_with_hysteresis(self.roll_valid, self.roll, ROLL_MAX, ROLL_LOWERED_MAX)
 
-    msg = messaging.new_message('vehicleParameters')
+    msg = messaging.new_message('liveParameters')
 
     msg.valid = valid
 
-    vehicleParameters = msg.vehicleParameters
-    vehicleParameters.posenetValid = True
-    vehicleParameters.sensorValid = sensors_valid
-    vehicleParameters.steerRatio = float(x[States.STEER_RATIO].item())
-    vehicleParameters.stiffnessFactor = float(x[States.STIFFNESS].item())
-    vehicleParameters.roll = float(self.roll)
-    vehicleParameters.angleOffsetAverageDeg = float(self.avg_angle_offset)
-    vehicleParameters.angleOffsetDeg = float(self.angle_offset)
-    vehicleParameters.steerRatioValid = self.min_sr <= vehicleParameters.steerRatio <= self.max_sr
-    vehicleParameters.stiffnessFactorValid = 0.2 <= vehicleParameters.stiffnessFactor <= 5.0
-    vehicleParameters.angleOffsetAverageValid = bool(self.avg_offset_valid)
-    vehicleParameters.angleOffsetValid = bool(self.total_offset_valid)
-    vehicleParameters.valid = all((
-      vehicleParameters.angleOffsetAverageValid,
-      vehicleParameters.angleOffsetValid ,
+    liveParameters = msg.liveParameters
+    liveParameters.posenetValid = True
+    liveParameters.sensorValid = sensors_valid
+    liveParameters.centerToFrontRatio = self.geometry.ratio
+    liveParameters.steerRatio = float(x[States.STEER_RATIO].item())
+    liveParameters.stiffnessFactor = float(x[States.STIFFNESS].item())
+    liveParameters.roll = float(self.roll)
+    liveParameters.angleOffsetAverageDeg = float(self.avg_angle_offset)
+    liveParameters.angleOffsetDeg = float(self.angle_offset)
+    liveParameters.steerRatioValid = self.min_sr <= liveParameters.steerRatio <= self.max_sr
+    liveParameters.stiffnessFactorValid = 0.2 <= liveParameters.stiffnessFactor <= 5.0
+    liveParameters.angleOffsetAverageValid = bool(self.avg_offset_valid)
+    liveParameters.angleOffsetValid = bool(self.total_offset_valid)
+    liveParameters.valid = all((
+      liveParameters.angleOffsetAverageValid,
+      liveParameters.angleOffsetValid ,
       self.roll_valid,
       roll_std < ROLL_STD_MAX,
-      vehicleParameters.stiffnessFactorValid,
-      vehicleParameters.steerRatioValid,
+      liveParameters.stiffnessFactorValid,
+      liveParameters.steerRatioValid,
     ))
-    vehicleParameters.steerRatioStd = float(P[States.STEER_RATIO].item())
-    vehicleParameters.stiffnessFactorStd = float(P[States.STIFFNESS].item())
-    vehicleParameters.angleOffsetAverageStd = float(P[States.ANGLE_OFFSET].item())
-    vehicleParameters.angleOffsetFastStd = float(P[States.ANGLE_OFFSET_FAST].item())
+    liveParameters.steerRatioStd = float(P[States.STEER_RATIO].item())
+    liveParameters.stiffnessFactorStd = float(P[States.STIFFNESS].item())
+    liveParameters.angleOffsetAverageStd = float(P[States.ANGLE_OFFSET].item())
+    liveParameters.angleOffsetFastStd = float(P[States.ANGLE_OFFSET_FAST].item())
     if debug:
-      vehicleParameters.debugFilterState = log.VehicleParameters.FilterState.new_message()
-      vehicleParameters.debugFilterState.value = x.tolist()
-      vehicleParameters.debugFilterState.std = P.tolist()
+      liveParameters.debugFilterState = log.LiveParametersData.FilterState.new_message()
+      liveParameters.debugFilterState.value = x.tolist()
+      liveParameters.debugFilterState.std = P.tolist()
 
     return msg
 
@@ -199,7 +220,26 @@ def check_valid_with_hysteresis(current_valid: bool, val: float, threshold: floa
   return current_valid
 
 
-def retrieve_initial_vehicle_params(params: Params, CP: car.CarParams, replay: bool, debug: bool):
+# TODO: Remove this function after few releases (added in 0.9.9)
+def migrate_cached_vehicle_params_if_needed(params: Params):
+  last_parameters_data_old = params.get("LiveParameters")
+  last_parameters_data = params.get("LiveParametersV2")
+  if last_parameters_data_old is None or last_parameters_data is not None:
+    return
+
+  try:
+    last_parameters_msg = messaging.new_message('liveParameters')
+    last_parameters_msg.liveParameters.valid = True
+    last_parameters_msg.liveParameters.steerRatio = last_parameters_data_old['steerRatio']
+    last_parameters_msg.liveParameters.stiffnessFactor = last_parameters_data_old['stiffnessFactor']
+    last_parameters_msg.liveParameters.angleOffsetAverageDeg = last_parameters_data_old['angleOffsetAverageDeg']
+    params.put("LiveParametersV2", last_parameters_msg.to_bytes())
+  except Exception as e:
+    cloudlog.error(f"Failed to perform parameter migration: {e}")
+    params.remove("LiveParameters")
+
+
+def retrieve_initial_vehicle_params(params: Params, CP: car.CarParams, replay: bool, debug: bool, geometry_ratio: float | None = None):
   last_parameters_data = params.get("LiveParametersV2")
   last_carparams_data = params.get("CarParamsPrevRoute")
 
@@ -209,10 +249,15 @@ def retrieve_initial_vehicle_params(params: Params, CP: car.CarParams, replay: b
   if last_parameters_data is not None and last_carparams_data is not None:
     try:
       with log.Event.from_bytes(last_parameters_data) as last_lp_msg, car.CarParams.from_bytes(last_carparams_data) as last_CP:
-        lp = last_lp_msg.vehicleParameters
+        lp = last_lp_msg.liveParameters
         # Check if car model matches
         if last_CP.carFingerprint != CP.carFingerprint:
           raise Exception("Car model mismatch")
+        previous_ratio = lp.centerToFrontRatio or last_CP.centerToFront / last_CP.wheelbase
+        expected_ratio = geometry_ratio if geometry_ratio is not None else CP.centerToFront / CP.wheelbase
+        if (not math.isclose(last_CP.wheelbase, CP.wheelbase, rel_tol=1e-6) or
+            not math.isclose(previous_ratio, expected_ratio, rel_tol=1e-6)):
+          raise Exception("Vehicle geometry changed")
 
         # Check if starting values are sane
         min_sr, max_sr = 0.5 * CP.steerRatio, 2.0 * CP.steerRatio
@@ -247,31 +292,60 @@ def main():
   DEBUG = bool(int(os.getenv("DEBUG", "0")))
   REPLAY = bool(int(os.getenv("REPLAY", "0")))
 
-  pm = messaging.PubMaster(['vehicleParameters'])
-  sm = messaging.SubMaster(['deviceMotion', 'extrinsicsCalibration', 'carState'], poll='deviceMotion')
+  pm = messaging.PubMaster(['liveParameters'])
+  gps_location_service = get_gps_location_service(Params())
+  sm = messaging.SubMaster(
+    ['livePose', 'liveCalibration', 'carState', gps_location_service],
+    poll='livePose',
+    ignore_alive=[gps_location_service],
+    ignore_valid=[gps_location_service]
+  )
 
   params = Params()
   CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
 
-  steer_ratio, stiffness_factor, angle_offset_deg, pInitial = retrieve_initial_vehicle_params(params, CP, REPLAY, DEBUG)
-  learner = VehicleParamsLearner(CP, steer_ratio, stiffness_factor, np.radians(angle_offset_deg), pInitial)
+  migrate_cached_vehicle_params_if_needed(params)
+
+  geometry_ratio = CP.centerToFront / CP.wheelbase if REPLAY else requested_center_to_front_ratio(params, CP)
+  steer_ratio, stiffness_factor, angle_offset_deg, pInitial = retrieve_initial_vehicle_params(params, CP, REPLAY, DEBUG, geometry_ratio)
+  learner = VehicleParamsLearner(CP, steer_ratio, stiffness_factor, np.radians(angle_offset_deg), pInitial, geometry_ratio)
+  last_geometry_time = time.monotonic()
+
+  params_memory = Params("/dev/shm/params")
+  params_memory.remove("LastGPSPosition")
 
   while True:
     sm.update()
+    geometry_time = time.monotonic()
+    if not REPLAY:
+      learner.update_geometry(requested_center_to_front_ratio(params, CP), geometry_time - last_geometry_time)
+    last_geometry_time = geometry_time
     if sm.all_checks():
       for which in sorted(sm.updated.keys(), key=lambda x: sm.logMonoTime[x]):
         if sm.updated[which]:
           t = sm.logMonoTime[which] * 1e-9
           learner.handle_log(t, which, sm[which])
 
-    if sm.updated['deviceMotion']:
+    if sm.updated[gps_location_service]:
+      gps = sm[gps_location_service]
+      if gps.hasFix:
+        bearing = gps.bearingDeg
+        lat = gps.latitude
+        lon = gps.longitude
+        params_memory.put_nonblocking("LastGPSPosition", json.dumps({
+          "latitude": lat,
+          "longitude": lon,
+          "bearing": bearing
+        }))
+
+    if sm.updated['livePose']:
       msg = learner.get_msg(sm.all_checks(), debug=DEBUG)
 
       msg_dat = msg.to_bytes()
       if sm.frame % 1200 == 0:  # once a minute
-        params.put("LiveParametersV2", msg_dat)
+        params.put_nonblocking("LiveParametersV2", msg_dat)
 
-      pm.send('vehicleParameters', msg_dat)
+      pm.send('liveParameters', msg_dat)
 
 
 if __name__ == "__main__":

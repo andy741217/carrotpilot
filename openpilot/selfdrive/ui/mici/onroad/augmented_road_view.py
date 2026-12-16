@@ -1,17 +1,25 @@
+import json
+import os
+import re
+import time
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
+from urllib.parse import quote, urlencode
+from urllib.request import urlopen
 import numpy as np
-import raylib_nb as rl
-from openpilot.cereal import log
-from opendbc.car.structs import car
-from openpilot.cereal.visionipc import VisionStreamType
-from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
+import pyray as rl
+from openpilot.cereal import messaging, car, log
+from msgq.visionipc import VisionStreamType
+from openpilot.selfdrive.ui.ui_state import ui_state
+from openpilot.selfdrive.ui.render_diagnostics import RenderDiagnostics
+from openpilot.selfdrive.ui.overlay_state import OverlayState
+from openpilot.system.ui.lib import native_draw, native_geometry, native_text
 from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.alert_renderer import AlertRenderer
-from openpilot.selfdrive.ui.mici.onroad.driver_state import DriverStateRenderer
-from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
+from openpilot.selfdrive.ui.onroad.driver_preview import DriverPreview
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
-from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer
-from openpilot.selfdrive.ui.mici.onroad.navigation import NavigationPanel, PANEL_WIDTH
+from openpilot.selfdrive.ui.mici.onroad.vision_renderer import VisionRenderer
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall
 from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
 from openpilot.system.ui.lib.application import FontWeight, gui_app, MousePos, MouseEvent, TextAlignment, TextAlignmentVertical
@@ -22,18 +30,253 @@ from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCamera
 from openpilot.common.transformations.orientation import rot_from_euler
 from enum import IntEnum
 
-if gui_app.sunnypilot_ui():
-  from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import HudRendererSP as HudRenderer
-  from openpilot.selfdrive.ui.sunnypilot.ui_state import OnroadTimerStatus
+from openpilot.selfdrive.ui.mici.onroad.traffic_light import TrafficLight
+import math
+from openpilot.common.params import Params
 
 OpState = log.SelfdriveState.OpenpilotState
-CALIBRATED = log.ExtrinsicsCalibration.Status.calibrated
-NARROW_ROAD_CAM = VisionStreamType.VISION_STREAM_NARROW_ROAD
+CALIBRATED = log.LiveCalibrationData.Status.calibrated
+ROAD_CAM = VisionStreamType.VISION_STREAM_ROAD
 WIDE_CAM = VisionStreamType.VISION_STREAM_WIDE_ROAD
-VisualAlert = car.CarControl.HUDControl.VisualAlert
-DM_ALERTS = ('driverDistracted2', 'driverDistracted3')
-UNCOLORED_ALERTS = ('brakeHold', 'resumeRequired', 'laneChangeBlocked', 'driverUnresponsive1', 'driverUnresponsive2', 'driverUnresponsive3')
 DEFAULT_DEVICE_CAMERA = DEVICE_CAMERAS["tici", "ar0231"]
+
+
+def navigation_instruction_zh_tw(instruction):
+  primary = instruction.maneuverPrimaryText.strip()
+  maneuver_type = instruction.maneuverType
+  modifier = instruction.maneuverModifier
+  directions = {
+    "left": "左轉", "right": "右轉", "slight left": "靠左", "slight right": "靠右",
+    "sharp left": "大幅左轉", "sharp right": "大幅右轉",
+    "straight": "直行", "uturn": "迴轉",
+  }
+  side = "左" if modifier.endswith("left") else "右" if modifier.endswith("right") else None
+  types = {"arrive": "抵達目的地", "roundabout": "進入圓環", "rotary": "進入圓環",
+           "exit roundabout": "離開圓環", "exit rotary": "離開圓環", "merge": "匯入車道",
+           "on ramp": "駛入匝道", "notification": "導航提醒"}
+  if maneuver_type == "fork" and side:
+    phrase = side + "側分岔"
+  elif maneuver_type == "off ramp" and side:
+    phrase = side + "側出口"
+  else:
+    phrase = types.get(maneuver_type) or directions.get(modifier)
+
+  if not primary or re.search(r"[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]", primary):
+    # No usable road name: the direction phrase is the whole label.
+    text = phrase or "依導航路線行駛"
+  elif phrase is None or maneuver_type == "notification":
+    # Unknown maneuver, or a notification whose text already says it all:
+    # keep the source text rather than inventing a direction.
+    text = primary
+  elif primary in {*directions.values(), *types.values(), "左側分岔", "右側分岔",
+                   "左側出口", "右側出口", "依導航路線行駛"} or primary.startswith((phrase + " ", phrase + "　")):
+    # Upstream already replaced the text with a direction phrase.
+    text = primary
+  elif maneuver_type == "arrive":
+    text = f"抵達 {primary}"
+  else:
+    text = f"{phrase} {primary}"
+  distance = instruction.maneuverDistance
+  return f"{max(0., distance):.0f} 公尺　{text}" if math.isfinite(distance) else text
+
+
+class NavigationPane:
+  """A route-scoped Mapbox preview. Network requests run outside the UI loop."""
+  def __init__(self, params):
+    self.params = params
+    self.sm = messaging.SubMaster(["navRoute", "navInstructionCarrot", "carrotMan", "gpsLocation", "gpsLocationExternal"])
+    self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ui-nav-map")
+    self.pending = None
+    self.texture = None
+    self.route_id = None
+    self.started_time = None
+    self.route_generation = 0
+    self.route = ()
+    self.next_request = 0.
+    self.center = None
+    self._prefetched_generation = -1
+    self.label = UnifiedLabel("", 20, FontWeight.DISPLAY, alignment=TextAlignment.CENTER,
+                              alignment_vertical=TextAlignmentVertical.MIDDLE)
+
+  @staticmethod
+  def fetch(token, points, center, width, height):
+    overlay = {"type": "Feature", "geometry": {"type": "LineString", "coordinates": points},
+               "properties": {"stroke": "#408dff", "stroke-width": 5}}
+    encoded = quote(json.dumps(overlay, separators=(",", ":")), safe="")
+    lon, lat = center
+    url = (f"https://api.mapbox.com/styles/v1/mapbox/dark-v11/static/geojson({encoded})/"
+           f"{lon:.5f},{lat:.5f},15.5/{width}x{height}?" + urlencode({"access_token": token}))
+    with urlopen(url, timeout=4) as response:
+      data = response.read(2_000_001)
+      if len(data) > 2_000_000:
+        raise ValueError("oversized navigation map")
+      return (".jpg" if response.headers.get_content_type() == "image/jpeg" else ".png"), data
+
+  def _set_route(self, route_id, coordinates):
+    if route_id == self.route_id:
+      return
+    if self.texture is not None:
+      rl.unload_texture(self.texture)
+      self.texture = None
+    self.route_id = route_id
+    self.route_generation += 1
+    self.route = tuple((round(p.longitude, 5), round(p.latitude, 5)) for p in coordinates)
+    self.next_request = 0.
+    self.center = None
+
+  def update(self, started, started_time):
+    self.sm.update(0)
+    if not started or started_time != self.started_time:
+      self._set_route(None, ())
+      self.started_time = started_time if started else None
+
+    # Route heartbeats can be delayed. Keep the navigation page until the
+    # publisher explicitly clears the route or the current drive ends.
+    if (started and self.sm.updated["navRoute"] and self.sm.valid["navRoute"]
+        and self.sm.recv_time["navRoute"] >= started_time):
+      route = self.sm["navRoute"]
+      coordinates = route.coordinates
+      if len(coordinates) < 2:
+        self._set_route(None, ())
+      else:
+        route_id = route.carrotRouteId or (0, coordinates[0].latitude, coordinates[-1].latitude,
+                                          coordinates[0].longitude, coordinates[-1].longitude)
+        self._set_route(route_id, coordinates)
+    return self.route_id is not None
+
+  def _receive_map(self):
+    if self.pending is None:
+      return
+    generation, center, future = self.pending
+    if not future.done():
+      return
+    self.pending = None
+    if generation != self.route_generation:
+      return
+    try:
+      extension, data = future.result()
+    except (OSError, HTTPException, ValueError):
+      # Transport exceptions can contain the access token.
+      return
+    image = rl.load_image_from_memory(extension, data, len(data))
+    if not image.data:
+      return
+    try:
+      texture = rl.load_texture_from_image(image)
+    finally:
+      rl.unload_image(image)
+    if texture.id:
+      if self.texture is not None:
+        rl.unload_texture(self.texture)
+      self.texture = texture
+      self.center = center
+
+  def _vehicle_center(self, now):
+    carrot = self.sm["carrotMan"]
+    if (self.sm.valid["carrotMan"] and 0 <= now - self.sm.recv_time["carrotMan"] < .5
+        and 0 <= now - carrot.positionMonoTime / 1e9 < .5
+        and carrot.positionFixMonoTime > 0 and 0 <= now - carrot.positionFixMonoTime / 1e9 < 2.
+        and abs(carrot.xPosLon) <= 180 and abs(carrot.xPosLat) <= 85.0511):
+      return carrot.xPosLon, carrot.xPosLat
+
+    sources = sorted(("gpsLocationExternal", "gpsLocation"), key=self.sm.recv_time.__getitem__, reverse=True)
+    for source in sources:
+      gps = self.sm[source]
+      if (self.sm.valid[source] and 0 <= now - self.sm.recv_time[source] < 3. and gps.hasFix
+          and abs(gps.longitude) <= 180 and abs(gps.latitude) <= 85.0511):
+        return gps.longitude, gps.latitude
+    return None
+
+  def _request_map(self, rect, now):
+    if self.pending is not None or now < self.next_request:
+      return
+    self.next_request = now + 3.
+    position = self._vehicle_center(now)
+    if position is None:
+      # Keep the last map during a fix gap. The route start is only an initial preview.
+      if self.texture is not None:
+        return
+      position = self.route[0]
+    center = tuple(round(value, 4) for value in position)
+    if self.center == center:
+      return
+    token = os.environ.get("MAPBOX_TOKEN") or self.params.get("MapboxPublicKey") or ""
+    if isinstance(token, bytes):
+      token = token.decode("ascii", errors="ignore")
+    if not token:
+      self.next_request = now + 10.
+      return
+    nearest = min(range(len(self.route)), key=lambda i: math.dist(self.route[i], center))
+    points = self.route[max(0, nearest-8):nearest+36]
+    width, height = (min(1280, max(1, int(size))) for size in (rect.width, rect.height))
+    future = self.executor.submit(self.fetch, token, points, center, width, height)
+    self.pending = (self.route_generation, center, future)
+
+  def prefetch(self, rect, now):
+    # Fetch the first map for a route while its page is off-screen so the
+    # first swipe does not land on a blank page. Refreshes wait until the
+    # page is actually rendered, avoiding downloads nobody is looking at.
+    self._receive_map()
+    if self.texture is None and self.pending is None and self._prefetched_generation != self.route_generation:
+      self._request_map(rect, now)
+      if self.pending is not None:
+        self._prefetched_generation = self.route_generation
+
+  def render(self, rect, now):
+    self._receive_map()
+    self._request_map(rect, now)
+    rl.draw_rectangle_rec(rect, rl.Color(18, 24, 32, 255))
+    if self.texture is not None:
+      source = rl.Rectangle(0, 0, self.texture.width, self.texture.height)
+      rl.draw_texture_pro(self.texture, source, rect, rl.Vector2(0, 0), 0, rl.WHITE)
+    instruction = self.sm["navInstructionCarrot"]
+    text = "導航" if self.texture is not None else "地圖暫時無法顯示"
+    if self.sm.valid["navInstructionCarrot"] and 0 <= now-self.sm.recv_time["navInstructionCarrot"] < 3.:
+      text = navigation_instruction_zh_tw(instruction) or text
+    label_rect = rl.Rectangle(rect.x, rect.y, rect.width, 36)
+    rl.draw_rectangle_rec(label_rect, rl.Color(18, 24, 32, 230))
+    self.label.set_text(text)
+    rl.begin_scissor_mode(int(rect.x), int(rect.y), int(rect.width), int(rect.height))
+    self.label.render(label_rect)
+    rl.end_scissor_mode()
+
+
+class NavigationLayout(Widget):
+  """Full-page navigation, paged after the road view in the main scroller.
+
+  Shares the road view's alert and side-panel renderers so their animation
+  and state stay continuous across pages instead of restarting on a swipe.
+  """
+
+  def __init__(self, navigation, alert_renderer, driver_state_renderer, traffic_light, confidence_ball):
+    super().__init__()
+    self._navigation = navigation
+    self._alert_renderer = alert_renderer
+    self._driver_state_renderer = driver_state_renderer
+    self._traffic_light = traffic_light
+    self._confidence_ball = confidence_ball
+    self.set_visible(False)
+
+  def _content_rect(self):
+    return rl.Rectangle(self.rect.x, self.rect.y, self.rect.width - SIDE_PANEL_WIDTH, self.rect.height)
+
+  def prefetch(self):
+    if self.rect.width > SIDE_PANEL_WIDTH:
+      self._navigation.prefetch(self._content_rect(), time.monotonic())
+
+  def _render(self, _):
+    content_rect = self._content_rect()
+    self._navigation.render(content_rect, time.monotonic())
+    rl.draw_rectangle_rounded_lines_ex(content_rect, 0.2 * 1.02, 10, 50, rl.BLACK)
+
+    # Alerts must stay visible on the navigation page, not just the road page.
+    alert_to_render, _ = self._alert_renderer.will_render()
+    if ui_state.started:
+      self._alert_renderer.render(content_rect)
+    self._driver_state_renderer.draw_onroad(self.rect, alert_to_render is not None)
+    self._traffic_light.render(self.rect)
+    if not self._traffic_light.is_visible():
+      self._confidence_ball.render(self.rect)
 
 
 class BookmarkState(IntEnum):
@@ -41,15 +284,14 @@ class BookmarkState(IntEnum):
   DRAGGING = 1
   TRIGGERED = 2
 
-WIDE_CAM_MAX_SPEED = 5.0  # m/s (11 mph)
-ROAD_CAM_MIN_SPEED = 10.0  # m/s (22 mph)
+WIDE_CAM_MAX_SPEED = 5.0  # m/s (10 mph)
+ROAD_CAM_MIN_SPEED = 10  # m/s (25 mph)
 
 CAM_Y_OFFSET = 20
-LEFT_COLUMN_WIDTH = 92
 
 
 class BookmarkIcon(Widget):
-  PEEK_THRESHOLD = 150 # If icon peeks out this much, snap it fully visible
+  PEEK_THRESHOLD = 50  # If icon peeks out this much, snap it fully visible
   FULL_VISIBLE_OFFSET = 200  # How far onscreen when fully visible
   HIDDEN_OFFSET = -50  # How far offscreen when hidden
 
@@ -57,9 +299,7 @@ class BookmarkIcon(Widget):
     super().__init__()
     self._bookmark_callback = bookmark_callback
     self._icon = gui_app.texture("icons_mici/onroad/bookmark.png", 180, 180)
-    self._filled_icon = gui_app.texture("icons_mici/onroad/bookmark_fill.png", 180, 180)
     self._offset_filter = BounceFilter(0.0, 0.1, 1 / gui_app.target_fps)
-    self._active_alpha = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
 
     # State
     self._interacting = False
@@ -69,8 +309,6 @@ class BookmarkIcon(Widget):
     self._is_swiping = False
     self._is_swiping_left: bool = False
     self._triggered_time: float = 0.0
-    self._triggered_duration = 1.5
-    self._swipe_expired = False
 
   def is_swiping_left(self) -> bool:
     """Check if currently swiping left (for scroller to disable)."""
@@ -81,25 +319,18 @@ class BookmarkIcon(Widget):
     return interacting
 
   def _update_state(self):
-    if self._state == BookmarkState.TRIGGERED and rl.get_time() - self._triggered_time >= self._triggered_duration:
-      self._state = BookmarkState.HIDDEN
-      self._swipe_expired = self._is_swiping
-
-    swipe_offset = self._swipe_start_x - self._swipe_current_x
-    armed = self._state == BookmarkState.DRAGGING and swipe_offset > self.PEEK_THRESHOLD
     if self._state == BookmarkState.DRAGGING:
-      # Snap to the released position when armed, while allowing further dragging or cancellation.
-      if armed:
-        swipe_offset += self.FULL_VISIBLE_OFFSET - self.PEEK_THRESHOLD
+      # Allow pulling past activated position with rubber band effect
+      swipe_offset = self._swipe_start_x - self._swipe_current_x
       swipe_offset = min(swipe_offset, self.FULL_VISIBLE_OFFSET + 50)
       self._offset_filter.update(swipe_offset)
 
     elif self._state == BookmarkState.TRIGGERED:
-      # Let another left swipe move the same bookmark.
-      offset = self.FULL_VISIBLE_OFFSET
-      if self._is_swiping and self._is_swiping_left:
-        offset += min(swipe_offset, 50)
-      self._offset_filter.update(offset)
+      # Continue animating to fully visible
+      self._offset_filter.update(self.FULL_VISIBLE_OFFSET)
+      # Stay in TRIGGERED state for 1 second
+      if rl.get_time() - self._triggered_time >= 1.5:
+        self._state = BookmarkState.HIDDEN
 
     elif self._state == BookmarkState.HIDDEN:
       self._offset_filter.update(self.HIDDEN_OFFSET)
@@ -107,23 +338,18 @@ class BookmarkIcon(Widget):
       if self._offset_filter.x < 1e-3:
         self._interacting = False
 
-    self._active_alpha.update(float(armed or self._state == BookmarkState.TRIGGERED))
-
   def _handle_mouse_event(self, mouse_event: MouseEvent):
+    return
     if not ui_state.started:
       return
 
     if mouse_event.left_pressed:
-      if self._state == BookmarkState.TRIGGERED:
-        self._triggered_time = rl.get_time()
-        self._triggered_duration = 0.5
-
       # Store relative position within widget
       self._swipe_start_x = mouse_event.pos.x
       self._swipe_current_x = mouse_event.pos.x
       self._is_swiping = True
       self._is_swiping_left = False
-      self._swipe_expired = False
+      self._state = BookmarkState.DRAGGING
 
     elif mouse_event.left_down and self._is_swiping:
       self._swipe_current_x = mouse_event.pos.x
@@ -131,122 +357,146 @@ class BookmarkIcon(Widget):
       self._is_swiping_left = swipe_offset > 0
       if self._is_swiping_left:
         self._interacting = True
-        if self._state == BookmarkState.HIDDEN and not self._swipe_expired:
-          self._state = BookmarkState.DRAGGING
 
     elif mouse_event.left_released:
-      if self._is_swiping and self._state == BookmarkState.DRAGGING:
+      if self._is_swiping:
         swipe_distance = self._swipe_start_x - self._swipe_current_x
 
         # If peeking past threshold, transition to animating to fully visible and bookmark
         if swipe_distance > self.PEEK_THRESHOLD:
           self._state = BookmarkState.TRIGGERED
           self._triggered_time = rl.get_time()
-          self._triggered_duration = 1.5
           self._bookmark_callback()
         else:
           # Otherwise, transition back to hidden
           self._state = BookmarkState.HIDDEN
 
-      # Reset swipe state
-      self._is_swiping = False
-      self._is_swiping_left = False
+        # Reset swipe state
+        self._is_swiping = False
+        self._is_swiping_left = False
 
   def _render(self, _):
     """Render the bookmark icon."""
     if self._offset_filter.x > 0:
       icon_x = self.rect.x + self.rect.width - round(self._offset_filter.x)
       icon_y = self.rect.y + (self.rect.height - self._icon.height) / 2  # Vertically centered
-      for icon, alpha in ((self._icon, 1.0 - self._active_alpha.x), (self._filled_icon, self._active_alpha.x)):
-        rl.draw_texture_ex(icon, rl.Vector2(icon_x, icon_y), 0.0, 1.0, rl.Color(255, 255, 255, round(255 * alpha)))
+      rl.draw_texture_ex(self._icon, rl.Vector2(icon_x, icon_y), 0.0, 1.0, rl.WHITE)
 
 
 class AugmentedRoadView(CameraView):
-  def __init__(self, bookmark_callback=None, stream_type: VisionStreamType = VisionStreamType.VISION_STREAM_NARROW_ROAD):
+  def __init__(self, bookmark_callback=None, stream_type: VisionStreamType = VisionStreamType.VISION_STREAM_ROAD):
     super().__init__("camerad", stream_type)
     self._bookmark_callback = bookmark_callback
     self._set_placeholder_color(rl.BLACK)
+
+    self.params = Params()
+    self._navigation = NavigationPane(self.params)
+    self._last_device_position = ""
+    self._render_diagnostics = RenderDiagnostics('uiC4')
 
     self.device_camera: DeviceCameraConfig | None = None
     self.view_from_calib = view_frame_from_device_frame.copy()
     self.view_from_wide_calib = view_frame_from_device_frame.copy()
 
-    self._matrix_cache_key: tuple | None = None
+    self._last_calib_time: float = 0
+    self._last_rect_dims = (0.0, 0.0)
+    self._last_stream_type = stream_type
     self._cached_matrix: np.ndarray | None = None
     self._content_rect = rl.Rectangle()
     self._last_click_time = 0.0
+    self._suppress_camera_for_cluster = False
 
     # Bookmark icon with swipe gesture
     self._bookmark_icon = BookmarkIcon(bookmark_callback)
 
-    self._navigation = NavigationPanel()
     self._model_renderer = ModelRenderer()
     self._hud_renderer = HudRenderer()
-    self._long_indicator = LongIndicator()
+    self._overlay_state = OverlayState()
+    self._model_renderer._overlay_state = self._overlay_state
+    self._hud_renderer._overlay_state = self._overlay_state
+    self._vision_renderer = VisionRenderer()
     self._alert_renderer = AlertRenderer()
-    self._driver_state_renderer = DriverStateRenderer(background=False)
-    self._status = StatusFade(0.1)
+    self._driver_state_renderer = DriverPreview(compact=True)
     self._confidence_ball = ConfidenceBall()
-    self._offroad_label = UnifiedLabel("start the car", 46, FontWeight.DISPLAY,
-                                       text_color=rl.Color(255, 255, 255, 255),
-                                       alignment=TextAlignment.LEFT,
-                                       alignment_vertical=TextAlignmentVertical.TOP)
-    self._offroad_sublabel = UnifiedLabel("to use sunnypilot", 40, FontWeight.ROMAN,
-                                          text_color=rl.Color(255, 255, 255, int(255 * 0.65)),
-                                          alignment=TextAlignment.LEFT)
+    self._traffic_light = TrafficLight()
+    self.navigation_layout = NavigationLayout(self._navigation, self._alert_renderer, self._driver_state_renderer,
+                                              self._traffic_light, self._confidence_ball)
+    self._offroad_label = UnifiedLabel("start the car to\nuse openpilot", 54, FontWeight.DISPLAY,
+                                       text_color=rl.Color(255, 255, 255, int(255 * 0.9)),
+                                       alignment=TextAlignment.CENTER,
+                                       alignment_vertical=TextAlignmentVertical.MIDDLE)
 
     self._fade_texture = gui_app.texture("icons_mici/onroad/onroad_fade.png")
+    self._fade_alpha_filter = FirstOrderFilter(0, 0.1, 1 / gui_app.target_fps)
+
+    # debug
+    self._pm = messaging.PubMaster(['uiDebug'])
+    # uiDebug.plotMode용 ShowPlotMode 캐시 — 파일 읽기라 매 프레임 금지, ~2초 스로틀
+    self._plot_mode = 0
+    self._plot_mode_next_t = 0.0
+
+  def _refresh_plot_mode(self, now: float) -> None:
+    if now < self._plot_mode_next_t:
+      return
+    self._plot_mode_next_t = now + 2.0
+    try:
+      self._plot_mode = min(max(ui_state.params.get_int("ShowPlotMode"), 0), 255)
+    except Exception:
+      self._plot_mode = 0
 
   def is_swiping_left(self) -> bool:
     """Check if currently swiping left (for scroller to disable)."""
     return self._bookmark_icon.is_swiping_left()
+
+  def set_cluster_hud_connected(self, connected: bool, show_camera: bool = False) -> None:
+    self._suppress_camera_for_cluster = connected and not show_camera
+
+  def update_navigation(self) -> bool:
+    """Keep the navigation page's route state current while it is off-screen."""
+    active = self._navigation.update(ui_state.started, ui_state.started_time)
+    self.navigation_layout.set_visible(active)
+    if active:
+      self.navigation_layout.prefetch()
+    return active
 
   def _update_state(self):
     super()._update_state()
 
     # update offroad label
     if ui_state.panda_type == log.PandaState.PandaType.unknown:
-      self._offroad_label.set_text("openpilot starting")
-      self._offroad_label.set_font_size(46)
-      self._offroad_sublabel.set_text("system booting")
+      self._offroad_label.set_text("system booting")
     elif ui_state.ignition and not ui_state.started:
-      self._offroad_label.set_text("openpilot can't start")
-      self._offroad_label.set_font_size(46)
-      self._offroad_sublabel.set_text("check alerts")
+      self._offroad_label.set_text("openpilot can't start\ncheck alerts")
     else:
-      self._offroad_label.set_text("start the car")
-      self._offroad_label.set_font_size(46)
-      self._offroad_sublabel.set_text("to use sunnypilot")
+      self._offroad_label.set_text("start the car to\nuse openpilot")
 
   def _handle_mouse_release(self, mouse_pos: MousePos):
     # Don't trigger click callback if bookmark was triggered
     if not self._bookmark_icon.interacting():
       super()._handle_mouse_release(mouse_pos)
 
-  def _render(self, rect: rl.Rectangle):
-    # Offroad shows the side panel in its disengaged state with text in the camera area
-    if not ui_state.started:
-      rl.draw_rectangle_rec(self.rect, rl.BLACK)
-      self._render_offroad_text(rl.Rectangle(self.rect.x + SIDE_PANEL_WIDTH, self.rect.y, self.rect.width - SIDE_PANEL_WIDTH, self.rect.height))
-      self._hud_renderer.set_wheel_critical_icon(False)
-      self._driver_state_renderer.set_warning(False)
-      self._render_left_panel(False)
-      return
+  def _render(self, _):
+    # plotMode 갱신(가끔 파일 읽기)은 drawTime 창 밖에서 — total을 오염시키지 않는다
+    self._refresh_plot_mode(time.monotonic())
+    start_draw = time.monotonic()
+    timing = self._render_diagnostics
+    timing.start()
+    # 구간별 계측(계측 전용) — 렌더 호출 순서는 그대로, 각 구간 전후 monotonic만 잰다.
+    # alert/extras처럼 흩어진 구간은 누적(+=). scissor begin/end는 raylib 배치 flush
+    # 지점이라 특정 구간에 귀속시키지 않는다 — total과 구간 합의 차이(미귀속)로 남는다.
+    cam_ms = model_ms = ds_ms = hud_ms = alert_ms = extras_ms = 0.0
+    if not self._suppress_camera_for_cluster:
+      self._switch_stream_if_needed(ui_state.sm)
+      self._update_calibration()
 
-    self._switch_stream_if_needed(ui_state.sm)
-
-    # Update calibration before rendering
-    self._update_calibration()
-
-    alert_to_render, not_animating_out = self._alert_renderer.will_render()
-    show_navigation = ui_state.navigation_enabled and ui_state.nav_destination_set and alert_to_render is None
-
-    # Create inner content area with border padding. Without navigation, the black side panel is on the left
-    side_panel = 0 if show_navigation else SIDE_PANEL_WIDTH
+    # Navigation is its own page after this one; the road view stays full
+    # width (less the side panel) whether or not a route is active.
+    road_width = self.rect.width - SIDE_PANEL_WIDTH
+    # Create inner content area with border padding
     self._content_rect = rl.Rectangle(
-      self.rect.x + side_panel,
+      self.rect.x,
       self.rect.y,
-      self.rect.width - (PANEL_WIDTH if show_navigation else SIDE_PANEL_WIDTH),
+      road_width,
       self.rect.height,
     )
 
@@ -259,93 +509,119 @@ class AugmentedRoadView(CameraView):
       int(self._content_rect.height)
     )
 
-    # Render the base camera view
-    super()._render(self._content_rect)
+    road_view_mode = self._road_view_mode()
+    _t = time.monotonic()
+    if self._suppress_camera_for_cluster or road_view_mode in (2, 3):
+      rl.draw_rectangle_rec(self._content_rect, rl.BLACK)
+    else:
+      # Render the base camera view
+      super()._render(self._content_rect)
+    cam_ms = (time.monotonic() - _t) * 1000.0
 
-    # Draw all UI overlays
-    self._model_renderer.render(self._content_rect)
+    self._overlay_state.update(ui_state, self.client, self.stream_type, (self._suppress_camera_for_cluster, road_view_mode))
 
-    # Fade out bottom of overlays for looks
-    rl.draw_texture_ex(self._fade_texture, rl.Vector2(self._content_rect.x, self._content_rect.y), 0.0, 1.0, rl.WHITE)
+    if not self._suppress_camera_for_cluster and road_view_mode in (0, 2):
+      # Draw all UI overlays
+      _t = time.monotonic()
+      timing.call('model', self._model_renderer.render, self._content_rect)
+      model_ms = (time.monotonic() - _t) * 1000.0
+
+    if not self._suppress_camera_for_cluster:
+      # Fade out bottom of overlays for looks
+      _t = time.monotonic()
+      rl.draw_texture_ex(self._fade_texture, rl.Vector2(self._content_rect.x, self._content_rect.y), 0.0, 1.0, rl.WHITE)
+      extras_ms += (time.monotonic() - _t) * 1000.0
+
+    _t = time.monotonic()
+    alert_to_render, not_animating_out = self._alert_renderer.will_render()
+    alert_ms += (time.monotonic() - _t) * 1000.0
 
     self._hud_renderer.set_can_draw_top_icons(alert_to_render is None)
-    # critical alerts show a warning icon where the torque bar is
-    self._hud_renderer.set_torque_bar_hidden(alert_to_render is not None and alert_to_render.status == log.SelfdriveState.AlertStatus.critical)
-    showing = alert_to_render is not None and not not_animating_out
-    event = alert_to_render.alert_type.split('/')[0] if showing else ''
-    warning = showing and event not in UNCOLORED_ALERTS and (alert_to_render.status != log.SelfdriveState.AlertStatus.normal or
-                                                             alert_to_render.visual_alert == VisualAlert.steerRequired)
-    self._hud_renderer.set_wheel_critical_icon(warning and event not in DM_ALERTS)
-    self._driver_state_renderer.set_warning(warning and event in DM_ALERTS and (ui_state.status != UIStatus.DISENGAGED or ui_state.always_on_dm))
-    self._alert_renderer.render(self._content_rect)
+    self._hud_renderer.set_wheel_critical_icon(alert_to_render is not None and not not_animating_out and
+                                               alert_to_render.visual_alert == car.CarControl.HUDControl.VisualAlert.steerRequired)
+    # TODO: have alert renderer draw offroad mici label below
+    _t = time.monotonic()
     self._hud_renderer.render(self._content_rect)
-
-    self._confidence_ball.set_hidden(show_navigation or (alert_to_render is not None and not not_animating_out))
-    self._confidence_ball.render(self._content_rect)
+    self._vision_renderer.render(self._content_rect)
+    hud_ms = (time.monotonic() - _t) * 1000.0
+    if ui_state.started:
+      _t = time.monotonic()
+      self._alert_renderer.render(self._content_rect)
+      alert_ms += (time.monotonic() - _t) * 1000.0
 
     # Draw fake rounded border
+    _t = time.monotonic()
     rl.draw_rectangle_rounded_lines_ex(self._content_rect, 0.2 * 1.02, 10, 50, rl.BLACK)
+    extras_ms += (time.monotonic() - _t) * 1000.0
 
     # End clipping region
     rl.end_scissor_mode()
 
-    self._render_left_panel(show_navigation)
-
     # Custom UI extension point - add custom overlays here
     # Use self._content_rect for positioning within camera bounds
-    if show_navigation:
-      self._navigation.render(rl.Rectangle(self._content_rect.x + self._content_rect.width, self.rect.y, PANEL_WIDTH, self.rect.height))
+    _t = time.monotonic()
+    self._driver_state_renderer.draw_onroad(self.rect, alert_to_render is not None)
+    ds_ms = (time.monotonic() - _t) * 1000.0
+    _t = time.monotonic()
+    self._traffic_light.render(self.rect)
+    if not self._traffic_light.is_visible():
+      self._confidence_ball.render(self.rect)
 
     self._bookmark_icon.render(self.rect)
 
-  def _render_offroad_text(self, rect: rl.Rectangle):
-    rect = rl.Rectangle(rect.x + 8, rect.y + 8, rect.width - 16, rect.height - 16)
-    if not self._offroad_sublabel.text:
-      self._offroad_label.render(rect)
-      return
-    gap = 8
-    label_h = self._offroad_label.get_content_height(int(rect.width))
-    sub_h = self._offroad_sublabel.get_content_height(int(rect.width))
-    y = rect.y
-    self._offroad_label.render(rl.Rectangle(rect.x, y, rect.width, label_h))
-    self._offroad_sublabel.render(rl.Rectangle(rect.x, y + label_h + gap, rect.width, sub_h))
+    # Draw darkened background and text if not onroad
+    if not ui_state.started:
+      rl.draw_rectangle(int(self.rect.x), int(self.rect.y), int(self.rect.width), int(self.rect.height), rl.Color(0, 0, 0, 175))
+      self._offroad_label.render(self._content_rect)
 
-  def _render_left_panel(self, show_navigation: bool):
-    # DMoji, longitudinal indicator, and steering wheel are centered in the black side panel on the left,
-    # or in a column along the left edge of the camera when navigation takes the side panel
-    left_rect = rl.Rectangle(self._rect.x, self._rect.y, SIDE_PANEL_WIDTH, self._rect.height)
-    if show_navigation:
-      left_rect = rl.Rectangle(self._content_rect.x, self._content_rect.y, LEFT_COLUMN_WIDTH, self._content_rect.height)
+    if gui_app.is_recording():
+      x = int(self._content_rect.x + 16)
+      y = int(self._content_rect.y + self._content_rect.height - 16)
+      rl.draw_circle(x, y, 6, rl.Color(255, 0, 0, 220))
+    extras_ms += (time.monotonic() - _t) * 1000.0
 
-    # Grey out DMoji when disengaged unless AlwaysOnDM is enabled. In the side panel nothing overlaps it, otherwise it hides under the set speed
-    self._driver_state_renderer.set_should_draw(not show_navigation or not self._hud_renderer.drawing_top_icons())
-    self._driver_state_renderer.set_dimmed(1.0 if not ui_state.started else 0.0 if ui_state.always_on_dm else self._status.weight(UIStatus.DISENGAGED))
-    self._driver_state_renderer.set_show_under_alerts(not show_navigation)
-    # the 52px cone is centered 36px from the top left
-    dm_size = self._driver_state_renderer.rect.width
-    self._driver_state_renderer.set_position(left_rect.x + (left_rect.width - dm_size) / 2, left_rect.y + 36 - dm_size / 2)
-    self._driver_state_renderer.render()
-    self._long_indicator.set_should_draw(not show_navigation or not self._hud_renderer.drawing_top_icons())
-    self._long_indicator.set_has_lead(ui_state.started and self._model_renderer.has_lead)
-    self._long_indicator.render(left_rect)
-    self._hud_renderer.render_steering_wheel(left_rect)
+    # publish uiDebug
+    msg = messaging.new_message('uiDebug', valid=True)
+    ud = msg.uiDebug
+    ud.drawTimeMillis = (time.monotonic() - start_draw) * 1000
+    ud.cameraTimeMillis = cam_ms
+    ud.modelTimeMillis = model_ms
+    ud.driverStateTimeMillis = ds_ms
+    ud.hudTimeMillis = hud_ms
+    ud.alertTimeMillis = alert_ms
+    ud.extrasTimeMillis = extras_ms
+    ud.plotMode = self._plot_mode
+    ud.recording = gui_app.is_recording()
+    self._pm.send('uiDebug', msg)
+    timing.values['native_draw'] = float(native_draw.active())
+    timing.values['native_geometry'] = float(native_geometry.active())
+    timing.values['native_text'] = float(native_text.active())
+    timing.finish()
 
   def close(self):
-    self._navigation.close()
+    self._model_renderer._overlay.close()
+    self._hud_renderer._overlay.close()
+    if preview := getattr(self, '_driver_state_renderer', None):
+      preview.close()
     super().close()
 
+  def _road_view_mode(self):
+    if not ui_state.started:
+      return 0
+    return max(0, min(ui_state.show_model_view, 3))
+
   def _switch_stream_if_needed(self, sm):
-    if sm['carParams'].openpilotLongitudinalControl and WIDE_CAM in self.available_streams:
+    if sm['selfdriveState'].experimentalMode and WIDE_CAM in self.available_streams:
       v_ego = sm['carState'].vEgo
       if v_ego < WIDE_CAM_MAX_SPEED:
         target = WIDE_CAM
       elif v_ego > ROAD_CAM_MIN_SPEED:
-        target = NARROW_ROAD_CAM
+        target = ROAD_CAM
       else:
         # Hysteresis zone - keep current stream
         target = self.stream_type
     else:
-      target = NARROW_ROAD_CAM
+      target = ROAD_CAM
 
     if self.stream_type != target:
       self.switch_stream(target)
@@ -353,16 +629,27 @@ class AugmentedRoadView(CameraView):
   def _update_calibration(self):
     # Update device camera if not already set
     sm = ui_state.sm
-    if not self.device_camera and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
-      self.device_camera = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]
+    if not self.device_camera and sm.seen['roadCameraState'] and sm.seen['deviceState']:
+      self.device_camera = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['roadCameraState'].sensor))]
 
-    # Check if camera calibration data is available and valid
-    if not (sm.updated["extrinsicsCalibration"] and sm.valid['extrinsicsCalibration']):
+    # Check if live calibration data is available and valid
+    if not (sm.updated["liveCalibration"] and sm.valid['liveCalibration']):
       return
 
-    calib = sm['extrinsicsCalibration']
+    calib = sm['liveCalibration']
     if len(calib.rpyCalib) != 3 or calib.calStatus != CALIBRATED:
       return
+
+    # ---------------------------------------------------------
+    pitch = math.degrees(calib.rpyCalib[1])
+    yaw = math.degrees(calib.rpyCalib[2])
+
+    position = f"{abs(pitch):.1f}° {'v' if pitch > 0 else '^'} {abs(yaw):.1f}° {'<' if yaw > 0 else '>'}"
+
+    if position != self._last_device_position:
+      self.params.put("DevicePosition", position)
+      self._last_device_position = position
+    # ---------------------------------------------------------
 
     # Update view_from_calib matrix
     device_from_calib = rot_from_euler(calib.rpyCalib)
@@ -374,21 +661,13 @@ class AugmentedRoadView(CameraView):
       self.view_from_wide_calib = view_frame_from_device_frame @ wide_from_device @ device_from_calib
 
   def _calc_frame_matrix(self, rect: rl.Rectangle) -> np.ndarray:
-    cache_key = (
-      ui_state.sm.recv_frame['extrinsicsCalibration'],
-      int(self._content_rect.width),
-      int(self._content_rect.height),
-      self.stream_type,
-      round(ui_state.sm['carState'].vEgo, 1),
-    )
-
-    if cache_key == self._matrix_cache_key and self._cached_matrix is not None:
-      return self._cached_matrix
-
     # Get camera configuration
+    # TODO: cache with vEgo?
+    calib_time = ui_state.sm.recv_frame['liveCalibration']
+    current_dims = (self._content_rect.width, self._content_rect.height)
     device_camera = self.device_camera or DEFAULT_DEVICE_CAMERA
     is_wide_camera = self.stream_type == WIDE_CAM
-    intrinsic = device_camera.wide_road.intrinsics if is_wide_camera else device_camera.narrow_road.intrinsics
+    intrinsic = device_camera.ecam.intrinsics if is_wide_camera else device_camera.fcam.intrinsics
     calibration = self.view_from_wide_calib if is_wide_camera else self.view_from_calib
     if is_wide_camera:
       zoom = 0.7 * 1.5
@@ -401,16 +680,14 @@ class AugmentedRoadView(CameraView):
     kep = calib_transform @ inf_point
 
     # Calculate center points and dimensions
+    x, y = self._content_rect.x, self._content_rect.y
     w, h = self._content_rect.width, self._content_rect.height
     cx, cy = intrinsic[0, 2], intrinsic[1, 2]
 
-    # Ensure zoom views the whole area
-    zoom = max(zoom, w / (2 * cx), h / (2 * cy))
-
     # Calculate max allowed offsets with margins
     margin = 5
-    max_x_offset = max(0.0, cx * zoom - w / 2 - margin)
-    max_y_offset = max(0.0, cy * zoom - h / 2 - margin)
+    max_x_offset = cx * zoom - w / 2 - margin
+    max_y_offset = cy * zoom - h / 2 - margin
 
     # Calculate and clamp offsets to prevent out-of-bounds issues
     try:
@@ -423,42 +700,35 @@ class AugmentedRoadView(CameraView):
       x_offset, y_offset = 0, 0
 
     # Cache the computed transformation matrix to avoid recalculations
-    self._matrix_cache_key = cache_key
+    self._last_calib_time = calib_time
+    self._last_rect_dims = current_dims
+    self._last_stream_type = self.stream_type
     self._cached_matrix = np.array([
       [zoom * 2 * cx / w, 0, -x_offset / w * 2],
       [0, zoom * 2 * cy / h, -y_offset / h * 2],
       [0, 0, 1.0]
     ])
 
-    # built without rect.x/y so cache stays hot during scroll. ModelRenderer adds offset at draw time
     video_transform = np.array([
-      [zoom, 0.0, (w / 2 - x_offset) - (cx * zoom)],
-      [0.0, zoom, (h / 2 - y_offset) - (cy * zoom)],
+      [zoom, 0.0, (w / 2 + x - x_offset) - (cx * zoom)],
+      [0.0, zoom, (h / 2 + y - y_offset) - (cy * zoom)],
       [0.0, 0.0, 1.0]
     ])
     self._model_renderer.set_transform(video_transform @ calib_transform)
 
     return self._cached_matrix
 
-  def show_event(self):
-    if gui_app.sunnypilot_ui():
-      ui_state.reset_onroad_sleep_timer(OnroadTimerStatus.RESUME)
-
-  def hide_event(self):
-    if gui_app.sunnypilot_ui():
-      ui_state.reset_onroad_sleep_timer(OnroadTimerStatus.PAUSE)
-
 
 if __name__ == "__main__":
   gui_app.init_window("OnRoad Camera View")
-  road_camera_view = AugmentedRoadView(lambda: None, stream_type=NARROW_ROAD_CAM)
+  road_camera_view = AugmentedRoadView(lambda: None, stream_type=ROAD_CAM)
   print("***press space to switch camera view***")
   try:
     for _ in gui_app.render():
       ui_state.update()
       if rl.is_key_released(rl.KeyboardKey.KEY_SPACE):
         if WIDE_CAM in road_camera_view.available_streams:
-          stream = NARROW_ROAD_CAM if road_camera_view.stream_type == WIDE_CAM else WIDE_CAM
+          stream = ROAD_CAM if road_camera_view.stream_type == WIDE_CAM else WIDE_CAM
           road_camera_view.switch_stream(stream)
       road_camera_view.render(rl.Rectangle(0, 0, gui_app.width, gui_app.height))
   finally:

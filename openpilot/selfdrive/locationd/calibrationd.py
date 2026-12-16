@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 '''
 This process finds calibration values. More info on what these calibration values
-are can be found here https://github.com/commaai/openpilot/tree/master/openpilot/common/transformations
+are can be found here https://github.com/commaai/openpilot/tree/master/common/transformations
 While the roll calibration is a real value that can be estimated, here we assume it's zero,
 and the image input into the neural network is not corrected for roll.
 '''
@@ -11,10 +11,9 @@ import capnp
 import numpy as np
 from typing import NoReturn
 
-from openpilot.cereal import log
-from opendbc.car.structs import car
+from openpilot.cereal import log, car
 import openpilot.cereal.messaging as messaging
-from openpilot.common.hardware import HARDWARE
+from openpilot.system.hardware import HARDWARE
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process
@@ -74,20 +73,19 @@ class Calibrator:
     wide_from_device_euler = WIDE_FROM_DEVICE_EULER_INIT
     height = HEIGHT_INIT
     valid_blocks = 0
-    self.cal_status = log.ExtrinsicsCalibration.Status.uncalibrated
+    self.cal_status = log.LiveCalibrationData.Status.uncalibrated
 
     if param_put and calibration_params:
       try:
         with log.Event.from_bytes(calibration_params) as msg:
-          rpy_init = np.array(msg.extrinsicsCalibration.rpyCalib)
-          valid_blocks = msg.extrinsicsCalibration.validBlocks
-          wide_from_device_euler = np.array(msg.extrinsicsCalibration.wideFromDeviceEuler)
-          height = np.array(msg.extrinsicsCalibration.height)
+          rpy_init = np.array(msg.liveCalibration.rpyCalib)
+          valid_blocks = msg.liveCalibration.validBlocks
+          wide_from_device_euler = np.array(msg.liveCalibration.wideFromDeviceEuler)
+          height = np.array(msg.liveCalibration.height)
       except Exception:
         cloudlog.exception("Error reading cached CalibrationParams")
 
     self.reset(rpy_init, valid_blocks, wide_from_device_euler, height)
-    self.seeded = self.valid_blocks > 0
     self.update_status()
 
   def reset(self, rpy_init: np.ndarray = RPY_INIT,
@@ -150,26 +148,26 @@ class Calibrator:
       self.calib_spread = np.zeros(3)
 
     if self.valid_blocks < INPUTS_NEEDED:
-      if self.cal_status == log.ExtrinsicsCalibration.Status.recalibrating:
-        self.cal_status = log.ExtrinsicsCalibration.Status.recalibrating
+      if self.cal_status == log.LiveCalibrationData.Status.recalibrating:
+        self.cal_status = log.LiveCalibrationData.Status.recalibrating
       else:
-        self.cal_status = log.ExtrinsicsCalibration.Status.uncalibrated
+        self.cal_status = log.LiveCalibrationData.Status.uncalibrated
     elif is_calibration_valid(self.rpy):
-      self.cal_status = log.ExtrinsicsCalibration.Status.calibrated
+      self.cal_status = log.LiveCalibrationData.Status.calibrated
     else:
-      self.cal_status = log.ExtrinsicsCalibration.Status.invalid
+      self.cal_status = log.LiveCalibrationData.Status.invalid
 
     # If spread is too high, assume mounting was changed and reset to last block.
     # Make the transition smooth. Abrupt transitions are not good for feedback loop through supercombo model.
     # TODO: add height spread check with smooth transition too
     spread_too_high = self.calib_spread[1] > MAX_ALLOWED_PITCH_SPREAD or self.calib_spread[2] > MAX_ALLOWED_YAW_SPREAD
-    if spread_too_high and self.cal_status == log.ExtrinsicsCalibration.Status.calibrated:
-      self.reset(self.rpys[self.block_idx - 1], smooth_from=self.rpy)
-      self.cal_status = log.ExtrinsicsCalibration.Status.recalibrating
+    if spread_too_high and self.cal_status == log.LiveCalibrationData.Status.calibrated:
+      self.reset(self.rpys[self.block_idx - 1], valid_blocks=1, smooth_from=self.rpy)
+      self.cal_status = log.LiveCalibrationData.Status.recalibrating
 
     write_this_cycle = (self.idx == 0) and (self.block_idx % (INPUTS_WANTED//5) == 5)
     if self.param_put and write_this_cycle:
-      self.params.put("CalibrationParams", self.get_msg(True).to_bytes())
+      self.params.put_nonblocking("CalibrationParams", self.get_msg(True).to_bytes())
 
   def handle_v_ego(self, v_ego: float) -> None:
     self.v_ego = v_ego
@@ -223,12 +221,7 @@ class Calibrator:
     self.heights[self.block_idx] = moving_avg_with_linear_decay(self.heights[self.block_idx], new_height, self.idx, float(BLOCK_SIZE))
 
     self.idx = (self.idx + 1) % BLOCK_SIZE
-    if self.idx == 0 and not self.seeded:
-      # first block's rpy can be many degrees off on steep windshields, only change the warp
-      # without saving it which could trigger recalibration on completion
-      self.seeded = True
-      self.rpy = self.rpys[0].copy()
-    elif self.idx == 0:
+    if self.idx == 0:
       self.block_idx += 1
       self.valid_blocks = max(self.block_idx, self.valid_blocks)
       self.block_idx = self.block_idx % INPUTS_WANTED
@@ -240,45 +233,39 @@ class Calibrator:
   def get_msg(self, valid: bool) -> capnp.lib.capnp._DynamicStructBuilder:
     smooth_rpy = self.get_smooth_rpy()
 
-    msg = messaging.new_message('extrinsicsCalibration')
+    msg = messaging.new_message('liveCalibration')
     msg.valid = valid
 
-    extrinsicsCalibration = msg.extrinsicsCalibration
-    extrinsicsCalibration.validBlocks = self.valid_blocks
-    extrinsicsCalibration.calStatus = self.cal_status
-    extrinsicsCalibration.calPerc = min(100 * ((self.seeded + self.valid_blocks) * BLOCK_SIZE + self.idx) // ((1 + INPUTS_NEEDED) * BLOCK_SIZE), 100)
-    extrinsicsCalibration.rpyCalib = smooth_rpy.tolist()
-    extrinsicsCalibration.rpyCalibSpread = self.calib_spread.tolist()
-    extrinsicsCalibration.wideFromDeviceEuler = self.wide_from_device_euler.tolist()
-    extrinsicsCalibration.height = self.height.tolist()
+    liveCalibration = msg.liveCalibration
+    liveCalibration.validBlocks = self.valid_blocks
+    liveCalibration.calStatus = self.cal_status
+    liveCalibration.calPerc = min(100 * (self.valid_blocks * BLOCK_SIZE + self.idx) // (INPUTS_NEEDED * BLOCK_SIZE), 100)
+    liveCalibration.rpyCalib = smooth_rpy.tolist()
+    liveCalibration.rpyCalibSpread = self.calib_spread.tolist()
+    liveCalibration.wideFromDeviceEuler = self.wide_from_device_euler.tolist()
+    liveCalibration.height = self.height.tolist()
 
     if self.not_car:
-      extrinsicsCalibration.validBlocks = INPUTS_NEEDED
-      extrinsicsCalibration.calStatus = log.ExtrinsicsCalibration.Status.calibrated
-      extrinsicsCalibration.calPerc = 100.
-      extrinsicsCalibration.rpyCalib = [0, 0, 0]
-      extrinsicsCalibration.rpyCalibSpread = self.calib_spread.tolist()
+      liveCalibration.validBlocks = INPUTS_NEEDED
+      liveCalibration.calStatus = log.LiveCalibrationData.Status.calibrated
+      liveCalibration.calPerc = 100.
+      liveCalibration.rpyCalib = [0, 0, 0]
+      liveCalibration.rpyCalibSpread = self.calib_spread.tolist()
 
     return msg
 
   def send_data(self, pm: messaging.PubMaster, valid: bool) -> None:
-    pm.send('extrinsicsCalibration', self.get_msg(valid))
+    pm.send('liveCalibration', self.get_msg(valid))
 
 
 def main() -> NoReturn:
   config_realtime_process([0, 1, 2, 3], 5)
 
-  pm = messaging.PubMaster(['extrinsicsCalibration'])
+  pm = messaging.PubMaster(['liveCalibration'])
   sm = messaging.SubMaster(['cameraOdometry', 'carState'], poll='cameraOdometry')
 
   params_reader = Params()
   CP = messaging.log_from_bytes(params_reader.get("CarParams", block=True), car.CarParams)
-
-  last_carparams_data = params_reader.get("CarParamsPrevRoute")
-  if last_carparams_data is not None:
-    with car.CarParams.from_bytes(last_carparams_data) as last_CP:
-      if last_CP.carFingerprint != CP.carFingerprint and "mock" not in (last_CP.brand, CP.brand):
-        params_reader.remove("CalibrationParams")
 
   calibrator = Calibrator(param_put=True)
   calibrator.not_car = CP.notCar
@@ -289,12 +276,21 @@ def main() -> NoReturn:
 
     if sm.updated['cameraOdometry']:
       calibrator.handle_v_ego(sm['carState'].vEgo)
-      new_rpy = calibrator.handle_cam_odom(sm['cameraOdometry'].trans,
-                                           sm['cameraOdometry'].rot,
-                                           sm['cameraOdometry'].wideFromDeviceEuler,
-                                           sm['cameraOdometry'].transStd,
-                                           sm['cameraOdometry'].roadTransformTrans,
-                                           sm['cameraOdometry'].roadTransformTransStd)
+
+      yaw_trim_deg = params_reader.get_float("CameraYawTrimDeg") * 0.01
+      trim_active = abs(yaw_trim_deg) > 1e-6
+      calib_done = calibrator.cal_status == log.LiveCalibrationData.Status.calibrated
+
+      freeze_calibration = trim_active and calib_done
+      if not freeze_calibration:
+        new_rpy = calibrator.handle_cam_odom(sm['cameraOdometry'].trans,
+                                             sm['cameraOdometry'].rot,
+                                             sm['cameraOdometry'].wideFromDeviceEuler,
+                                             sm['cameraOdometry'].transStd,
+                                             sm['cameraOdometry'].roadTransformTrans,
+                                             sm['cameraOdometry'].roadTransformTransStd)
+      else:
+        new_rpy = None
 
       if DEBUG and new_rpy is not None:
         print('got new rpy', new_rpy)

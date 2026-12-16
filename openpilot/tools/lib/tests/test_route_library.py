@@ -1,9 +1,8 @@
 from collections import namedtuple
 
-from openpilot.common.test import OpenpilotTestCase
 from openpilot.tools.lib.route import SegmentName
 
-class TestRouteLibrary(OpenpilotTestCase):
+class TestRouteLibrary:
   def test_segment_name_formats(self):
     Case = namedtuple('Case', ['input', 'expected_route', 'expected_segment_num', 'expected_data_dir'])
 

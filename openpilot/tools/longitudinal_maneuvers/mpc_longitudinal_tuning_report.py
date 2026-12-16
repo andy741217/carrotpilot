@@ -1,5 +1,6 @@
 import io
 import sys
+import markdown
 import numpy as np
 import matplotlib.pyplot as plt
 from openpilot.common.realtime import DT_MDL
@@ -8,19 +9,16 @@ from openpilot.tools.longitudinal_maneuvers.maneuver_helpers import Axis, axis_l
 from openpilot.selfdrive.test.longitudinal_maneuvers.maneuver import Maneuver
 
 
-def get_html_from_results(results, labels, axes, styles=None):
-  fig, axs = plt.subplots(1, len(axes), figsize=(5 * len(axes), 3.4), squeeze=False)
-  for ax, axis in zip(axs[0], axes, strict=True):
-    for idx, key in enumerate(results.keys()):
-      style = styles[idx] if styles is not None else {}
-      ax.plot(results[key][:, Axis.TIME], results[key][:, axis], label=labels[idx], **style)
-    ax.set_xlabel(axis_labels[Axis.TIME], fontsize=9)
-    ax.set_ylabel(axis_labels[axis], fontsize=9)
-    ax.tick_params(labelsize=8)
-    ax.grid(True, linestyle='--', alpha=0.7)
+def get_html_from_results(results, labels, AXIS):
+  fig, ax = plt.subplots(figsize=(16, 8))
+  for idx, key in enumerate(results.keys()):
+    ax.plot(results[key][:, Axis.TIME], results[key][:, AXIS], label=labels[idx])
 
-  axs[0, -1].legend(bbox_to_anchor=(1.02, 1), loc='upper left', borderaxespad=0, fontsize=8)
-  fig.tight_layout()
+  ax.set_xlabel(axis_labels[Axis.TIME])
+  ax.set_ylabel(axis_labels[AXIS])
+  ax.legend(bbox_to_anchor=(1.02, 1), loc='upper left', borderaxespad=0)
+  ax.grid(True, linestyle='--', alpha=0.7)
+  ax.text(-0.075, 0.5, '.', transform=ax.transAxes, color='none')
 
   fig_buffer = io.StringIO()
   fig.savefig(fig_buffer, format='svg', bbox_inches='tight')
@@ -45,11 +43,12 @@ def generate_mpc_tuning_report():
       prob_lead_values=[1.0, 1.0],
       breakpoints=[1., 11],
     )
-    _, results[lead_accel] = man.evaluate()
+    valid, results[lead_accel] = man.evaluate()
     labels.append(f'{lead_accel} m/s^2 lead acceleration')
 
-  htmls.append(f'<h1>{name}</h1>')
-  htmls.append(get_html_from_results(results, labels, [Axis.EGO_V, Axis.EGO_A]))
+  htmls.append(markdown.markdown('# ' + name))
+  htmls.append(get_html_from_results(results, labels, Axis.EGO_V))
+  htmls.append(get_html_from_results(results, labels, Axis.EGO_A))
 
 
   results = {}
@@ -65,11 +64,12 @@ def generate_mpc_tuning_report():
       speed_lead_values=[0.0, 0.],
       breakpoints=[0., 30.],
     )
-    _, results[speed] = man.evaluate()
+    valid, results[speed] = man.evaluate()
     labels.append(f'{speed} m/s approach speed')
 
-  htmls.append(f'<h1>{name}</h1>')
-  htmls.append(get_html_from_results(results, labels, [Axis.EGO_A, Axis.D_REL]))
+  htmls.append(markdown.markdown('# ' + name))
+  htmls.append(get_html_from_results(results, labels, Axis.EGO_A))
+  htmls.append(get_html_from_results(results, labels, Axis.D_REL))
 
 
   results = {}
@@ -86,11 +86,13 @@ def generate_mpc_tuning_report():
       speed_lead_values=[speed, speed, speed - oscil, speed + oscil, speed - oscil, speed + oscil, speed - oscil],
       breakpoints=[0.,2., 5, 8, 15, 18, 25.],
     )
-    _, results[oscil] = man.evaluate()
+    valid, results[oscil] = man.evaluate()
     labels.append(f'{oscil} m/s oscillation size')
 
-  htmls.append(f'<h1>{name}</h1>')
-  htmls.append(get_html_from_results(results, labels, [Axis.EGO_A, Axis.D_REL, Axis.EGO_V]))
+  htmls.append(markdown.markdown('# ' + name))
+  htmls.append(get_html_from_results(results, labels, Axis.D_REL))
+  htmls.append(get_html_from_results(results, labels, Axis.EGO_V))
+  htmls.append(get_html_from_results(results, labels, Axis.EGO_A))
 
 
   results = {}
@@ -111,11 +113,13 @@ def generate_mpc_tuning_report():
       speed_lead_values=lead_speeds,
       breakpoints=bps,
     )
-    _, results[oscil] = man.evaluate()
+    valid, results[oscil] = man.evaluate()
     labels.append(f'{oscil} m/s oscillation size')
 
-  htmls.append(f'<h1>{name}</h1>')
-  htmls.append(get_html_from_results(results, labels, [Axis.EGO_A, Axis.D_REL, Axis.EGO_V]))
+  htmls.append(markdown.markdown('# ' + name))
+  htmls.append(get_html_from_results(results, labels, Axis.D_REL))
+  htmls.append(get_html_from_results(results, labels, Axis.EGO_V))
+  htmls.append(get_html_from_results(results, labels, Axis.EGO_A))
 
 
   results = {}
@@ -131,11 +135,12 @@ def generate_mpc_tuning_report():
       speed_lead_values=[30.0],
       breakpoints=[0.],
     )
-    _, results[distance] = man.evaluate()
+    valid, results[distance] = man.evaluate()
     labels.append(f'{distance} m initial distance')
 
-  htmls.append(f'<h1>{name}</h1>')
-  htmls.append(get_html_from_results(results, labels, [Axis.EGO_V, Axis.D_REL]))
+  htmls.append(markdown.markdown('# ' + name))
+  htmls.append(get_html_from_results(results, labels, Axis.EGO_V))
+  htmls.append(get_html_from_results(results, labels, Axis.D_REL))
 
 
   results = {}
@@ -151,11 +156,12 @@ def generate_mpc_tuning_report():
       speed_lead_values=[20.0],
       breakpoints=[0.],
     )
-    _, results[distance] = man.evaluate()
+    valid, results[distance] = man.evaluate()
     labels.append(f'{distance} m initial distance')
 
-  htmls.append(f'<h1>{name}</h1>')
-  htmls.append(get_html_from_results(results, labels, [Axis.EGO_V, Axis.D_REL]))
+  htmls.append(markdown.markdown('# ' + name))
+  htmls.append(get_html_from_results(results, labels, Axis.EGO_V))
+  htmls.append(get_html_from_results(results, labels, Axis.D_REL))
 
 
   results = {}
@@ -172,11 +178,12 @@ def generate_mpc_tuning_report():
       speed_lead_values=[30.0, 30.0, 0.0],
       breakpoints=[0., 5., 5 + stop_time],
     )
-    _, results[stop_time] = man.evaluate()
+    valid, results[stop_time] = man.evaluate()
     labels.append(f'{stop_time} seconds stop time')
 
-  htmls.append(f'<h1>{name}</h1>')
-  htmls.append(get_html_from_results(results, labels, [Axis.EGO_A, Axis.D_REL]))
+  htmls.append(markdown.markdown('# ' + name))
+  htmls.append(get_html_from_results(results, labels, Axis.EGO_A))
+  htmls.append(get_html_from_results(results, labels, Axis.D_REL))
 
 
   results = {}
@@ -194,11 +201,12 @@ def generate_mpc_tuning_report():
       prob_lead_values=[0.0, 0.0, 1.0],
       breakpoints=[0., 5.0, 5.01],
     )
-    _, results[speed] = man.evaluate()
+    valid, results[speed] = man.evaluate()
     labels.append(f'{speed} m/s speed')
 
-  htmls.append(f'<h1>{name}</h1>')
-  htmls.append(get_html_from_results(results, labels, [Axis.EGO_A, Axis.D_REL]))
+  htmls.append(markdown.markdown('# ' + name))
+  htmls.append(get_html_from_results(results, labels, Axis.EGO_A))
+  htmls.append(get_html_from_results(results, labels, Axis.D_REL))
 
 
   results = {}
@@ -215,11 +223,12 @@ def generate_mpc_tuning_report():
       prob_lead_values=[1.0, 1.0, 1.0],
       breakpoints=[0., 1.0, speed/2],
     )
-    _, results[speed] = man.evaluate()
+    valid, results[speed] = man.evaluate()
     labels.append(f'{speed} m/s speed')
 
-  htmls.append(f'<h1>{name}</h1>')
-  htmls.append(get_html_from_results(results, labels, [Axis.EGO_V, Axis.EGO_A]))
+  htmls.append(markdown.markdown('# ' + name))
+  htmls.append(get_html_from_results(results, labels, Axis.EGO_V))
+  htmls.append(get_html_from_results(results, labels, Axis.EGO_A))
 
 
   results = {}
@@ -237,11 +246,12 @@ def generate_mpc_tuning_report():
       prob_lead_values=[0.0, 0.0],
       breakpoints=[1., 1.01],
     )
-    _, results[speed] = man.evaluate()
+    valid, results[speed] = man.evaluate()
     labels.append(f'{speed} m/s speed')
 
-  htmls.append(f'<h1>{name}</h1>')
-  htmls.append(get_html_from_results(results, labels, [Axis.EGO_V, Axis.EGO_A]))
+  htmls.append(markdown.markdown('# ' + name))
+  htmls.append(get_html_from_results(results, labels, Axis.EGO_V))
+  htmls.append(get_html_from_results(results, labels, Axis.EGO_A))
 
 
   results = {}
@@ -259,24 +269,24 @@ def generate_mpc_tuning_report():
       prob_lead_values=[0.0, 0.0],
       breakpoints=[1., 1.01],
     )
-    _, results[speed] = man.evaluate()
+    valid, results[speed] = man.evaluate()
     labels.append(f'{speed} m/s speed')
 
-  htmls.append(f'<h1>{name}</h1>')
-  htmls.append(get_html_from_results(results, labels, [Axis.EGO_V, Axis.EGO_A]))
+  htmls.append(markdown.markdown('# ' + name))
+  htmls.append(get_html_from_results(results, labels, Axis.EGO_V))
+  htmls.append(get_html_from_results(results, labels, Axis.EGO_A))
 
   return htmls
 
 if __name__ == '__main__':
-  file_name = 'long_mpc_tune_report.html'
-  for arg in sys.argv[1:]:
-    if not arg.startswith('-'):
-      file_name = arg
-      break
-
   htmls = generate_mpc_tuning_report()
 
+  if len(sys.argv) < 2:
+    file_name = 'long_mpc_tune_report.html'
+  else:
+    file_name = sys.argv[1]
+
   with open(file_name, 'w') as f:
-    f.write('<h1>MPC longitudinal tuning report</h1>')
+    f.write(markdown.markdown('# MPC longitudinal tuning report'))
     for html in htmls:
       f.write(html)

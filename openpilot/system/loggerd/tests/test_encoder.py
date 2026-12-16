@@ -1,29 +1,28 @@
-#!/usr/bin/env python3
-
 import math
 import os
+import pytest
+import random
 import shutil
 import subprocess
 import time
-import unittest
 from pathlib import Path
 
+from openpilot.common.parameterized import parameterized
 from tqdm import trange
 
-from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.params import Params
 from openpilot.common.timeout import Timeout
-from openpilot.common.hardware import COMMA_HARDWARE
+from openpilot.system.hardware import TICI
 from openpilot.system.manager.process_config import managed_processes
 from openpilot.tools.lib.logreader import LogReader
-from openpilot.common.hardware.hw import Paths
+from openpilot.system.hardware.hw import Paths
 
 SEGMENT_LENGTH = 2
 FULL_SIZE = 2507572
 def hevc_size(w): return FULL_SIZE // 2 if w <= 1344 else FULL_SIZE
 CAMERAS = [
-  ("fcamera.hevc", 20, hevc_size, "narrowRoadEncodeIdx"),
-  ("dcamera.hevc", 20, hevc_size, "cabinEncodeIdx"),
+  ("fcamera.hevc", 20, hevc_size, "roadEncodeIdx"),
+  ("dcamera.hevc", 20, hevc_size, "driverEncodeIdx"),
   ("ecamera.hevc", 20, hevc_size, "wideRoadEncodeIdx"),
   ("qcamera.ts", 20, lambda x: 130000, None),
 ]
@@ -32,8 +31,8 @@ CAMERAS = [
 FILE_SIZE_TOLERANCE = 0.7
 
 
-class TestEncoder(OpenpilotTestCase):
-  COMMA_HARDWARE_TEST = True
+@pytest.mark.tici # TODO: all of loggerd should work on PC
+class TestEncoder:
 
   def setup_method(self):
     self._clear_logs()
@@ -52,8 +51,9 @@ class TestEncoder(OpenpilotTestCase):
     return os.path.join(Paths.log_root(), last_route)
 
   # TODO: this should run faster than real time
-  def test_log_rotation(self):
-    Params().put_bool("RecordFront", True, block=True)
+  @parameterized.expand([(True, ), (False, )])
+  def test_log_rotation(self, record_front):
+    Params().put_bool("RecordFront", record_front)
 
     managed_processes['sensord'].start()
     managed_processes['loggerd'].start()
@@ -62,7 +62,7 @@ class TestEncoder(OpenpilotTestCase):
     time.sleep(1.0)
     managed_processes['camerad'].start()
 
-    num_segments = 3
+    num_segments = int(os.getenv("SEGMENTS", random.randint(2, 8)))
 
     # wait for loggerd to make the dir for first segment
     route_prefix_path = None
@@ -78,6 +78,9 @@ class TestEncoder(OpenpilotTestCase):
       counts = []
       first_frames = []
       for camera, fps, size_lambda, encode_idx_name in CAMERAS:
+        if not record_front and "dcamera" in camera:
+          continue
+
         file_path = f"{route_prefix_path}--{i}/{camera}"
 
         # check file exists
@@ -86,7 +89,7 @@ class TestEncoder(OpenpilotTestCase):
         # TODO: this ffprobe call is really slow
         # get width and check frame count
         cmd = f"ffprobe -v error -select_streams v:0 -count_packets -show_entries stream=nb_read_packets,width -of csv=p=0 {file_path}"
-        if COMMA_HARDWARE:
+        if TICI:
           cmd = "LD_LIBRARY_PATH=/usr/local/lib " + cmd
 
         expected_frames = fps * SEGMENT_LENGTH
@@ -130,7 +133,7 @@ class TestEncoder(OpenpilotTestCase):
 
       assert 1 == len(set(first_frames))
 
-      if COMMA_HARDWARE:
+      if TICI:
         expected_frames = fps * SEGMENT_LENGTH
         assert min(counts) == expected_frames
       shutil.rmtree(f"{route_prefix_path}--{i}")
@@ -147,7 +150,3 @@ class TestEncoder(OpenpilotTestCase):
       managed_processes['encoderd'].stop()
       managed_processes['camerad'].stop()
       managed_processes['sensord'].stop()
-
-
-if __name__ == "__main__":
-  unittest.main()

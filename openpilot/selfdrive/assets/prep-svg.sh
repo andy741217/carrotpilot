@@ -3,7 +3,7 @@ set -e
 
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" >/dev/null && pwd )"
 ICONS_DIR="$DIR/icons"
-BOOTSTRAP_SVG="$(python3 -c 'import bootstrap_icons; print(bootstrap_icons.SVG_PATH)')"
+BOOTSTRAP_SVG="$DIR/../../third_party/bootstrap/bootstrap-icons.svg"
 
 ICON_IDS=(
   arrow-right
@@ -23,8 +23,8 @@ done
 
 # sudo apt install inkscape
 
-for svg in $(find "$DIR" -type f | grep svg$); do
-  bunx svgo "$svg" --multipass --pretty --indent 2
+for svg in $(find $DIR -type f | grep svg$); do
+  bunx svgo $svg --multipass --pretty --indent 2
 
   # convert to PNG
   png="${svg%.svg}.png"

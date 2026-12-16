@@ -25,7 +25,7 @@
 #include "common/util.h"
 #include "json11/json11.hpp"
 #include "tools/replay/logreader.h"
-#include "tools/replay/py_tools.h"
+#include "tools/replay/py_downloader.h"
 
 namespace fs = std::filesystem;
 
@@ -45,9 +45,9 @@ struct RouteSelection {
 struct SegmentLogs {
   std::string rlog;
   std::string qlog;
-  std::string narrow_road;
-  std::string cabin;
-  std::string wide_road;
+  std::string fcamera;
+  std::string dcamera;
+  std::string ecamera;
   std::string qcamera;
 };
 
@@ -59,6 +59,7 @@ struct SchemaIndex {
 };
 
 constexpr size_t INVALID_DYNAMIC_SLOT = std::numeric_limits<size_t>::max();
+constexpr double SEGMENT_DURATION_SECONDS = 60.0;
 
 struct SeriesAccumulator {
   explicit SeriesAccumulator(size_t fixed_count = 0) : fixed_series(fixed_count) {}
@@ -68,14 +69,14 @@ struct SeriesAccumulator {
   std::vector<CanMessageData> can_messages;
   std::unordered_map<std::string, size_t> dynamic_slots;
   std::unordered_map<std::string, std::vector<size_t>> list_scalar_slots;
+  std::unordered_map<std::string, std::unordered_map<std::string, size_t>> text_value_slots;
   std::unordered_map<CanMessageId, size_t, CanMessageIdHash> can_message_slots;
   std::unordered_map<std::string, EnumInfo> enum_info;
 };
 
 void append_fixed_scalar_point(RouteSeries *series, double tm, double value);
 void append_dynamic_scalar_point(const std::string &path, double tm, double value, SeriesAccumulator *series);
-RouteSeries *ensure_dynamic_series(const std::string &path, SeriesAccumulator *series);
-void append_text_point(RouteSeries *series, double tm, capnp::Text::Reader text, SeriesAccumulator *accumulator);
+void append_text_point(const std::string &path, double tm, capnp::Text::Reader value, SeriesAccumulator *series);
 RouteSeries *ensure_list_scalar_series(const std::string &base_path, size_t index, SeriesAccumulator *series);
 void append_can_frame(CanServiceKind service,
                       uint8_t bus,
@@ -96,7 +97,6 @@ void decode_can_frame(const dbc::Database *can_dbc,
 #include "tools/jotpluggler/generated_event_extractors.h"
 
 struct LoadedRouteArtifacts {
-  std::optional<InitDataSnapshot> init_data;
   std::vector<RouteSeries> series;
   std::vector<CanMessageData> can_messages;
   std::vector<LogEntry> logs;
@@ -265,8 +265,7 @@ RouteSelection parse_route_selection(std::string route_name) {
     if (separator == "/") {
       size_t pos = range_str.find(':');
       int begin_segment = 0;
-      const std::string begin_str = range_str.substr(0, pos);
-      if (!begin_str.empty() && !parse_segment_number(begin_str, &begin_segment)) {
+      if (!parse_segment_number(range_str.substr(0, pos), &begin_segment)) {
         return {};
       }
       route.begin_segment = begin_segment;
@@ -298,11 +297,11 @@ void add_log_file_to_segments(std::map<int, SegmentLogs> *segments, int segment_
   } else if (name == "qlog.bz2" || name == "qlog.zst" || name == "qlog") {
     segment.qlog = file;
   } else if (name == "fcamera.hevc") {
-    segment.narrow_road = file;
+    segment.fcamera = file;
   } else if (name == "dcamera.hevc") {
-    segment.cabin = file;
+    segment.dcamera = file;
   } else if (name == "ecamera.hevc") {
-    segment.wide_road = file;
+    segment.ecamera = file;
   } else if (name == "qcamera.ts") {
     segment.qcamera = file;
   }
@@ -320,18 +319,20 @@ std::map<int, SegmentLogs> trim_segments(std::map<int, SegmentLogs> segments, co
 
 std::map<int, SegmentLogs> load_segments_from_json(const json11::Json &json) {
   std::map<int, SegmentLogs> segments;
-  for (const auto &[number, files] : json.object_items()) {
-    segments[std::stoi(number)] = {
-      files["rlog"].string_value(), files["qlog"].string_value(), files["narrow_road"].string_value(),
-      files["cabin"].string_value(), files["wide_road"].string_value(), files["qcamera"].string_value(),
-    };
+  static const std::regex rx(R"(\/(\d+)\/)");
+  for (const auto &value : json.object_items()) {
+    for (const auto &url : value.second.array_items()) {
+      const std::string url_str = url.string_value();
+      std::smatch match;
+      if (!std::regex_search(url_str, match, rx)) continue;
+      add_log_file_to_segments(&segments, std::stoi(match[1].str()), url_str);
+    }
   }
   return segments;
 }
 
 std::map<int, SegmentLogs> load_segments_from_server(const RouteSelection &route) {
-  const std::string selector = route.selector == LogSelector::RLog ? "r" : route.selector == LogSelector::QLog ? "q" : "a";
-  const std::string result = PyTools::resolveRouteFiles(route.canonical_name, route.begin_segment, route.end_segment, selector);
+  const std::string result = PyDownloader::getRouteFiles(route.canonical_name);
   if (result.empty()) throw std::runtime_error("Failed to fetch route files for " + route.canonical_name);
 
   std::string parse_error;
@@ -612,13 +613,13 @@ void append_log_event(cereal::Event::Which which,
       logs->push_back(std::move(entry));
       break;
     }
-    case cereal::Event::Which::OPERATING_SYSTEM_LOG: {
-      const auto operating_system_log = event.getOperatingSystemLog();
-      auto entry = make_entry(LogOrigin::OperatingSystem, operating_system_priority_to_level(operating_system_log.getPriority()));
-      entry.wall_time = operating_system_wall_time_seconds(operating_system_log.getTs());
-      entry.source = operating_system_log.hasTag() ? operating_system_log.getTag().cStr() : "operating_system";
-      entry.message = operating_system_log.hasMessage() ? operating_system_log.getMessage().cStr() : std::string();
-      entry.context = "pid=" + std::to_string(operating_system_log.getPid()) + ", tid=" + std::to_string(operating_system_log.getTid());
+    case cereal::Event::Which::ANDROID_LOG: {
+      const auto android_log = event.getAndroidLog();
+      auto entry = make_entry(LogOrigin::OperatingSystem, operating_system_priority_to_level(android_log.getPriority()));
+      entry.wall_time = operating_system_wall_time_seconds(android_log.getTs());
+      entry.source = android_log.hasTag() ? android_log.getTag().cStr() : "android";
+      entry.message = android_log.hasMessage() ? android_log.getMessage().cStr() : std::string();
+      entry.context = "pid=" + std::to_string(android_log.getPid()) + ", tid=" + std::to_string(android_log.getTid());
       if (!entry.message.empty()) {
         std::string err;
         if (const auto p = json11::Json::parse(entry.message, err); err.empty() && p.is_object()) {
@@ -629,7 +630,7 @@ void append_log_event(cereal::Event::Which which,
             entry.level = operating_system_priority_to_level(*pri);
           if (auto ts = json_u64_value(p["__REALTIME_TIMESTAMP"]); ts.has_value())
             entry.wall_time = operating_system_wall_time_seconds(*ts);
-          entry.context = format_journal_context(p, operating_system_log.getPid(), operating_system_log.getTid());
+          entry.context = format_journal_context(p, android_log.getPid(), android_log.getTid());
         }
       }
       logs->push_back(std::move(entry));
@@ -928,9 +929,7 @@ void append_scalar_point(RouteSeries *series,
   series->values.push_back(value);
 }
 
-// This has thousands of generated call sites. Inlining it duplicates vector
-// growth logic throughout the extractor and is slower both to compile and run.
-__attribute__((noinline)) void append_fixed_scalar_point(RouteSeries *series, double tm, double value) {
+void append_fixed_scalar_point(RouteSeries *series, double tm, double value) {
   series->times.push_back(tm);
   series->values.push_back(value);
 }
@@ -959,14 +958,7 @@ void append_can_frame(CanServiceKind service,
   });
 }
 
-void append_text_point(RouteSeries *series, double tm, capnp::Text::Reader text, SeriesAccumulator *accumulator) {
-  const double value = accumulator->enum_info[series->path].text_value(std::string(text.begin(), text.size()));
-  append_fixed_scalar_point(series, tm, value);
-}
-
 void append_dynamic_scalar_point(const std::string &path, double tm, double value, SeriesAccumulator *series);
-RouteSeries *ensure_dynamic_series(const std::string &path, SeriesAccumulator *series);
-void append_text_point(RouteSeries *series, double tm, capnp::Text::Reader text, SeriesAccumulator *accumulator);
 
 void decode_can_frame(const dbc::Database *can_dbc,
                       const std::string &service_name,
@@ -1056,6 +1048,31 @@ void append_dynamic_scalar_point(const std::string &path, double tm, double valu
   append_scalar_point(ensure_dynamic_series(path, series), path, tm, value);
 }
 
+void append_text_point(const std::string &path,
+                       double tm,
+                       capnp::Text::Reader value,
+                       SeriesAccumulator *series) {
+  EnumInfo &info = series->enum_info[path];
+  info.text_values = true;
+  const std::string text(value.begin(), value.size());
+  auto [it, inserted] = series->text_value_slots[path].try_emplace(text, info.names.size());
+  if (inserted) {
+    info.names.push_back(text);
+  }
+  const double category = static_cast<double>(it->second);
+  RouteSeries *text_series = ensure_dynamic_series(path, series);
+  if (text_series->values.empty()) {
+    append_scalar_point(text_series, path, tm, category);
+    append_scalar_point(text_series, path, tm, category);
+  } else if (text_series->values.back() == category) {
+    text_series->times.back() = tm;
+  } else {
+    text_series->times.back() = tm;
+    append_scalar_point(text_series, path, tm, category);
+    append_scalar_point(text_series, path, tm, category);
+  }
+}
+
 void append_event_fast(cereal::Event::Which which,
                        int32_t eidx_segnum,
                        kj::ArrayPtr<const capnp::word> data,
@@ -1123,20 +1140,19 @@ void merge_series_accumulator(SeriesAccumulator *dst, SeriesAccumulator *src) {
     throw std::runtime_error("Fixed-series slot count mismatch during merge");
   }
 
-  const auto remap_text = [&](RouteSeries &series) {
-    auto it = src->enum_info.find(series.path);
-    if (it != src->enum_info.end() && it->second.is_text) {
-      merge_text_labels(&series, it->second, &dst->enum_info[series.path]);
-    }
-  };
-  for (RouteSeries &series : src->fixed_series) remap_text(series);
-  for (RouteSeries &series : src->dynamic_series) remap_text(series);
-
   for (size_t i = 0; i < dst->fixed_series.size(); ++i) {
+    auto info_it = src->enum_info.find(src->fixed_series[i].path);
+    if (info_it != src->enum_info.end() && info_it->second.text_values) {
+      remap_text_series(&src->fixed_series[i], info_it->second, &dst->enum_info[info_it->first]);
+    }
     merge_route_series(&dst->fixed_series[i], &src->fixed_series[i]);
   }
   for (auto &series : src->dynamic_series) {
     if (series.path.empty()) continue;
+    auto info_it = src->enum_info.find(series.path);
+    if (info_it != src->enum_info.end() && info_it->second.text_values) {
+      remap_text_series(&series, info_it->second, &dst->enum_info[info_it->first]);
+    }
     RouteSeries &dst_series = dst->dynamic_series[ensure_dynamic_slot(series.path, dst)];
     merge_route_series(&dst_series, &series);
   }
@@ -1145,7 +1161,9 @@ void merge_series_accumulator(SeriesAccumulator *dst, SeriesAccumulator *src) {
     merge_can_message_data(&dst_message, &message);
   }
   for (auto &[path, info] : src->enum_info) {
-    dst->enum_info.try_emplace(path, std::move(info));
+    if (!info.text_values) {
+      dst->enum_info.try_emplace(path, std::move(info));
+    }
   }
 }
 
@@ -1218,12 +1236,9 @@ RouteData build_route_data(std::vector<RouteSeries> &&series_list,
   route_data.paths.reserve(series_list.size());
   for (RouteSeries &series : series_list) {
     if (series.times.empty()) continue;
-    // initData is copied into every segment with its original route timestamp.
-    if (series.path.rfind("/initData/", 0) != 0) {
-      route_data.x_min = !route_data.has_time_range ? series.times.front() : std::min(route_data.x_min, series.times.front());
-      route_data.x_max = !route_data.has_time_range ? series.times.back() : std::max(route_data.x_max, series.times.back());
-      route_data.has_time_range = true;
-    }
+    route_data.has_time_range = true;
+    route_data.x_min = route_data.series.empty() ? series.times.front() : std::min(route_data.x_min, series.times.front());
+    route_data.x_max = route_data.series.empty() ? series.times.back() : std::max(route_data.x_max, series.times.back());
     route_data.paths.push_back(series.path);
     route_data.series.push_back(std::move(series));
   }
@@ -1341,6 +1356,49 @@ RouteData build_route_data(std::vector<RouteSeries> &&series_list,
   rebuild_gps_trace(&route_data);
   route_data.roots = collect_route_roots_for_paths(route_data.paths);
   return route_data;
+}
+
+void constrain_route_time_range_to_loaded_segments(RouteData *route_data,
+                                                    const std::map<int, SegmentLogs> &segments) {
+  if (route_data == nullptr || !route_data->has_time_range || segments.empty() || segments.begin()->first < 0) {
+    return;
+  }
+
+  // Route logs can contain metadata copied from earlier segments. Keep those samples available,
+  // but do not let them add an empty prefix to the default view for a partial route.
+  double loaded_min = static_cast<double>(segments.begin()->first) * SEGMENT_DURATION_SECONDS;
+  double loaded_max = static_cast<double>(segments.rbegin()->first + 1) * SEGMENT_DURATION_SECONDS;
+  if (loaded_max <= route_data->x_min || loaded_min >= route_data->x_max) {
+    loaded_max -= loaded_min;
+    loaded_min = 0.0;
+  }
+  const double constrained_min = std::max(route_data->x_min, loaded_min);
+  const double constrained_max = std::min(route_data->x_max, loaded_max);
+  if (constrained_max > constrained_min) {
+    route_data->x_min = constrained_min;
+    route_data->x_max = constrained_max;
+  }
+
+  // A single log uses segment-relative seconds. Shift every synchronized data
+  // source together; camera indices are built from these series after this call.
+  if (segments.size() == 1) {
+    const double time_offset = route_data->x_min;
+    for (RouteSeries &series : route_data->series) {
+      for (double &tm : series.times) tm -= time_offset;
+    }
+    for (LogEntry &entry : route_data->logs) entry.mono_time -= time_offset;
+    for (CanMessageData &message : route_data->can_messages) {
+      for (CanFrameSample &sample : message.samples) sample.mono_time -= time_offset;
+    }
+    for (TimelineEntry &entry : route_data->timeline) {
+      entry.start_time -= time_offset;
+      entry.end_time -= time_offset;
+    }
+    for (ThumbnailFrame &thumbnail : route_data->thumbnails) thumbnail.timestamp -= time_offset;
+    for (GpsPoint &point : route_data->gps_trace.points) point.time -= time_offset;
+    route_data->x_max -= time_offset;
+    route_data->x_min = 0.0;
+  }
 }
 
 const RouteSeries *find_route_series(const RouteData &route_data, std::string_view path) {
@@ -1577,11 +1635,9 @@ LoadedRouteArtifacts load_route_series_parallel(
     const dbc::Database *can_dbc,
     LogSelector selector,
     bool skip_raw_can,
-    bool migrate,
     LoadStats *stats) {
   struct SegmentResult {
     SeriesAccumulator series;
-    std::optional<InitDataSnapshot> init_data;
     std::vector<LogEntry> logs;
     std::vector<TimelineEntry> timeline;
     std::vector<ThumbnailFrame> thumbnails;
@@ -1622,16 +1678,8 @@ LoadedRouteArtifacts load_route_series_parallel(
         continue;
       }
 
-      std::string migrated_data;
-      if (migrate) {
-        migrated_data = PyTools::migrateLog(log_path);
-      }
-
       LogReader reader;
-      const bool loaded = !migrated_data.empty()
-        ? reader.load(migrated_data.data(), migrated_data.size())
-        : reader.load(log_path, nullptr, true);
-      if (!loaded) {
+      if (!reader.load(log_path, nullptr, true)) {
         segment_stats.failed = true;
         std::lock_guard<std::mutex> lock(error_mutex);
         if (first_error.empty()) {
@@ -1654,13 +1702,6 @@ LoadedRouteArtifacts load_route_series_parallel(
       const auto extract_start = LoadStats::Clock::now();
       results[index].series = extract_segment_series(reader.events, schema, can_dbc, skip_raw_can, worker_budget, segment_workers);
       results[index].logs = extract_segment_logs(reader.events);
-      for (const Event &record : reader.events) {
-        if (record.which != cereal::Event::Which::INIT_DATA) continue;
-        with_parseable_event(record.data, [&](const cereal::Event::Reader &event) {
-          results[index].init_data = extract_init_data(event.getInitData());
-        });
-        if (results[index].init_data) break;
-      }
       results[index].timeline = extract_segment_timeline(reader.events);
       results[index].thumbnails = extract_segment_thumbnails(reader.events, segment_number);
       segment_stats.extract_seconds = std::chrono::duration<double>(LoadStats::Clock::now() - extract_start).count();
@@ -1708,12 +1749,6 @@ LoadedRouteArtifacts load_route_series_parallel(
     }
   }
   LoadedRouteArtifacts artifacts;
-  for (SegmentResult &result : results) {
-    if (result.init_data) {
-      artifacts.init_data = std::move(result.init_data);
-      break;
-    }
-  }
   artifacts.series = collect_series(std::move(merged));
   artifacts.can_messages = std::move(merged.can_messages);
   artifacts.logs = std::move(logs);
@@ -1763,7 +1798,6 @@ std::vector<std::string> collect_route_roots_for_paths(const std::vector<std::st
 }
 
 struct StreamAccumulator::Impl {
-  std::optional<InitDataSnapshot> init_data;
   const SchemaIndex &schema = SchemaIndex::instance();
   SeriesAccumulator series = make_series_accumulator(schema);
   std::vector<LogEntry> logs;
@@ -1806,9 +1840,6 @@ void StreamAccumulator::appendEvent(kj::ArrayPtr<const capnp::word> data) {
     if (!impl_->time_offset.has_value()) {
       impl_->time_offset = boot_time;
     }
-    if (which == cereal::Event::Which::INIT_DATA) {
-      impl_->init_data = extract_init_data(event.getInitData());
-    }
     if (which == cereal::Event::Which::CAR_PARAMS) {
       const std::string fingerprint = event.getCarParams().getCarFingerprint().cStr();
       if (!fingerprint.empty() && fingerprint != impl_->car_fingerprint) {
@@ -1850,8 +1881,6 @@ void StreamAccumulator::appendCanFrames(CanServiceKind service, const std::vecto
 
 StreamExtractBatch StreamAccumulator::takeBatch() {
   StreamExtractBatch batch;
-  batch.init_data = std::move(impl_->init_data);
-  impl_->init_data.reset();
   batch.car_fingerprint = impl_->car_fingerprint;
   batch.dbc_name = impl_->detected_dbc_name;
   if (impl_->time_offset.has_value()) {
@@ -1898,7 +1927,6 @@ SketchLayout load_sketch_layout(const fs::path &layout_path) {
 RouteData load_route_data(const std::string &route_name,
                           const std::string &data_dir,
                           const std::string &dbc_name,
-                          bool migrate,
                           const RouteLoadProgressCallback &progress) {
   if (route_name.empty()) return RouteData{};
 
@@ -1926,7 +1954,7 @@ RouteData load_route_data(const std::string &route_name,
 
   const SchemaIndex &schema = SchemaIndex::instance();
   LoadedRouteArtifacts artifacts = load_route_series_parallel(segments, schema, can_dbc ? &*can_dbc : nullptr,
-                                                             route.selector, can_dbc.has_value(), migrate, &stats);
+                                                             route.selector, can_dbc.has_value(), &stats);
   RouteData route_data = build_route_data(std::move(artifacts.series),
                                           std::move(artifacts.can_messages),
                                           std::move(artifacts.logs),
@@ -1935,12 +1963,12 @@ RouteData load_route_data(const std::string &route_name,
                                           std::move(artifacts.enum_info),
                                           metadata.car_fingerprint,
                                           resolved_dbc);
-  route_data.init_data = std::move(artifacts.init_data);
+  constrain_route_time_range_to_loaded_segments(&route_data, segments);
   route_data.route_id = make_route_identifier(route, segments);
-  build_camera_index(segments, route_data, &SegmentLogs::narrow_road, "narrowRoadEncodeIdx", &route_data.road_camera);
-  build_camera_index(segments, route_data, &SegmentLogs::cabin, "cabinEncodeIdx", &route_data.cabin_camera);
-  build_camera_index(segments, route_data, &SegmentLogs::wide_road, "wideRoadEncodeIdx", &route_data.wide_road_camera);
-  build_camera_index(segments, route_data, &SegmentLogs::qcamera, "qNarrowRoadEncodeIdx", &route_data.qroad_camera);
+  build_camera_index(segments, route_data, &SegmentLogs::fcamera, "roadEncodeIdx", &route_data.road_camera);
+  build_camera_index(segments, route_data, &SegmentLogs::dcamera, "driverEncodeIdx", &route_data.driver_camera);
+  build_camera_index(segments, route_data, &SegmentLogs::ecamera, "wideRoadEncodeIdx", &route_data.wide_road_camera);
+  build_camera_index(segments, route_data, &SegmentLogs::qcamera, "qRoadEncodeIdx", &route_data.qroad_camera);
   stats.load_end = LoadStats::Clock::now();
   stats.publish(RouteLoadStage::Finished, segments.size(), {});
   stats.print_summary(route_data.series.size());

@@ -1,5 +1,5 @@
 from enum import IntEnum
-import raylib_nb as rl
+import pyray as rl
 import numpy as np
 from openpilot.system.ui.lib.application import gui_app, FontWeight, MousePos, MouseEvent
 from openpilot.system.ui.lib.text_measure import measure_text_cached
@@ -20,6 +20,7 @@ KEY_MIN_ANIMATION_TIME = 0.075  # s
 
 DEBUG = False
 ANIMATION_SCALE = 0.65
+_DRAW_CIRCLE_GRADIENT_VECTOR: bool | None = None
 
 
 def zip_repeat(a, b):
@@ -35,6 +36,21 @@ def fast_euclidean_distance(dx, dy):
   if max_d < min_d:
     max_d, min_d = min_d, max_d
   return 0.941246 * max_d + 0.41 * min_d
+
+
+def draw_circle_gradient_compat(center_x: float, center_y: float, radius: float,
+                                top: rl.Color, bottom: rl.Color) -> None:
+  global _DRAW_CIRCLE_GRADIENT_VECTOR
+
+  if _DRAW_CIRCLE_GRADIENT_VECTOR is not False:
+    try:
+      rl.draw_circle_gradient(rl.Vector2(center_x, center_y), radius, top, bottom)
+      _DRAW_CIRCLE_GRADIENT_VECTOR = True
+      return
+    except TypeError:
+      _DRAW_CIRCLE_GRADIENT_VECTOR = False
+
+  rl.draw_circle_gradient(int(center_x), int(center_y), radius, top, bottom)
 
 
 class Key(Widget):
@@ -85,7 +101,7 @@ class Key(Widget):
     text_size = measure_text_cached(self._font, self.char, self._get_font_size())
     x = self._rect.x + self._rect.width / 2 - text_size.x / 2
     y = self._rect.y + self._rect.height / 2 - text_size.y / 2
-    rl.draw_text_ex(self._font, self.char, rl.Vector2(x, y), self._get_font_size(), 0, self._color)
+    rl.draw_text_ex(self._font, self.char, (x, y), self._get_font_size(), 0, self._color)
 
     if DEBUG:
       rl.draw_circle(int(self._rect.x), int(self._rect.y), 5, rl.RED)  # Debug: draw circle around key
@@ -202,13 +218,12 @@ class MiciKeyboard(Widget):
 
     self._load_images()
 
-    # last finger to touch the keyboard selects the key
-    self._multi_touch = True
-    self._active_slot: int | None = None
-
     self._closest_key: tuple[Key | None, float] = None, float('inf')
     self._selected_key_t: float | None = None  # time key was initially selected
     self._unselect_key_t: float | None = None  # time to unselect key after release
+    self._dragging_on_keyboard = False
+    self._touch_started_on_keyboard = False
+    self._release_started_on_keyboard = False
 
     self._text: str = ""
 
@@ -218,7 +233,7 @@ class MiciKeyboard(Widget):
   def get_candidate_character(self) -> str:
     # return str of character about to be added to text
     key = self._closest_key[0]
-    return key.char if key is not None and key.__class__ is Key and self._active_slot is not None else ""
+    return key.char if key is not None and key.__class__ is Key and self._dragging_on_keyboard else ""
 
   def get_keyboard_height(self) -> int:
     return int(self._txt_bg.height)
@@ -247,22 +262,20 @@ class MiciKeyboard(Widget):
   def _handle_mouse_event(self, mouse_event: MouseEvent) -> None:
     keyboard_pos_y = self._rect.y + self._rect.height - self._txt_bg.height
     if mouse_event.left_pressed:
-      if mouse_event.pos.y > keyboard_pos_y:
-        # like phone keyboards, a new finger types the previous finger's key
-        if self._active_slot is not None:
-          self._commit_key()
-
-        # reset last key so hysteresis doesn't select it again
+      self._touch_started_on_keyboard = mouse_event.pos.y > keyboard_pos_y
+      self._release_started_on_keyboard = False
+      self._dragging_on_keyboard = self._touch_started_on_keyboard
+      self._closest_key = (None, float('inf'))
+      self._selected_key_t = None
+      self._unselect_key_t = None
+    elif mouse_event.left_released:
+      self._release_started_on_keyboard = self._touch_started_on_keyboard
+      self._touch_started_on_keyboard = False
+      self._dragging_on_keyboard = False
+      if mouse_event.pos.y <= keyboard_pos_y:
         self._closest_key = (None, float('inf'))
-        self._selected_key_t = None
-        self._unselect_key_t = None
-        self._active_slot = mouse_event.slot
 
-    elif mouse_event.left_released and mouse_event.slot == self._active_slot:
-      self._active_slot = None
-      self._commit_key()
-
-    if mouse_event.left_down and mouse_event.slot == self._active_slot:
+    if mouse_event.left_down and self._dragging_on_keyboard:
       self._closest_key = self._get_closest_key(mouse_event.pos)
       if self._selected_key_t is None:
         self._selected_key_t = rl.get_time()
@@ -301,7 +314,15 @@ class MiciKeyboard(Widget):
       else:
         self._set_uppercase(False)
 
-  def _commit_key(self):
+  def _handle_mouse_release(self, mouse_pos: MousePos):
+    if not self._release_started_on_keyboard:
+      self._closest_key = (None, float('inf'))
+      self._selected_key_t = None
+      self._unselect_key_t = None
+      self._dragging_on_keyboard = False
+      self._touch_started_on_keyboard = False
+      return
+
     if self._closest_key[0] is not None:
       if self._closest_key[0] == self._caps_key:
         self._set_uppercase(True)
@@ -326,6 +347,9 @@ class MiciKeyboard(Widget):
     key_selected_dt = rl.get_time() - (self._selected_key_t or 0)
     cur_t = rl.get_time()
     self._unselect_key_t = cur_t + KEY_MIN_ANIMATION_TIME if (key_selected_dt < KEY_MIN_ANIMATION_TIME) else cur_t
+    self._release_started_on_keyboard = False
+    self._dragging_on_keyboard = False
+    self._touch_started_on_keyboard = False
 
   def backspace(self):
     if self._text:
@@ -343,6 +367,10 @@ class MiciKeyboard(Widget):
       self._closest_key = (None, float('inf'))
       self._unselect_key_t = None
       self._selected_key_t = None
+      if not self.enabled:
+        self._dragging_on_keyboard = False
+        self._touch_started_on_keyboard = False
+        self._release_started_on_keyboard = False
 
   def _lay_out_keys(self, bg_x, bg_y, keys: list[list[Key]]):
     key_rect = rl.Rectangle(bg_x, bg_y, self._txt_bg.width, self._txt_bg.height)
@@ -365,8 +393,8 @@ class MiciKeyboard(Widget):
 
           # draw black circle behind selected key
           circle_alpha = int(self._selected_key_filter.x * 225)
-          rl.draw_circle_gradient(rl.Vector2(key_x + key.rect.width / 2, key_y + key.rect.height / 2),
-                                  SELECTED_CHAR_FONT_SIZE, rl.Color(0, 0, 0, circle_alpha), rl.BLANK)
+          draw_circle_gradient_compat(key_x + key.rect.width / 2, key_y + key.rect.height / 2,
+                                      SELECTED_CHAR_FONT_SIZE, rl.Color(0, 0, 0, circle_alpha), rl.BLANK)
         else:
           # move other keys away from selected key a bit
           dx = key.original_position.x - self._closest_key[0].original_position.x

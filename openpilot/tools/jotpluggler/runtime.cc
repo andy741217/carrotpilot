@@ -7,7 +7,7 @@
 #include "imgui_impl_opengl3.h"
 #include "imgui_impl_opengl3_loader.h"
 #include "implot.h"
-#include "common/yuv.h"
+#include "libyuv.h"
 #include "msgq_repo/msgq/ipc.h"
 #include "tools/replay/framereader.h"
 
@@ -28,14 +28,9 @@
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
-#include <signal.h>
-#include <spawn.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
 #include "system/camerad/cameras/nv12_info.h"
-
-extern char **environ;
 
 namespace {
 
@@ -44,17 +39,16 @@ const bool kLogCameraTimings = env_flag_enabled("JOTP_CAMERA_TIMINGS");
 
 CameraType decoder_camera_type(CameraViewKind view) {
   switch (view) {
-    case CameraViewKind::Cabin: return CabinCam;
+    case CameraViewKind::Driver: return DriverCam;
     case CameraViewKind::WideRoad: return WideRoadCam;
-    case CameraViewKind::QRoad: return NarrowRoadCam;
+    case CameraViewKind::QRoad: return RoadCam;
     case CameraViewKind::Road:
-    default: return NarrowRoadCam;
+    default: return RoadCam;
   }
 }
 
 bool stream_batch_has_data(const StreamExtractBatch &batch) {
-  return batch.init_data.has_value()
-      || !batch.series.empty()
+  return !batch.series.empty()
       || !batch.can_messages.empty()
       || !batch.logs.empty()
       || !batch.timeline.empty()
@@ -65,17 +59,17 @@ bool stream_batch_has_data(const StreamExtractBatch &batch) {
 
 bool should_subscribe_stream_service(const std::string &name) {
   static const std::array<std::string_view, 13> kSkippedServices = {{
-    "narrowRoadEncodeIdx",
-    "cabinEncodeIdx",
+    "roadEncodeIdx",
+    "driverEncodeIdx",
     "wideRoadEncodeIdx",
-    "qNarrowRoadEncodeIdx",
-    "narrowRoadEncodeData",
-    "cabinEncodeData",
+    "qRoadEncodeIdx",
+    "roadEncodeData",
+    "driverEncodeData",
     "wideRoadEncodeData",
-    "qNarrowRoadEncodeData",
+    "qRoadEncodeData",
     "livestreamWideRoadEncodeIdx",
-    "livestreamNarrowRoadEncodeIdx",
-    "livestreamCabinEncodeIdx",
+    "livestreamRoadEncodeIdx",
+    "livestreamDriverEncodeIdx",
     "thumbnail",
   }};
   if (name == "rawAudioData") return false;
@@ -266,14 +260,13 @@ struct AsyncRouteLoader::Impl {
     join();
   }
 
-  void start(const std::string &route_name_value, const std::string &data_dir_value, const std::string &dbc_name_value, bool migrate_value) {
+  void start(const std::string &route_name_value, const std::string &data_dir_value, const std::string &dbc_name_value) {
     join();
     {
       std::lock_guard<std::mutex> lock(mutex);
       route_name = route_name_value;
       data_dir = data_dir_value;
       dbc_name = dbc_name_value;
-      migrate = migrate_value;
       result.reset();
       error_text.clear();
     }
@@ -289,7 +282,7 @@ struct AsyncRouteLoader::Impl {
 
     worker = std::thread([this]() {
       try {
-        RouteData route_data = load_route_data(route_name, data_dir, dbc_name, migrate, [this](const RouteLoadProgress &progress) {
+        RouteData route_data = load_route_data(route_name, data_dir, dbc_name, [this](const RouteLoadProgress &progress) {
           total_segments.store(progress.total_segments > 0 ? progress.total_segments : progress.segment_count);
           segments_downloaded.store(progress.segments_downloaded);
           segments_parsed.store(progress.segments_parsed);
@@ -353,7 +346,6 @@ struct AsyncRouteLoader::Impl {
   std::string route_name;
   std::string data_dir;
   std::string dbc_name;
-  bool migrate = true;
   std::string error_text;
   std::atomic<bool> active{false};
   std::atomic<bool> completed{false};
@@ -369,8 +361,8 @@ AsyncRouteLoader::AsyncRouteLoader(bool enable_terminal_progress)
 
 AsyncRouteLoader::~AsyncRouteLoader() = default;
 
-void AsyncRouteLoader::start(const std::string &route_name, const std::string &data_dir, const std::string &dbc_name, bool migrate) {
-  impl_->start(route_name, data_dir, dbc_name, migrate);
+void AsyncRouteLoader::start(const std::string &route_name, const std::string &data_dir, const std::string &dbc_name) {
+  impl_->start(route_name, data_dir, dbc_name);
 }
 
 RouteLoadSnapshot AsyncRouteLoader::snapshot() const {
@@ -521,6 +513,10 @@ struct StreamPoller::Impl {
                           std::unordered_map<CanMessageId, size_t, CanMessageIdHash> *can_slots,
                           StreamExtractBatch *src) {
     for (RouteSeries &series : src->series) {
+      auto info_it = src->enum_info.find(series.path);
+      if (info_it != src->enum_info.end() && info_it->second.text_values) {
+        remap_text_series(&series, info_it->second, &dst->enum_info[info_it->first]);
+      }
       auto [it, inserted] = series_slots->try_emplace(series.path, dst->series.size());
       if (inserted) {
         dst->series.push_back(RouteSeries{.path = series.path});
@@ -534,7 +530,6 @@ struct StreamPoller::Impl {
       }
       merge_can_message_data(&dst->can_messages[it->second], &message);
     }
-    if (src->init_data) dst->init_data = std::move(src->init_data);
     if (!src->logs.empty()) {
       dst->logs.insert(dst->logs.end(),
                        std::make_move_iterator(src->logs.begin()),
@@ -546,7 +541,9 @@ struct StreamPoller::Impl {
                            std::make_move_iterator(src->timeline.end()));
     }
     for (auto &[path, info] : src->enum_info) {
-      dst->enum_info[path] = std::move(info);
+      if (!info.text_values) {
+        dst->enum_info[path] = std::move(info);
+      }
     }
     if (!src->car_fingerprint.empty()) {
       dst->car_fingerprint = src->car_fingerprint;
@@ -568,31 +565,20 @@ struct StreamPoller::Impl {
   }
 
   void run_cereal_source(StreamAccumulator *accumulator) {
-    // remote messages are bridged into the local msgq
-    struct BridgeProcess {
-      pid_t pid = -1;
-      ~BridgeProcess() {
-        if (pid > 0) {
-          kill(pid, SIGTERM);
-          waitpid(pid, nullptr, 0);
-        }
-      }
-    } bridge;
     if (source.kind == StreamSourceKind::CerealRemote) {
-      const std::string bridge_path = (repo_root() / "openpilot" / "system" / "webrtc" / "bridge.py").string();
-      char *const argv[] = {(char *)"python3", (char *)bridge_path.c_str(), (char *)source.address.c_str(), nullptr};
-      if (posix_spawnp(&bridge.pid, "python3", nullptr, nullptr, argv, environ) != 0) {
-        throw std::runtime_error("Failed to start bridge");
-      }
+      setenv("ZMQ", "1", 1);
+    } else {
+      unsetenv("ZMQ");
     }
 
-    auto poller = std::make_unique<Poller>();
+    std::unique_ptr<Context> context(Context::create());
+    std::unique_ptr<Poller> poller(Poller::create());
     std::vector<std::unique_ptr<SubSocket>> sockets;
     sockets.reserve(services.size());
     for (const auto &[name, info] : services) {
       if (!should_subscribe_stream_service(name)) continue;
       std::unique_ptr<SubSocket> socket(
-        SubSocket::create(name.c_str(), false, info.queue_size));
+        SubSocket::create(context.get(), name.c_str(), source.address.c_str(), false, true, info.queue_size));
       if (socket == nullptr) continue;
       socket->setTimeout(0);
       poller->registerSocket(socket.get());
@@ -1193,14 +1179,14 @@ struct CameraFeedView::Impl {
       result.width = reader->width;
       result.height = reader->height;
       result.rgba.resize(static_cast<size_t>(result.width) * static_cast<size_t>(result.height) * 4U, 0);
-      yuv::nv12_to_rgba(decode_buffer.y,
-                        static_cast<int>(decode_buffer.stride),
-                        decode_buffer.uv,
-                        static_cast<int>(decode_buffer.stride),
-                        result.rgba.data(),
-                        result.width * 4,
-                        result.width,
-                        result.height);
+      libyuv::NV12ToABGR(decode_buffer.y,
+                         static_cast<int>(decode_buffer.stride),
+                         decode_buffer.uv,
+                         static_cast<int>(decode_buffer.stride),
+                         result.rgba.data(),
+                         result.width * 4,
+                         result.width,
+                         result.height);
       result.success = true;
       result.decode_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - decode_begin).count();
       publish_result(*request, std::move(result));
@@ -1223,14 +1209,14 @@ struct CameraFeedView::Impl {
           .height = reader->height,
         };
         prefetched.rgba.resize(static_cast<size_t>(prefetched.width) * static_cast<size_t>(prefetched.height) * 4U, 0);
-        yuv::nv12_to_rgba(decode_buffer.y,
-                          static_cast<int>(decode_buffer.stride),
-                          decode_buffer.uv,
-                          static_cast<int>(decode_buffer.stride),
-                          prefetched.rgba.data(),
-                          prefetched.width * 4,
-                          prefetched.width,
-                          prefetched.height);
+        libyuv::NV12ToABGR(decode_buffer.y,
+                           static_cast<int>(decode_buffer.stride),
+                           decode_buffer.uv,
+                           static_cast<int>(decode_buffer.stride),
+                           prefetched.rgba.data(),
+                           prefetched.width * 4,
+                           prefetched.width,
+                           prefetched.height);
         remember_cached_result(prefetched);
       }
     }

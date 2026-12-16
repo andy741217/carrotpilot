@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import os
 import time
 import argparse
 import signal
@@ -23,6 +24,7 @@ class SteeringAccuracyTool:
   def __init__(self, args):
     self.msg_cnt = 0
     self.cnt = 0
+    self.total_error = 0
 
     if args.group == "all":
       self.display_groups = self.all_groups.keys()
@@ -102,8 +104,8 @@ class SteeringAccuracyTool:
           print(f"  {'-'*118}")
           for k in sorted(self.speed_group_stats[group].keys()):
             v = self.speed_group_stats[group][k]
-            print(f'  {k:#2}° | actuator:{int(v["steer"] / v["cnt"] * 100):#3}% ' +
-                  f'| error: {round(v["err"] / v["cnt"], 2):2.2f}° | -:{int(v["-"] / v["cnt"] * 100):#3}% ' +
+            print(f'  {k:#2}째 | actuator:{int(v["steer"] / v["cnt"] * 100):#3}% ' +
+                  f'| error: {round(v["err"] / v["cnt"], 2):2.2f}째 | -:{int(v["-"] / v["cnt"] * 100):#3}% ' +
                   f'| =:{int(v["="] / v["cnt"] * 100):#3}% | +:{int(v["+"] / v["cnt"] * 100):#3}% | lim:{v["limited"]:#5} ' +
                   f'| sat:{v["saturated"]:#5} | path dev: {round(v["dpp"] / v["cnt"], 2):2.2f}m | total: {v["cnt"]:#5}')
           print("")
@@ -113,6 +115,7 @@ if __name__ == "__main__":
 
   parser = argparse.ArgumentParser(description='Steering accuracy measurement tool')
   parser.add_argument('--route', help="route name")
+  parser.add_argument('--addr', default='127.0.0.1', help="IP address for optional ZMQ listener, default to msgq")
   parser.add_argument('--group', default='all', help="speed group to display, [crawl|slow|medium|fast|veryfast|germany|all], default to all")
   args = parser.parse_args()
 
@@ -137,8 +140,12 @@ if __name__ == "__main__":
         tool.update(sm)
 
   else:
-    carControl = messaging.sub_sock('carControl', conflate=True)
-    sm = messaging.SubMaster(['carState', 'carControl', 'carOutput', 'controlsState', 'modelV2'])
+    if args.addr != "127.0.0.1":
+      os.environ["ZMQ"] = "1"
+      messaging.reset_context()
+
+    carControl = messaging.sub_sock('carControl', addr=args.addr, conflate=True)
+    sm = messaging.SubMaster(['carState', 'carControl', 'carOutput', 'controlsState', 'modelV2'], addr=args.addr)
     time.sleep(1)  # Make sure all submaster data is available before going further
 
     print("waiting for messages...")

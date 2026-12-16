@@ -36,7 +36,6 @@ const double MS_TO_KPH = 3.6;
 const double MS_TO_MPH = MS_TO_KPH * KM_TO_MILE;
 const double METER_TO_MILE = KM_TO_MILE / 1000.0;
 const double METER_TO_FOOT = 3.28084;
-const double METER_TO_KM = 1. / 1000.0;
 
 #define ALIGNED_SIZE(x, align) (((x) + (align)-1) & ~((align)-1))
 
@@ -78,6 +77,7 @@ bool ends_with(const std::string &s, const std::string &suffix);
 std::string strip(const std::string &str);
 
 // ***** random helpers *****
+int random_int(int min, int max);
 std::string random_string(std::string::size_type length);
 
 // **** file helpers *****

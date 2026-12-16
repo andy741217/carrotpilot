@@ -1,12 +1,12 @@
 import numpy as np
-from openpilot.common.test import OpenpilotTestCase
-from openpilot.cereal import messaging
-from opendbc.car.structs import car
+from openpilot.cereal import car, messaging
 from opendbc.car import ACCELERATION_DUE_TO_GRAVITY
 from opendbc.car import structs
 from opendbc.car.lateral import get_friction, FRICTION_THRESHOLD
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.locationd.torqued import TorqueEstimator, MIN_BUCKET_POINTS, POINTS_PER_BUCKET, STEER_BUCKET_BOUNDS
+
+np.random.seed(0)
 
 LA_ERR_STD = 1.0
 INPUT_NOISE_STD = 0.08
@@ -41,7 +41,7 @@ def simulate_straight_road_msgs(est):
   carControl = messaging.new_message('carControl').carControl
   carOutput = messaging.new_message('carOutput').carOutput
   carState = messaging.new_message('carState').carState
-  deviceMotion = messaging.new_message('deviceMotion').deviceMotion
+  livePose = messaging.new_message('livePose').livePose
   carControl.latActive = True
   carState.vEgo = V_EGO
   carState.steeringPressed = False
@@ -50,24 +50,21 @@ def simulate_straight_road_msgs(est):
   lat_accels = TORQUE_TUNE.latAccelFactor * steer_torques
   for t, steer_torque, lat_accel in zip(ts, steer_torques, lat_accels, strict=True):
     carOutput.actuatorsOutput.torque = float(-steer_torque)
-    deviceMotion.orientationNED = {'x': float(np.deg2rad(ROLL_BIAS_DEG)), 'valid': True}
-    deviceMotion.angularVelocityDevice = {'z': float(lat_accel / V_EGO), 'valid': True}
-    deviceMotion.inputsOK, deviceMotion.sensorsOK, deviceMotion.posenetOK = True, True, True
-    deviceMotion.timestamp = int(t * 1e9)
-    for which, msg in (('carControl', carControl), ('carOutput', carOutput), ('carState', carState), ('deviceMotion', deviceMotion)):
+    livePose.orientationNED.x = float(np.deg2rad(ROLL_BIAS_DEG))
+    livePose.angularVelocityDevice.z = float(lat_accel / V_EGO)
+    for which, msg in (('carControl', carControl), ('carOutput', carOutput), ('carState', carState), ('livePose', livePose)):
       est.handle_log(t, which, msg)
 
-class TestTorquedLatAccelOffset(OpenpilotTestCase):
-  def test_estimated_offset(self):
-    steer_torques, lat_accels = generate_inputs(TORQUE_TUNE_BIASED, la_err_std=LA_ERR_STD, input_noise_std=INPUT_NOISE_STD)
-    est = get_warmed_up_estimator(steer_torques, lat_accels)
-    msg = est.get_msg()
-    # TODO add lataccelfactor and friction check when we have more accurate estimates
-    assert abs(msg.lateralTorqueParameters.latAccelOffsetRaw - TORQUE_TUNE_BIASED.latAccelOffset) < 0.1
+def test_estimated_offset():
+  steer_torques, lat_accels = generate_inputs(TORQUE_TUNE_BIASED, la_err_std=LA_ERR_STD, input_noise_std=INPUT_NOISE_STD)
+  est = get_warmed_up_estimator(steer_torques, lat_accels)
+  msg = est.get_msg()
+  # TODO add lataccelfactor and friction check when we have more accurate estimates
+  assert abs(msg.liveTorqueParameters.latAccelOffsetRaw - TORQUE_TUNE_BIASED.latAccelOffset) < 0.1
 
-  def test_straight_road_roll_bias(self):
-    steer_torques, lat_accels = generate_inputs(TORQUE_TUNE, la_err_std=LA_ERR_STD, input_noise_std=INPUT_NOISE_STD)
-    est = get_warmed_up_estimator(steer_torques, lat_accels)
-    simulate_straight_road_msgs(est)
-    msg = est.get_msg()
-    assert (msg.lateralTorqueParameters.latAccelOffsetRaw < -0.05) and np.isfinite(msg.lateralTorqueParameters.latAccelOffsetRaw)
+def test_straight_road_roll_bias():
+  steer_torques, lat_accels = generate_inputs(TORQUE_TUNE, la_err_std=LA_ERR_STD, input_noise_std=INPUT_NOISE_STD)
+  est = get_warmed_up_estimator(steer_torques, lat_accels)
+  simulate_straight_road_msgs(est)
+  msg = est.get_msg()
+  assert (msg.liveTorqueParameters.latAccelOffsetRaw < -0.05) and np.isfinite(msg.liveTorqueParameters.latAccelOffsetRaw)

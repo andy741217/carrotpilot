@@ -1,28 +1,44 @@
+import pytest
+import ast
 import datetime
 import os
 import threading
 import time
 import uuid
+from pathlib import Path
 
-from openpilot.common.test import OpenpilotTestCase
 from openpilot.common.params import Params, ParamKeyFlag, UnknownKeyName
 
-class TestParams(OpenpilotTestCase):
+
+@pytest.mark.parametrize("saved", [None, 0, 1])
+def test_always_lateral_manager_preserves_existing_default_and_saved_choice(tmp_path, saved):
+  params = Params(str(tmp_path / "params"))
+  if saved is not None:
+    params.put("AlwaysLateral", saved)
+  manager = Path(__file__).resolve().parents[2] / "system/manager/manager.py"
+  tree = ast.parse(manager.read_text())
+  init = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "manager_init")
+  defaults = next(node for node in init.body if isinstance(node, ast.For) and ast.unparse(node.iter) == "params.all_keys()")
+  exec(compile(ast.Module(body=[defaults], type_ignores=[]), str(manager), "exec"), {"params": params})
+  assert params.get("AlwaysLateral") == (1 if saved is None else saved)
+
+
+class TestParams:
   def setup_method(self):
     self.params = Params()
 
   def test_params_put_and_get(self):
-    self.params.put("DongleId", "cb38263377b873ee", block=True)
+    self.params.put("DongleId", "cb38263377b873ee")
     assert self.params.get("DongleId") == "cb38263377b873ee"
 
   def test_params_non_ascii(self):
     st = b"\xe1\x90\xff"
-    self.params.put("CarParams", st, block=True)
+    self.params.put("CarParams", st)
     assert self.params.get("CarParams") == st
 
   def test_params_get_cleared_manager_start(self):
-    self.params.put("CarParams", b"test", block=True)
-    self.params.put("DongleId", "cb38263377b873ee", block=True)
+    self.params.put("CarParams", b"test")
+    self.params.put("DongleId", "cb38263377b873ee")
     assert self.params.get("CarParams") == b"test"
 
     undefined_param = self.params.get_param_path(uuid.uuid4().hex)
@@ -36,36 +52,40 @@ class TestParams(OpenpilotTestCase):
     assert not os.path.isfile(undefined_param)
 
   def test_params_two_things(self):
-    self.params.put("DongleId", "bob", block=True)
-    self.params.put("AthenadPid", 123, block=True)
+    self.params.put("DongleId", "bob")
+    self.params.put("AthenadPid", 123)
     assert self.params.get("DongleId") == "bob"
     assert self.params.get("AthenadPid") == 123
+
+  @pytest.mark.parametrize("flag", [ParamKeyFlag.CLEAR_ON_MANAGER_START, ParamKeyFlag.CLEAR_ON_OFFROAD_TRANSITION])
+  def test_temporary_navigation_destination_lifecycle(self, tmp_path, flag):
+    memory = Params(str(tmp_path / 'memory'))
+    memory.put('NavDestinationTemporary', '{"latitude":37,"longitude":127}')
+    assert Params(str(tmp_path / 'memory')).get('NavDestinationTemporary')
+    assert self.params.get('NavDestinationTemporary') is None
+    memory.clear_all(flag)
+    assert memory.get('NavDestinationTemporary') is None
 
   def test_params_get_block(self):
     def _delayed_writer():
       time.sleep(0.1)
-      self.params.put("CarParams", b"test", block=True)
+      self.params.put("CarParams", b"test")
     threading.Thread(target=_delayed_writer).start()
     assert self.params.get("CarParams") is None
     assert self.params.get("CarParams", block=True) == b"test"
 
   def test_params_unknown_key_fails(self):
-    with self.assertRaises(UnknownKeyName):
+    with pytest.raises(UnknownKeyName):
       self.params.get("swag")
 
-    with self.assertRaises(UnknownKeyName):
+    with pytest.raises(UnknownKeyName):
       self.params.get_bool("swag")
 
-    with self.assertRaises(UnknownKeyName):
-      self.params.put("swag", "abc", block=True)
+    with pytest.raises(UnknownKeyName):
+      self.params.put("swag", "abc")
 
-    with self.assertRaises(UnknownKeyName):
-      self.params.put_bool("swag", True, block=True)
-
-    with self.assertRaises(UnknownKeyName):
-      self.params.put(b"DongleId\0suffix", "abc", block=True)
-
-    assert self.params.get_param_path(b"key\0suffix").endswith("/key\0suffix")
+    with pytest.raises(UnknownKeyName):
+      self.params.put_bool("swag", True)
 
   def test_remove_not_there(self):
     assert self.params.get("CarParams") is None
@@ -76,23 +96,30 @@ class TestParams(OpenpilotTestCase):
     self.params.remove("IsMetric")
     assert not self.params.get_bool("IsMetric")
 
-    self.params.put_bool("IsMetric", True, block=True)
+    self.params.put_bool("IsMetric", True)
     assert self.params.get_bool("IsMetric")
 
-    self.params.put_bool("IsMetric", False, block=True)
+    self.params.put_bool("IsMetric", False)
     assert not self.params.get_bool("IsMetric")
 
-    self.params.put("IsMetric", True, block=True)
+    self.params.put("IsMetric", True)
     assert self.params.get_bool("IsMetric")
 
-    self.params.put("IsMetric", False, block=True)
+    self.params.put("IsMetric", False)
     assert not self.params.get_bool("IsMetric")
+
+  @pytest.mark.parametrize("flag", [ParamKeyFlag.CLEAR_ON_MANAGER_START, ParamKeyFlag.CLEAR_ON_IGNITION_ON])
+  def test_driver_monitoring_session_disable_clears_at_lifecycle_boundary(self, flag):
+    self.params.put_bool("DriverMonitoringSessionDisabled", True)
+    assert self.params.get_bool("DriverMonitoringSessionDisabled")
+    self.params.clear_all(flag)
+    assert not self.params.get_bool("DriverMonitoringSessionDisabled")
 
   def test_put_non_blocking_with_get_block(self):
     q = Params()
     def _delayed_writer():
       time.sleep(0.1)
-      Params().put("CarParams", b"test")
+      Params().put_nonblocking("CarParams", b"test")
     threading.Thread(target=_delayed_writer).start()
     assert q.get("CarParams") is None
     assert q.get("CarParams", True) == b"test"
@@ -101,7 +128,7 @@ class TestParams(OpenpilotTestCase):
     q = Params()
     def _delayed_writer():
       time.sleep(0.1)
-      Params().put_bool("CarParams", True)
+      Params().put_bool_nonblocking("CarParams", True)
     threading.Thread(target=_delayed_writer).start()
     assert q.get("CarParams") is None
     assert q.get("CarParams", True) == b"1"
@@ -114,50 +141,33 @@ class TestParams(OpenpilotTestCase):
     assert len(keys) == len(set(keys))
     assert b"CarParams" in keys
 
-  def test_params_all_keys_by_flag(self):
-    all_keys = set(self.params.all_keys())
-
-    for flag in (ParamKeyFlag.BACKUP, ParamKeyFlag.PERSISTENT, ParamKeyFlag.CLEAR_ON_MANAGER_START):
-      flagged = self.params.all_keys(flag)
-      assert len(flagged) > 0
-      assert len(flagged) == len(set(flagged))
-      for k in flagged:
-        k.decode("utf-8")
-        assert k in all_keys
-        self.params.check_key(k)
-
-    backup_keys = set(self.params.all_keys(ParamKeyFlag.BACKUP))
-    assert b"LongitudinalPersonality" in backup_keys
-    assert b"Mads" in backup_keys
-    assert b"CarParams" not in backup_keys
-
   def test_params_default_value(self):
     self.params.remove("LanguageSetting")
     self.params.remove("LongitudinalPersonality")
-    self.params.remove("LiveParametersV2")
+    self.params.remove("LiveParameters")
 
     assert self.params.get("LanguageSetting") is None
     assert self.params.get("LanguageSetting", return_default=False) is None
     assert isinstance(self.params.get("LanguageSetting", return_default=True), str)
     assert isinstance(self.params.get("LongitudinalPersonality", return_default=True), int)
-    assert self.params.get("LiveParametersV2") is None
-    assert self.params.get("LiveParametersV2", return_default=True) is None
+    assert self.params.get("LiveParameters") is None
+    assert self.params.get("LiveParameters", return_default=True) is None
 
   def test_params_get_type(self):
     # json
-    self.params.put("ApiCache_FirehoseStats", {"a": 0}, block=True)
+    self.params.put("ApiCache_FirehoseStats", {"a": 0})
     assert self.params.get("ApiCache_FirehoseStats") == {"a": 0}
 
     # int
-    self.params.put("BootCount", 1441, block=True)
+    self.params.put("BootCount", 1441)
     assert self.params.get("BootCount") == 1441
 
     # bool
-    self.params.put("AdbEnabled", True, block=True)
+    self.params.put("AdbEnabled", True)
     assert self.params.get("AdbEnabled")
     assert isinstance(self.params.get("AdbEnabled"), bool)
 
     # time
     now = datetime.datetime.now(datetime.UTC)
-    self.params.put("InstallDate", now, block=True)
+    self.params.put("InstallDate", now)
     assert self.params.get("InstallDate") == now

@@ -12,22 +12,22 @@ from typing import Any
 from collections.abc import Callable, Iterable
 from tqdm import tqdm
 import capnp
-from openpilot.common.hardware.hw import Paths
+from openpilot.system.hardware.hw import Paths
 
 import openpilot.cereal.messaging as messaging
-from opendbc.car.structs import car
+from openpilot.cereal import car
 from openpilot.cereal.services import SERVICE_LIST
-from msgq.visionipc import VisionIpcClient, VisionIpcServer, get_endpoint_name as vipc_get_endpoint_name
+from msgq.visionipc import VisionIpcServer, get_endpoint_name as vipc_get_endpoint_name
 from opendbc.car.can_definitions import CanData
 from opendbc.car.car_helpers import get_car, interfaces
 from openpilot.common.params import Params
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.common.timeout import Timeout
+from openpilot.common.realtime import DT_CTRL
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.system.manager.process_config import managed_processes
-from openpilot.selfdrive.car.card import convert_to_capnp
-from openpilot.system.manager.process import NativeProcess, PythonProcess
 from openpilot.selfdrive.test.process_replay.vision_meta import meta_from_camera_state, available_streams
+from openpilot.selfdrive.test.process_replay.migration import migrate_all
 from openpilot.selfdrive.test.process_replay.capture import ProcessOutputCapture
 from openpilot.tools.lib.logreader import LogIterable
 from openpilot.tools.lib.framereader import FrameReader
@@ -167,7 +167,6 @@ class ProcessContainer:
     return self.cfg.subs
 
   def _clean_env(self):
-    assert self.environ_config is not None
     for k in self.environ_config.keys():
       if k in os.environ:
         del os.environ[k]
@@ -192,9 +191,9 @@ class ProcessContainer:
     params = Params()
     for k, v in params_config.items():
       if isinstance(v, bool):
-        params.put_bool(k, v, block=True)
+        params.put_bool(k, v)
       else:
-        params.put(k, v, block=True)
+        params.put(k, v)
 
     self.environ_config = environ_config
 
@@ -210,15 +209,14 @@ class ProcessContainer:
         stride, y_height, _, yuv_size = get_nv12_info(frame_size[0], frame_size[1])
         vipc_server.create_buffers_with_sizes(meta.stream, 2, frame_size[0], frame_size[1], yuv_size, stride, stride * y_height)
     vipc_server.start_listener()
-    VisionIpcClient.available_streams("camerad", block=True)
 
     self.vipc_server = vipc_server
     self.cfg.vision_pubs = [meta.camera_state for meta in streams_metas if meta.camera_state in self.cfg.vision_pubs]
 
   def _start_process(self):
     if self.capture is not None:
-      assert isinstance(self.process, NativeProcess | PythonProcess)
       self.process.launcher = LauncherWithCapture(self.capture, self.process.launcher)
+    self.process.prepare()
     self.process.start()
 
   def start(
@@ -257,7 +255,6 @@ class ProcessContainer:
     with self.prefix:
       self.process.signal(signal.SIGKILL)
       self.process.stop()
-      assert self.rc is not None
       self.rc.close_context()
       self.prefix.clean_dirs()
       self._clean_env()
@@ -358,12 +355,11 @@ def get_car_params_callback(rc, pm, msgs, fingerprint):
   if fingerprint:
     CarInterface = interfaces[fingerprint]
     CP = CarInterface.get_non_essential_params(fingerprint)
-    CP_SP = CarInterface.get_non_essential_params_sp(CP, fingerprint)
   else:
     can_msgs = ([CanData(can.address, can.dat, can.src) for can in m.can] for m in msgs if m.which() == "can")
     cached_params_raw = params.get("CarParamsCache")
     assert next(can_msgs, None), "CAN messages are required for fingerprinting"
-    assert os.environ.get("SKIP_FW_QUERY") or cached_params_raw is not None, \
+    assert os.environ.get("SKIP_FW_QUERY", False) or cached_params_raw is not None, \
             "CarParamsCache is required for fingerprinting. Make sure to keep carParams msgs in the logs."
 
     def can_recv(wait_for_one: bool = False) -> list[list[CanData]]:
@@ -374,11 +370,9 @@ def get_car_params_callback(rc, pm, msgs, fingerprint):
       with car.CarParams.from_bytes(cached_params_raw) as _cached_params:
         cached_params = _cached_params
 
-    _CI = get_car(can_recv, lambda _msgs: None, lambda obd: None, params.get_bool("AlphaLongitudinalEnabled"), False, cached_params=cached_params)
-    CP, CP_SP = _CI.CP, _CI.CP_SP
+    CP = get_car(can_recv, lambda _msgs: None, lambda obd: None, params.get_bool("AlphaLongitudinalEnabled"), False, cached_params=cached_params).CP
 
-  params.put("CarParams", CP.to_bytes(), block=True)
-  params.put("CarParamsSP", convert_to_capnp(CP_SP).to_bytes(), block=True)
+  params.put("CarParams", CP.to_bytes())
 
 
 def card_rcv_callback(msg, cfg, frame):
@@ -403,7 +397,7 @@ class ModeldCameraSyncRcvCallback:
 
   def __call__(self, msg, cfg, frame):
     self.is_dual_camera = len(cfg.vision_pubs) == 2
-    if msg.which() == "narrowRoadCameraState":
+    if msg.which() == "roadCameraState":
       self.road_present = True
     elif msg.which() == "wideRoadCameraState":
       self.wide_road_present = True
@@ -428,6 +422,33 @@ class MessageBasedRcvCallback:
     return ((frame - 1) == 0 and self.first_frame) or msg.which() == self.trigger_msg_type
 
 
+class DriverMonitoringRcvCallback:
+  """Follow driver frames, with a 20 Hz route-input fallback when they stop."""
+  TIMEOUT_NS = int(0.05 * 1e9)
+
+  def __init__(self, initial_driver_time=None):
+    self.last_driver_time = initial_driver_time
+    self.last_trigger_time = None
+
+  def __call__(self, msg, cfg, frame):
+    msg_type = msg.which()
+    event_time = msg.logMonoTime
+    if msg_type == "driverStateV2":
+      self.last_driver_time = event_time
+      self.last_trigger_time = event_time
+      return True
+
+    if msg_type not in ("modelV2", "carState"):
+      return False
+
+    driver_stale = self.last_driver_time is None or event_time - self.last_driver_time > self.TIMEOUT_NS
+    cadence_due = self.last_trigger_time is None or event_time - self.last_trigger_time >= self.TIMEOUT_NS
+    if driver_stale and cadence_due:
+      self.last_trigger_time = event_time
+      return True
+    return False
+
+
 def selfdrived_config_callback(params, cfg, lr):
   ublox = params.get_bool("UbloxAvailable")
   sub_keys = ({"gpsLocation", } if ublox else {"gpsLocationExternal", })
@@ -435,15 +456,29 @@ def selfdrived_config_callback(params, cfg, lr):
   cfg.pubs = set(cfg.pubs) - sub_keys
 
 
+def dmonitoringd_config_callback(params, cfg, lr):
+  first_input_time = next((msg.logMonoTime for msg in lr
+                           if msg.which() in ("driverStateV2", "modelV2", "carState")), None)
+  first_driver_time = next((msg.logMonoTime for msg in lr if msg.which() == "driverStateV2"), None)
+  initial_driver_time = None
+  if (params.get_bool("DriverMonitoringEnabled") and not params.get_bool("DriverMonitoringSessionDisabled") and
+      first_input_time is not None and first_driver_time is not None and
+      first_driver_time - first_input_time <= DriverMonitoringRcvCallback.TIMEOUT_NS):
+    # Avoid an extra fallback cycle when an enabled route begins with the road
+    # model a few milliseconds before its first driver-model output.
+    initial_driver_time = first_driver_time
+  cfg.should_recv_callback = DriverMonitoringRcvCallback(initial_driver_time)
+
+
 CONFIGS = [
   ProcessConfig(
     proc_name="selfdrived",
     pubs=[
-      "carState", "deviceState", "pandaStates", "peripheralState", "extrinsicsCalibration", "driverMonitoringState",
-      "longitudinalPlan", "deviceMotion", "lateralDelay", "vehicleParameters", "radarState", "modelV2",
-      "cabinCameraState", "narrowRoadCameraState", "wideRoadCameraState", "managerState", "lateralTorqueParameters",
+      "carState", "deviceState", "pandaStates", "peripheralState", "liveCalibration", "driverMonitoringState",
+      "longitudinalPlan", "livePose", "liveDelay", "liveParameters", "radarState", "modelV2",
+      "driverCameraState", "roadCameraState", "wideRoadCameraState", "managerState", "liveTorqueParameters",
       "accelerometer", "gyroscope", "carOutput", "gpsLocationExternal", "gpsLocation", "controlsState",
-      "carControl", "driverAssistance", "alertDebug",
+      "carControl", "driverAssistance", "alertDebug", "audioFeedback",
     ],
     subs=["selfdriveState", "onroadEvents"],
     ignore=["logMonoTime"],
@@ -455,8 +490,8 @@ CONFIGS = [
   ),
   ProcessConfig(
     proc_name="controlsd",
-    pubs=["vehicleParameters", "lateralTorqueParameters", "modelV2", "selfdriveState",
-          "extrinsicsCalibration", "deviceMotion", "longitudinalPlan", "carState", "carOutput",
+    pubs=["liveParameters", "liveTorqueParameters", "modelV2", "selfdriveState",
+          "liveCalibration", "livePose", "longitudinalPlan", "carState", "carOutput",
           "driverMonitoringState", "onroadEvents", "driverAssistance"],
     subs=["carControl", "controlsState"],
     ignore=["logMonoTime", ],
@@ -467,8 +502,8 @@ CONFIGS = [
   ProcessConfig(
     proc_name="card",
     pubs=["pandaStates", "carControl", "onroadEvents", "can"],
-    subs=["sendcan", "carState", "carParams", "carOutput", "radarTracks"],
-    ignore=["logMonoTime", "carState.cumLagMs"],
+    subs=["sendcan", "carState", "carParams", "carOutput"],
+    ignore=["logMonoTime", "carState.cumLagMs", "carState.radarInput"],
     init_callback=card_fingerprint_callback,
     should_recv_callback=card_rcv_callback,
     tolerance=NUMPY_TOLERANCE,
@@ -477,8 +512,23 @@ CONFIGS = [
     main_pub_drained=True,
   ),
   ProcessConfig(
+    # carState must carry batch metadata from a replay of the matching card.
+    # Old recorded carState alone cannot reconstruct card's exact CAN drains.
+    proc_name="radarcan",
+    pubs=["can", "carState", "livePose", "modelV2"],
+    subs=["liveTracks"],
+    ignore=["logMonoTime"],
+    init_callback=get_car_params_callback,
+    # The ego message closes its CAN batch, including the final input batch.
+    # Lock CAN because that is the worker's first receive on each iteration.
+    should_recv_callback=MessageBasedRcvCallback("carState"),
+    main_pub="can",
+    main_pub_drained=True,
+    tolerance=NUMPY_TOLERANCE,
+  ),
+  ProcessConfig(
     proc_name="radard",
-    pubs=["radarTracks", "carState", "modelV2"],
+    pubs=["liveTracks", "carState", "modelV2"],
     subs=["radarState"],
     ignore=["logMonoTime"],
     init_callback=get_car_params_callback,
@@ -486,9 +536,11 @@ CONFIGS = [
   ),
   ProcessConfig(
     proc_name="plannerd",
-    pubs=["modelV2", "carControl", "carState", "controlsState", "radarState", "selfdriveState", "vehicleParameters"],
+    pubs=["modelV2", "liveTracks", "carControl", "carState", "controlsState", "liveParameters", "radarState", "selfdriveState"],
     subs=["longitudinalPlan", "driverAssistance"],
-    ignore=["logMonoTime", "longitudinalPlan.processingDelay", "longitudinalPlan.solverExecutionTime"],
+    ignore=["logMonoTime", "longitudinalPlan.processingDelay", "longitudinalPlan.deprecated.radarStateMonoTime",
+            "longitudinalPlan.solverExecutionTime",
+            "longitudinalPlan.plannerExecutionTime", "longitudinalPlan.fastRadarExecutionTime"],
     init_callback=get_car_params_callback,
     should_recv_callback=MessageBasedRcvCallback("modelV2"),
     tolerance=NUMPY_TOLERANCE,
@@ -496,25 +548,29 @@ CONFIGS = [
   ProcessConfig(
     proc_name="calibrationd",
     pubs=["carState", "cameraOdometry"],
-    subs=["extrinsicsCalibration"],
+    subs=["liveCalibration"],
     ignore=["logMonoTime"],
     init_callback=get_car_params_callback,
     should_recv_callback=MessageBasedRcvCallback("cameraOdometry", True),
   ),
   ProcessConfig(
     proc_name="dmonitoringd",
-    pubs=["driverStateV2", "extrinsicsCalibration", "carState", "modelV2", "selfdriveState", "carControl"],
+    pubs=["driverStateV2", "liveCalibration", "carState", "carControl", "modelV2", "selfdriveState"],
     subs=["driverMonitoringState"],
     ignore=["logMonoTime"],
-    should_recv_callback=MessageBasedRcvCallback("driverStateV2"),
+    config_callback=dmonitoringd_config_callback,
+    should_recv_callback=DriverMonitoringRcvCallback(),
+    # dm2d polls modelV2 under REPLAY. A driver/carState fallback cycle releases
+    # this receive empty to reproduce its bounded update timeout.
+    main_pub="modelV2",
     tolerance=NUMPY_TOLERANCE,
   ),
   ProcessConfig(
     proc_name="locationd",
     pubs=[
-      "cameraOdometry", "accelerometer", "gyroscope", "extrinsicsCalibration", "carState"
+      "cameraOdometry", "accelerometer", "gyroscope", "liveCalibration", "carState"
     ],
-    subs=["deviceMotion"],
+    subs=["livePose"],
     ignore=["logMonoTime"],
     should_recv_callback=MessageBasedRcvCallback("cameraOdometry"),
     tolerance=NUMPY_TOLERANCE,
@@ -522,21 +578,21 @@ CONFIGS = [
   ),
   ProcessConfig(
     proc_name="paramsd",
-    pubs=["deviceMotion", "extrinsicsCalibration", "carState"],
-    subs=["vehicleParameters"],
+    pubs=["livePose", "liveCalibration", "carState"],
+    subs=["liveParameters"],
     ignore=["logMonoTime"],
     init_callback=get_car_params_callback,
-    should_recv_callback=MessageBasedRcvCallback("deviceMotion"),
+    should_recv_callback=MessageBasedRcvCallback("livePose"),
     tolerance=NUMPY_TOLERANCE,
     processing_time=0.004,
   ),
   ProcessConfig(
     proc_name="lagd",
-    pubs=["deviceMotion", "extrinsicsCalibration", "carState", "carControl", "controlsState"],
-    subs=["lateralDelay"],
+    pubs=["livePose", "liveCalibration", "carState", "carControl", "controlsState"],
+    subs=["liveDelay"],
     ignore=["logMonoTime"],
     init_callback=get_car_params_callback,
-    should_recv_callback=MessageBasedRcvCallback("deviceMotion"),
+    should_recv_callback=MessageBasedRcvCallback("livePose"),
     tolerance=NUMPY_TOLERANCE,
   ),
   ProcessConfig(
@@ -547,38 +603,37 @@ CONFIGS = [
   ),
   ProcessConfig(
     proc_name="torqued",
-    pubs=["deviceMotion", "extrinsicsCalibration", "lateralDelay", "carState", "carControl", "carOutput"],
-    subs=["lateralTorqueParameters"],
+    pubs=["livePose", "liveCalibration", "liveDelay", "carState", "carControl", "carOutput"],
+    subs=["liveTorqueParameters"],
     ignore=["logMonoTime"],
     init_callback=get_car_params_callback,
-    should_recv_callback=MessageBasedRcvCallback("deviceMotion", True),
+    should_recv_callback=MessageBasedRcvCallback("livePose", True),
     tolerance=NUMPY_TOLERANCE,
   ),
   ProcessConfig(
     proc_name="modeld",
-    pubs=["deviceState", "narrowRoadCameraState", "wideRoadCameraState", "extrinsicsCalibration", "lateralDelay",
-          "driverMonitoringState", "carState", "carControl", "controlsState"],
+    pubs=["deviceState", "roadCameraState", "wideRoadCameraState", "liveCalibration", "liveDelay", "driverMonitoringState", "carState", "carControl"],
     subs=["modelV2", "drivingModelData", "cameraOdometry"],
     ignore=["logMonoTime", "modelV2.frameDropPerc", "modelV2.modelExecutionTime", "drivingModelData.frameDropPerc", "drivingModelData.modelExecutionTime"],
     should_recv_callback=ModeldCameraSyncRcvCallback(),
     tolerance=NUMPY_TOLERANCE,
     processing_time=0.020,
-    main_pub=vipc_get_endpoint_name("camerad", meta_from_camera_state("narrowRoadCameraState").stream),
-    vision_pubs=["narrowRoadCameraState", "wideRoadCameraState"],
+    main_pub=vipc_get_endpoint_name("camerad", meta_from_camera_state("roadCameraState").stream),
+    vision_pubs=["roadCameraState", "wideRoadCameraState"],
     ignore_alive_pubs=["wideRoadCameraState"],
     init_callback=get_car_params_callback,
   ),
   ProcessConfig(
     proc_name="dmonitoringmodeld",
-    pubs=["extrinsicsCalibration", "cabinCameraState"],
+    pubs=["liveCalibration", "driverCameraState"],
     subs=["driverStateV2"],
     ignore=["logMonoTime", "driverStateV2.modelExecutionTime", "driverStateV2.gpuExecutionTime"],
-    should_recv_callback=MessageBasedRcvCallback("cabinCameraState"),
+    should_recv_callback=MessageBasedRcvCallback("driverCameraState"),
     tolerance=NUMPY_TOLERANCE,
     processing_time=0.020,
-    main_pub=vipc_get_endpoint_name("camerad", meta_from_camera_state("cabinCameraState").stream),
-    vision_pubs=["cabinCameraState"],
-    ignore_alive_pubs=["cabinCameraState"],
+    main_pub=vipc_get_endpoint_name("camerad", meta_from_camera_state("driverCameraState").stream),
+    vision_pubs=["driverCameraState"],
+    ignore_alive_pubs=["driverCameraState"],
   ),
 ]
 
@@ -594,30 +649,30 @@ def get_custom_params_from_lr(lr: LogIterable, initial_state: str = "first") -> 
   """
   Use this to get custom params dict based on provided logs.
   Useful when replaying following processes: calibrationd, paramsd, torqued
-  The params may be based on first or last message of given type (carParams, extrinsicsCalibration, vehicleParameters, lateralTorqueParameters) in the logs.
+  The params may be based on first or last message of given type (carParams, liveCalibration, liveParameters, liveTorqueParameters) in the logs.
   """
 
   car_params = [m for m in lr if m.which() == "carParams"]
-  extrinsics_calibration = [m for m in lr if m.which() == "extrinsicsCalibration"]
-  vehicle_parameters = [m for m in lr if m.which() == "vehicleParameters"]
-  torque_parameters = [m for m in lr if m.which() == "lateralTorqueParameters"]
+  live_calibration = [m for m in lr if m.which() == "liveCalibration"]
+  live_parameters = [m for m in lr if m.which() == "liveParameters"]
+  live_torque_parameters = [m for m in lr if m.which() == "liveTorqueParameters"]
 
   assert initial_state in ["first", "last"]
   msg_index = 0 if initial_state == "first" else -1
 
-  assert len(car_params) > 0, "carParams required for initial state of vehicleParameters and CarParamsPrevRoute"
+  assert len(car_params) > 0, "carParams required for initial state of liveParameters and CarParamsPrevRoute"
   CP = car_params[msg_index].carParams
 
   custom_params = {
     "CarParamsPrevRoute": CP.as_builder().to_bytes()
   }
 
-  if len(extrinsics_calibration) > 0:
-    custom_params["CalibrationParams"] = extrinsics_calibration[msg_index].as_builder().to_bytes()
-  if len(vehicle_parameters) > 0:
-    custom_params["LiveParametersV2"] = vehicle_parameters[msg_index].as_builder().to_bytes()
-  if len(torque_parameters) > 0:
-    custom_params["LiveTorqueParameters"] = torque_parameters[msg_index].as_builder().to_bytes()
+  if len(live_calibration) > 0:
+    custom_params["CalibrationParams"] = live_calibration[msg_index].as_builder().to_bytes()
+  if len(live_parameters) > 0:
+    custom_params["LiveParametersV2"] = live_parameters[msg_index].as_builder().to_bytes()
+  if len(live_torque_parameters) > 0:
+    custom_params["LiveTorqueParameters"] = live_torque_parameters[msg_index].as_builder().to_bytes()
 
   return custom_params
 
@@ -638,12 +693,10 @@ def replay_process(
   fingerprint: str | None = None, return_all_logs: bool = False, custom_params: dict[str, Any] | None = None,
   captured_output_store: dict[str, dict[str, str]] | None = None, disable_progress: bool = False
 ) -> list[capnp._DynamicStructReader]:
-  if isinstance(cfg, ProcessConfig):
-    cfgs = [cfg]
-  else:
+  if isinstance(cfg, Iterable):
     cfgs = list(cfg)
-
-  from openpilot.selfdrive.test.process_replay.migration import migrate_all
+  else:
+    cfgs = [cfg]
 
   all_msgs = migrate_all(lr,
                          manager_states=True,
@@ -743,6 +796,8 @@ def generate_params_config(lr=None, CP=None, fingerprint=None, custom_params=Non
     "OpenpilotEnabledToggle": True,
     "DisengageOnAccelerator": True,
     "DisableLogging": False,
+    "DriverMonitoringEnabled": True,
+    "DriverMonitoringSessionDisabled": False,
   }
 
   if custom_params is not None:
@@ -752,6 +807,10 @@ def generate_params_config(lr=None, CP=None, fingerprint=None, custom_params=Non
     params_dict["UbloxAvailable"] = has_ublox
     is_rhd = next((msg.driverMonitoringState.isRHD for msg in lr if msg.which() == "driverMonitoringState"), False)
     params_dict["IsRhdDetected"] = is_rhd
+    if custom_params is None or "DriverMonitoringSessionDisabled" not in custom_params:
+      dm_disabled = next((msg.driverMonitoringState.dm2Disabled for msg in lr
+                          if msg.which() == "driverMonitoringState" and msg.valid), False)
+      params_dict["DriverMonitoringSessionDisabled"] = dm_disabled
 
   if CP is not None:
     if fingerprint is None:
@@ -791,6 +850,23 @@ def generate_environ_config(CP=None, fingerprint=None, log_dir=None) -> dict[str
     environ_dict["FINGERPRINT"] = ""
 
   return environ_dict
+
+
+def check_openpilot_enabled(msgs: LogIterable) -> bool:
+  cur_enabled_count = 0
+  max_enabled_count = 0
+  for msg in msgs:
+    if msg.which() == "carParams":
+      if msg.carParams.notCar:
+        return True
+    elif msg.which() == "selfdriveState":
+      if msg.selfdriveState.active:
+        cur_enabled_count += 1
+      else:
+        cur_enabled_count = 0
+      max_enabled_count = max(max_enabled_count, cur_enabled_count)
+
+  return max_enabled_count > int(10. / DT_CTRL)
 
 
 def check_most_messages_valid(msgs: LogIterable, threshold: float = 0.9) -> bool:

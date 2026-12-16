@@ -4,7 +4,7 @@
 #include <csignal>
 #include <iomanip>
 #include <sstream>
-#include "openpilot/cereal/services.h"
+#include "cereal/services.h"
 #include "common/params.h"
 #include "tools/replay/util.h"
 
@@ -40,7 +40,8 @@ void Replay::setupServices(const std::vector<std::string> &allow, const std::vec
   auto event_schema = capnp::Schema::from<cereal::Event>().asStruct();
   sockets_.resize(event_schema.getUnionFields().size(), nullptr);
 
-  auto &active_services = active_services_;
+  std::vector<const char *> active_services;
+  active_services.reserve(services.size());
 
   for (const auto &[name, _] : services) {
     bool is_blocked = std::find(block.begin(), block.end(), name) != block.end();
@@ -54,6 +55,9 @@ void Replay::setupServices(const std::vector<std::string> &allow, const std::vec
 
   std::string services_str = join(active_services, ", ");
   rInfo("active services: %s", services_str.c_str());
+  if (!sm_) {
+    pm_ = std::make_unique<PubMaster>(active_services);
+  }
 }
 
 void Replay::setupSegmentManager(bool has_filters) {
@@ -196,7 +200,7 @@ void Replay::startStream(const std::shared_ptr<Segment> segment) {
     auto event = reader.getRoot<cereal::Event>();
     uint64_t wall_time = event.getInitData().getWallTimeNanos();
     if (wall_time > 0) {
-      route_date_time_ = wall_time / 1e9;
+      route_date_time_ = wall_time / 1e6;
     }
   }
 
@@ -238,7 +242,6 @@ void Replay::publishMessage(const Event *e) {
   if (event_filter_ && event_filter_(e)) return;
 
   if (!sm_) {
-    if (!pm_) pm_ = std::make_unique<PubMaster>(active_services_);  // consumers with an event filter never need one
     auto bytes = e->data.asBytes();
     int ret = pm_->send(sockets_[e->which], (capnp::byte *)bytes.begin(), bytes.size());
     if (ret == -1) {
@@ -255,13 +258,13 @@ void Replay::publishMessage(const Event *e) {
 void Replay::publishFrame(const Event *e) {
   CameraType cam;
   switch (e->which) {
-    case cereal::Event::NARROW_ROAD_ENCODE_IDX: cam = NarrowRoadCam; break;
-    case cereal::Event::CABIN_ENCODE_IDX: cam = CabinCam; break;
+    case cereal::Event::ROAD_ENCODE_IDX: cam = RoadCam; break;
+    case cereal::Event::DRIVER_ENCODE_IDX: cam = DriverCam; break;
     case cereal::Event::WIDE_ROAD_ENCODE_IDX: cam = WideRoadCam; break;
     default: return;  // Invalid event type
   }
 
-  if ((cam == CabinCam && !hasFlag(REPLAY_FLAG_CABIN_CAMERA)) || (cam == WideRoadCam && !hasFlag(REPLAY_FLAG_WIDE_ROAD)))
+  if ((cam == DriverCam && !hasFlag(REPLAY_FLAG_DCAM)) || (cam == WideRoadCam && !hasFlag(REPLAY_FLAG_ECAM)))
     return;  // Camera isdisabled
 
   auto seg_it = event_data_->segments.find(e->eidx_segnum);

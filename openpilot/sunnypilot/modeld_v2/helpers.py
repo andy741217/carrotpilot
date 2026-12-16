@@ -5,22 +5,17 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 
-import inspect
 import bisect
 import builtins
-import contextlib
 import dataclasses
-import functools
-import hashlib
 import io
 import itertools
 import json
 import math
 import mmap
-import os
 import pickle
+import re
 import struct
-from typing import Any
 
 MAGIC = b"SPTGPLN1"
 ALIGNMENT = 256
@@ -58,20 +53,6 @@ class ArtifactMismatch(RuntimeError):
   pass
 
 
-class Blob:
-  def __init__(self, sink=None):
-    self.chunks: list = []
-    self.locations: dict[bytes, list[int]] = {}
-    self.size, self.write = 0, sink.write if sink else self.chunks.append
-
-  def add(self, data) -> list[int]:
-    if (key := hashlib.blake2b(data, digest_size=16).digest()) not in self.locations:
-      start = self.size + -self.size % ALIGNMENT
-      self.write(bytes(start - self.size)), self.write(data)
-      self.locations[key], self.size = [start, start + memoryview(data).nbytes], start + memoryview(data).nbytes
-    return self.locations[key]
-
-
 class _MetadataUnpickler(pickle.Unpickler):
   def find_class(self, module, name):
     if module == "builtins" and name in METADATA_TYPES:
@@ -85,23 +66,6 @@ def flatten(value) -> list:
   return [] if value is None else [value]
 
 
-def _relocate(value, part_blob: memoryview, blob: Blob):
-  if isinstance(value, dict):
-    return {k: blob.add(part_blob[slice(*v)]) if k in ("lib", "init", "data") else _relocate(v, part_blob, blob) for k, v in value.items()}
-  return [_relocate(v, part_blob, blob) for v in value] if isinstance(value, list) else value
-
-
-def write_bundle(path: str, parts: dict, extras: dict | None = None):
-  blob = Blob()
-  headers = {key: _relocate(part_header, memoryview(part_blob), blob) for key, (part_header, part_blob) in parts.items()}
-  extras_location = blob.add(pickle.dumps(extras or {}, protocol=4))
-  entries = [{"key": list(key) if isinstance(key, tuple) else key, "blob": [0, blob.size], "header": header} for key, header in headers.items()]
-  header = json.dumps({"parts": entries, "extras": extras_location}).encode()
-  with open(path, "wb") as file:
-    file.write(MAGIC + struct.pack("<Q", len(header)) + header + bytes(-(len(MAGIC) + 8 + len(header)) % ALIGNMENT))
-    file.writelines(blob.chunks)
-
-
 def read_parts(path: str) -> tuple[dict, dict]:
   with open(path, "rb") as file:
     data = memoryview(mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_COPY))
@@ -113,103 +77,21 @@ def read_parts(path: str) -> tuple[dict, dict]:
   return parts, _MetadataUnpickler(io.BytesIO(bytes(blob[slice(*header["extras"])]))).load()
 
 
-def _extended(path: str, extend) -> tuple[dict, dict, str]:
+def load_model(path: str, device_map: dict | None = None, verify: bool = True, extend=None) -> dict:
   parts, extras = read_parts(path)
-  added = extend(parts, extras) if extend else {}
-  return parts | added, extras, _parts_digest(added) if added else ""
-
-
-def load_model(path: str, device_map: dict | None = None, verify: bool = True, cache: bool = True, extend=None) -> dict:
-  parts, extras, extra = _extended(path, extend)
-  if cache and (cached := _read_cache(path, parts, device_map, extra)) is not None:
-    return extras | cached
+  if extend is not None:
+    parts.update(extend(parts, extras))
   shared: dict = {}
-  jits = {key: PlainJit(header, blob, device_map, verify, shared) for key, (header, blob) in parts.items()}
-  if cache:
-    _write_cache(path, jits, device_map, extra)
-  return extras | jits
+  return extras | {key: PlainJit(header, blob, device_map, verify, shared) for key, (header, blob) in parts.items()}
 
-
-@functools.cache
-def tinygrad_identity() -> str:
-  import tinygrad
-  root, digest = os.path.dirname(tinygrad.__file__), hashlib.sha256()
-  for directory, _, files in sorted(os.walk(root)):
-    for name in sorted(file for file in files if file.endswith(".py")):
-      with open(path := os.path.join(directory, name), "rb") as file:
-        digest.update(f"{os.path.relpath(path, root)}:".encode() + file.read())
-  return digest.hexdigest()
-
-
-def _parts_digest(parts: dict) -> str:
-  digest = hashlib.sha256()
-  for _, (header, blob) in sorted(parts.items(), key=lambda item: repr(item[0])):
-    digest.update(json.dumps(header, sort_keys=True).encode())
-    for call in header["calls"]:
-      if call["kind"] == "program":
-        digest.update(blob[slice(*call["lib"])])
-  return digest.hexdigest()
-
-
-def _cache_key(path: str, device_map: dict | None, extra: str = "") -> bytes:
-  stat = os.stat(path)
-  return json.dumps({"format": MAGIC.decode(), "tinygrad": tinygrad_identity(), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns,
-                     "extra": extra, "device_map": sorted((device_map or {}).items()),
-                     "env": [os.environ.get(name, "") for name in RUNTIME_ENVIRONMENT]}).encode()
-
-
-def _cache_header_matches(file, path: str, device_map: dict | None, extra: str = "") -> bool:
-  return file.read(struct.unpack("<Q", file.read(8))[0]) == _cache_key(path, device_map, extra)
-
-
-def cache_is_fresh(path: str, device_map: dict | None = None) -> bool: # entry point for warmup proc
-  try:
-    with open(f"{path}.cache", "rb") as file:
-      return _cache_header_matches(file, path, device_map)
-  except (OSError, struct.error):
-    return False
-
-
-def _read_cache(path: str, parts: dict, device_map: dict | None, extra: str = "") -> dict | None:
-  try:
-    with open(f"{path}.cache", "rb") as file:
-      if not _cache_header_matches(file, path, device_map, extra):
-        return None
-      shared: dict = {}
-      buffers = {repr(key): _allocate_buffers(header, blob, device_map, shared) for key, (header, blob) in parts.items()}
-      return type("_Unpickler", (pickle.Unpickler,), {"persistent_load": lambda self, pid: buffers[pid[0]][pid[1]]})(file).load()
-  except Exception:
-    return None
-
-
-def _write_cache(path: str, jits: dict, device_map: dict | None, extra: str = "") -> None:
-  from tinygrad.device import Buffer
-  owners = {id(buffer): (repr(key), index) for key, jit in jits.items() for index, buffer in enumerate(jit.buffers)}
-
-  class _Pickler(pickle.Pickler):
-    def persistent_id(self, obj):
-      return owners.get(id(obj)) if isinstance(obj, Buffer) else None
-
-  key, tmp_path = _cache_key(path, device_map, extra), f"{path}.cache.{os.getpid()}.tmp"
-  with contextlib.suppress(Exception):
-    with open(tmp_path, "wb") as file:
-      file.write(struct.pack("<Q", len(key)) + key)
-      _Pickler(file, protocol=5).dump({name: _Jit(jit.captured, jit.input_names, jit.buffers) for name, jit in jits.items()})
-    os.replace(tmp_path, f"{path}.cache")
-
-
-# Everything below this comment block calls tinygrad internals, so after a tinygrad bump this
-# is the only code to update, and models are not recompiled. How to do this when discountchubbs is not available:
-#   1. run modeld_v2/tests/test_plain_artifact.py on the new tinygrad and fix each failing call against the new API: Buffer,
-#      UOp.from_buffer/param (ParamArg), ProgramInfo, Target, KernelInfo, compile_linear, CapturedJit and
-#      _prepare_jit_inputs in tinygrad/engine/jit.py
-#   2. load a real model with verify=True: ArtifactMismatch means the rebuilt graph still differs from the one that was compiled
-# The boot cache is keyed on the tinygrad source, so it rebuilds itself. Only a change in how the device runs kernel binaries needs a recompile.
-# Honestly, I would just have your clanker try it because you likely have zero idea what you are looking at lol..
 
 def _dtype(text: str):
-  from tinygrad.dtype import dtypes
-  return eval(text, {"__builtins__": {}}, {"dtypes": dtypes})
+  from tinygrad.dtype import DType, dtypes
+  match = re.fullmatch(r'dtypes\.([a-z][a-z0-9]*)(?:\.vec\(([1-9][0-9]*)\))?', text)
+  dtype = getattr(dtypes, match[1], None) if match else None
+  if not isinstance(dtype, DType):
+    raise ValueError(f'Unknown tinygrad dtype {text!r}')
+  return dtype.vec(int(match[2])) if match[2] else dtype
 
 
 def _device(recorded: str, device_map: dict | None) -> str:
@@ -334,15 +216,11 @@ class PlainJit(_Jit):
     stand_ins = {slot: UOp.from_buffer(Buffer(_device(spec["device"], device_map), spec["numel"] * _dtype(spec["dtype"]).itemsize).ensure_allocated(),
                                        _dtype(spec["dtype"])) for slot, spec in inputs.items()}
     input_uops = tuple(stand_ins.get(slot, next(iter(stand_ins.values()), None)) for slot in range(max(stand_ins, default=-1) + 1))
-    takes_inputs = "input_uops" in inspect.signature(jit.compile_linear).parameters
-    compile_kwargs: dict[str, Any] = {"input_uops": input_uops} if takes_inputs else {}
-    linear = jit.compile_linear(UOp(Ops.LINEAR, src=tuple(calls)), beam=0, cache=False, **compile_kwargs)
+    linear = jit.compile_linear(UOp(Ops.LINEAR, src=tuple(calls)), beam=0, input_uops=input_uops, cache=False)
 
     returned = [Tensor(argument(t)).reshape(tuple(t["shape"])) for t in header["returns"]["tensors"]]
     ret = {"NoneType": None, "Tensor": returned[0] if returned else None, "tuple": tuple(returned), "list": returned}[header["returns"]["kind"]]
-    captured_args: tuple[Any, ...] = (ret, linear, header["input_names"], []) if takes_inputs else (ret, linear, (), header["input_names"], [], {})
-    captured = jit.CapturedJit(*captured_args)
-    super().__init__(captured, header["input_names"], buffers)
+    super().__init__(jit.CapturedJit(ret, linear, header["input_names"], []), header["input_names"], buffers)
 
     if not verify or not (check := header.get("check")):
       return

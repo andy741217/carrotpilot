@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
-import sys
 import os
 import re
 import datetime
 import subprocess
+import psutil
 import shutil
 import signal
 import fcntl
+import time
 import threading
 from collections import defaultdict
 from pathlib import Path
@@ -17,8 +18,9 @@ from openpilot.common.time_helpers import system_time_valid
 from openpilot.common.markdown import parse_markdown
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.selfdrived.alertmanager import set_offroad_alert
-from openpilot.common.hardware import AGNOS, HARDWARE
-from openpilot.common.version import SP_BRANCH_MIGRATIONS
+from openpilot.system.hardware import AGNOS, HARDWARE
+from openpilot.system.version import get_build_metadata
+from openpilot.system.updated.process import run
 
 LOCK_FILE = os.getenv("UPDATER_LOCK_FILE", "/tmp/safe_staging_overlay.lock")
 STAGING_ROOT = os.getenv("UPDATER_STAGING_ROOT", "/data/safe_staging")
@@ -31,11 +33,11 @@ FINALIZED = os.path.join(STAGING_ROOT, "finalized")
 OVERLAY_INIT = Path(os.path.join(BASEDIR, ".overlay_init"))
 
 # do not allow to engage after this many hours onroad and this many routes
-HOURS_NO_CONNECTIVITY_MAX = 27
-ROUTES_NO_CONNECTIVITY_MAX = 84
+HOURS_NO_CONNECTIVITY_MAX = 2700
+ROUTES_NO_CONNECTIVITY_MAX = 8400
 # send an offroad prompt after this many hours onroad and this many routes
-HOURS_NO_CONNECTIVITY_PROMPT = 23
-ROUTES_NO_CONNECTIVITY_PROMPT = 80
+HOURS_NO_CONNECTIVITY_PROMPT = 2300
+ROUTES_NO_CONNECTIVITY_PROMPT = 8000
 
 
 class UserRequest:
@@ -65,11 +67,7 @@ class WaitTimeHelper:
 
 def write_time_to_param(params, param) -> None:
   t = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
-  params.put(param, t, block=True)
-
-def run(cmd: list[str], cwd: str | None = None) -> str:
-  return subprocess.check_output(cmd, cwd=cwd, stderr=subprocess.STDOUT, encoding='utf8')
-
+  params.put(param, t)
 
 def set_consistent_flag(consistent: bool) -> None:
   os.sync()
@@ -82,7 +80,7 @@ def set_consistent_flag(consistent: bool) -> None:
 
 def parse_release_notes(basedir: str) -> bytes:
   try:
-    with open(os.path.join(basedir, "CHANGELOG.md"), "rb") as f:
+    with open(os.path.join(basedir, "RELEASES.md"), "rb") as f:
       r = f.read().split(b'\n\n', 1)[0]  # Slice latest release notes
     try:
       return bytes(parse_markdown(r.decode("utf-8")), encoding="utf-8")
@@ -138,7 +136,7 @@ def init_overlay() -> None:
   cloudlog.info("preparing new safe staging area")
 
   params = Params()
-  params.put_bool("UpdateAvailable", False, block=True)
+  params.put_bool("UpdateAvailable", False)
   set_consistent_flag(False)
   dismount_overlay()
   run(["sudo", "rm", "-rf", STAGING_ROOT])
@@ -169,7 +167,7 @@ def init_overlay() -> None:
   run(["sudo", "chmod", "755", os.path.join(OVERLAY_METADATA, "work")])
 
   git_diff = run(["git", "diff", "--submodule=diff"], OVERLAY_MERGED)
-  params.put("GitDiff", git_diff, block=True)
+  params.put("GitDiff", git_diff)
   cloudlog.info(f"git diff output:\n{git_diff}")
 
 
@@ -189,12 +187,23 @@ def finalize_update() -> None:
   run(["git", "reset", "--hard"], FINALIZED)
   run(["git", "submodule", "foreach", "--recursive", "git", "reset", "--hard"], FINALIZED)
 
+  # Fetch already downloads packed objects. Repacking every ref here is not
+  # needed to install an update and can consume over 1 GiB on a 4 GiB device.
+  # Keep LFS pruning, but leave full Git repository maintenance out of updates.
+  cloudlog.info("Starting LFS cleanup in finalized update (Git repack skipped)")
+  t = time.monotonic()
+  try:
+    run(["git", "lfs", "prune"], FINALIZED)
+    cloudlog.event("Done LFS cleanup", duration=time.monotonic() - t)
+  except subprocess.CalledProcessError:
+    cloudlog.exception(f"Failed LFS cleanup, took {time.monotonic() - t:.3f} s")
+
   set_consistent_flag(True)
   cloudlog.info("done finalizing overlay")
 
 
 def handle_agnos_update() -> None:
-  from openpilot.common.hardware.comma.agnos import flash_agnos_update, get_target_slot_number
+  from openpilot.system.hardware.tici.agnos import flash_agnos_update, get_target_slot_number
 
   cur_version = HARDWARE.get_os_version()
   updated_version = run(["bash", "-c", r"unset AGNOS_VERSION && source launch_env.sh && \
@@ -208,12 +217,24 @@ def handle_agnos_update() -> None:
   set_consistent_flag(False)
 
   cloudlog.info(f"Beginning background installation for AGNOS {updated_version}")
+  set_offroad_alert("Offroad_NeosUpdate", True)
 
-  manifest_path = os.path.join(OVERLAY_MERGED, "openpilot/system/hardware/comma/agnos.json")
-  if not os.path.isfile(manifest_path):  # releases before the openpilot/ move
-    manifest_path = os.path.join(OVERLAY_MERGED, "system/hardware/tici/agnos.json")
+  manifest_path = os.path.join(OVERLAY_MERGED, "openpilot/system/hardware/tici/agnos.json")
+  try:
+    with open("/sys/firmware/devicetree/base/model") as f:
+      model = f.read().replace("\x00", "").strip().lower().removeprefix("comma ")
+    print(f"[agnos] device model: {model}", flush=True)
+
+    if model in ("c3", "tici"):
+      manifest_path = os.path.join(OVERLAY_MERGED, "openpilot/system/hardware/tici/agnos-tici.json")
+      print(f"[agnos] manifest_path: {manifest_path}", flush=True)
+  except OSError as e:
+    print(f"[agnos] model read failed: {e}", flush=True)
+    pass
   target_slot_number = get_target_slot_number()
   flash_agnos_update(manifest_path, target_slot_number, cloudlog)
+  set_offroad_alert("Offroad_NeosUpdate", False)
+
 
 
 class Updater:
@@ -231,7 +252,9 @@ class Updater:
     b: str | None = self.params.get("UpdaterTargetBranch")
     if b is None:
       b = self.get_branch(BASEDIR)
-    b = SP_BRANCH_MIGRATIONS.get((HARDWARE.get_device_type(), b), b)
+    b = {
+      ("tizi", "release3"): "release-tizi",
+    }.get((HARDWARE.get_device_type(), b), b)
     return b
 
   @property
@@ -259,19 +282,19 @@ class Updater:
     return run(["git", "rev-parse", "HEAD"], path).rstrip()
 
   def set_params(self, update_success: bool, failed_count: int, exception: str | None) -> None:
-    self.params.put("UpdateFailedCount", failed_count, block=True)
-    self.params.put("UpdaterTargetBranch", self.target_branch, block=True)
+    self.params.put("UpdateFailedCount", failed_count)
+    self.params.put("UpdaterTargetBranch", self.target_branch)
 
-    self.params.put_bool("UpdaterFetchAvailable", self.update_available, block=True)
+    self.params.put_bool("UpdaterFetchAvailable", self.update_available)
     if len(self.branches):
-      self.params.put("UpdaterAvailableBranches", ','.join(self.branches.keys()), block=True)
+      self.params.put("UpdaterAvailableBranches", ','.join(self.branches.keys()))
 
     last_uptime_onroad = self.params.get("UptimeOnroad", return_default=True)
     last_route_count = self.params.get("RouteCount", return_default=True)
     if update_success:
-      self.params.put("LastUpdateTime", datetime.datetime.now(datetime.UTC).replace(tzinfo=None), block=True)
-      self.params.put("LastUpdateUptimeOnroad", last_uptime_onroad, block=True)
-      self.params.put("LastUpdateRouteCount", last_route_count, block=True)
+      self.params.put("LastUpdateTime", datetime.datetime.now(datetime.UTC).replace(tzinfo=None))
+      self.params.put("LastUpdateUptimeOnroad", last_uptime_onroad)
+      self.params.put("LastUpdateRouteCount", last_route_count)
     else:
       last_uptime_onroad = self.params.get("LastUpdateUptimeOnroad", return_default=True)
       last_route_count = self.params.get("LastUpdateRouteCount", return_default=True)
@@ -279,11 +302,19 @@ class Updater:
     if exception is None:
       self.params.remove("LastUpdateException")
     else:
-      self.params.put("LastUpdateException", exception, block=True)
+      self.params.put("LastUpdateException", exception)
 
     # Write out current and new version info
     def get_description(basedir: str) -> str:
       if not os.path.exists(basedir):
+        return ""
+
+      def read_version(path: str) -> str:
+        for rel_path in ("common/version.h", "openpilot/common/version.h"):
+          version_path = os.path.join(path, rel_path)
+          if os.path.exists(version_path):
+            with open(version_path) as f:
+              return f.read().split('"')[1]
         return ""
 
       version = ""
@@ -293,8 +324,7 @@ class Updater:
       try:
         branch = self.get_branch(basedir)
         commit = self.get_commit_hash(basedir)[:7]
-        with open(os.path.join(basedir, "openpilot", "sunnypilot", "common", "version.h")) as f:
-          version = f.read().split('"')[1]
+        version = read_version(basedir)
 
         commit_unix_ts = run(["git", "show", "-s", "--format=%ct", "HEAD"], basedir).rstrip()
         dt = datetime.datetime.fromtimestamp(int(commit_unix_ts))
@@ -302,11 +332,11 @@ class Updater:
       except Exception:
         cloudlog.exception("updater.get_description")
       return f"{version} / {branch} / {commit} / {commit_date}"
-    self.params.put("UpdaterCurrentDescription", get_description(BASEDIR), block=True)
-    self.params.put("UpdaterCurrentReleaseNotes", parse_release_notes(BASEDIR), block=True)
-    self.params.put("UpdaterNewDescription", get_description(FINALIZED), block=True)
-    self.params.put("UpdaterNewReleaseNotes", parse_release_notes(FINALIZED), block=True)
-    self.params.put_bool("UpdateAvailable", self.update_ready, block=True)
+    self.params.put("UpdaterCurrentDescription", get_description(BASEDIR))
+    self.params.put("UpdaterCurrentReleaseNotes", parse_release_notes(BASEDIR))
+    self.params.put("UpdaterNewDescription", get_description(FINALIZED))
+    self.params.put("UpdaterNewReleaseNotes", parse_release_notes(FINALIZED))
+    self.params.put_bool("UpdateAvailable", self.update_ready)
 
     # Handle user prompt
     for alert in ("Offroad_UpdateFailed", "Offroad_ConnectivityNeeded", "Offroad_ConnectivityNeededPrompt"):
@@ -314,14 +344,19 @@ class Updater:
 
     dt_uptime_onroad = (self.params.get("UptimeOnroad", return_default=True) - last_uptime_onroad) / (60*60)
     dt_route_count = self.params.get("RouteCount", return_default=True) - last_route_count
+    build_metadata = get_build_metadata()
     if failed_count > 15 and exception is not None and self.has_internet:
-      set_offroad_alert("Offroad_UpdateFailed", True)
+      if build_metadata.tested_channel:
+        extra_text = "Ensure the software is correctly installed. Uninstall and re-install if this error persists."
+      else:
+        extra_text = exception
+      set_offroad_alert("Offroad_UpdateFailed", True, extra_text=extra_text)
     elif failed_count > 0:
       if dt_uptime_onroad > HOURS_NO_CONNECTIVITY_MAX and dt_route_count > ROUTES_NO_CONNECTIVITY_MAX:
         set_offroad_alert("Offroad_ConnectivityNeeded", True)
       elif dt_uptime_onroad > HOURS_NO_CONNECTIVITY_PROMPT and dt_route_count > ROUTES_NO_CONNECTIVITY_PROMPT:
-        remaining = max(round(HOURS_NO_CONNECTIVITY_MAX - dt_uptime_onroad), 1)
-        set_offroad_alert("Offroad_ConnectivityNeededPrompt", True, extra_text=f"{remaining} hour{'' if remaining == 1 else 's'}")
+        remaining = max(HOURS_NO_CONNECTIVITY_MAX - dt_uptime_onroad, 1)
+        set_offroad_alert("Offroad_ConnectivityNeededPrompt", True, extra_text=f"{remaining} hour{'' if remaining == 1 else 's'}.")
 
   def check_for_update(self) -> None:
     cloudlog.info("checking for updates")
@@ -337,7 +372,7 @@ class Updater:
     setup_git_options(OVERLAY_MERGED)
     output = run(["git", "ls-remote", "--heads"], OVERLAY_MERGED)
 
-    self.branches.clear()
+    self.branches = defaultdict(lambda: None)
     for line in output.split('\n'):
       ls_remotes_re = r'(?P<commit_sha>\b[0-9a-f]{5,40}\b)(\s+)(refs\/heads\/)(?P<branch_name>.*$)'
       x = re.fullmatch(ls_remotes_re, line.strip())
@@ -356,11 +391,11 @@ class Updater:
   def fetch_update(self) -> None:
     cloudlog.info("attempting git fetch inside staging overlay")
 
-    self.params.put("UpdaterState", "downloading...", block=True)
+    self.params.put("UpdaterState", "downloading...")
 
     # TODO: cleanly interrupt this and invalidate old update
     set_consistent_flag(False)
-    self.params.put_bool("UpdateAvailable", False, block=True)
+    self.params.put_bool("UpdateAvailable", False)
 
     setup_git_options(OVERLAY_MERGED)
 
@@ -371,12 +406,10 @@ class Updater:
     cloudlog.info("git fetch success: %s", git_fetch_output)
 
     cloudlog.info("git reset in progress")
-    # Check out without running the installed LFS client, the new checkout installs its own below
-    nolfs = ["-c", "filter.lfs.process=", "-c", "filter.lfs.required=false", "-c", "core.hooksPath=/dev/null"]
     cmds = [
-      ["git", *nolfs, "checkout", "--force", "--no-recurse-submodules", "-B", branch, "FETCH_HEAD"],
+      ["git", "checkout", "--force", "--no-recurse-submodules", "-B", branch, "FETCH_HEAD"],
       ["git", "branch", "--set-upstream-to", f"origin/{branch}"],
-      ["git", *nolfs, "reset", "--hard"],
+      ["git", "reset", "--hard"],
       ["git", "clean", "-xdff"],
       ["git", "submodule", "sync"],
       ["git", "submodule", "update", "--init", "--recursive"],
@@ -385,29 +418,22 @@ class Updater:
     r = [run(cmd, OVERLAY_MERGED) for cmd in cmds]
     cloudlog.info("git reset success: %s", '\n'.join(r))
 
-    # Only checkouts with LFS files need a client, so release updates don't depend on git-lfs
-    if run(["git", "ls-files", ":(attr:filter=lfs)"], OVERLAY_MERGED):
-      lfs = os.path.join(OVERLAY_MERGED, "tools/lfs.sh")
-      run([lfs, "pull"] if os.path.isfile(lfs) else ["git", "lfs", "pull"], OVERLAY_MERGED)
-
     # TODO: show agnos download progress
     if AGNOS:
       handle_agnos_update()
 
     # Create the finalized, ready-to-swap update
-    self.params.put("UpdaterState", "finalizing update...", block=True)
+    self.params.put("UpdaterState", "finalizing update...")
     finalize_update()
     cloudlog.info("finalize success!")
 
 
 def main() -> None:
-  # own process group, so manager also stops git gc's children
-  os.setpgrp()
   params = Params()
 
   if params.get_bool("DisableUpdates"):
     cloudlog.warning("updates are disabled by the DisableUpdates param")
-    sys.exit(0)
+    exit(0)
 
   with open(LOCK_FILE, 'w') as ov_lock_fd:
     try:
@@ -415,13 +441,18 @@ def main() -> None:
     except OSError as e:
       raise RuntimeError("couldn't get overlay lock; is another instance running?") from e
 
+    # Set low io priority
+    proc = psutil.Process()
+    if psutil.LINUX:
+      proc.ionice(psutil.IOPRIO_CLASS_BE, value=7)
+
     # Check if we just performed an update
     if Path(os.path.join(STAGING_ROOT, "old_openpilot")).is_dir():
       cloudlog.event("update installed")
 
     if not params.get("InstallDate"):
       t = datetime.datetime.now(datetime.UTC).replace(tzinfo=None)
-      params.put("InstallDate", t, block=True)
+      params.put("InstallDate", t)
 
     updater = Updater()
     update_failed_count = 0 # TODO: Load from param?
@@ -431,7 +462,7 @@ def main() -> None:
     set_consistent_flag(False)
 
     # set initial state
-    params.put("UpdaterState", "idle", block=True)
+    params.put("UpdaterState", "idle")
 
     # Run the update loop
     first_run = True
@@ -455,7 +486,7 @@ def main() -> None:
         update_failed_count += 1
 
         # check for update
-        params.put("UpdaterState", "checking...", block=True)
+        params.put("UpdaterState", "checking...")
         updater.check_for_update()
 
         # download update
@@ -485,7 +516,7 @@ def main() -> None:
         OVERLAY_INIT.unlink(missing_ok=True)
 
       try:
-        params.put("UpdaterState", "idle", block=True)
+        params.put("UpdaterState", "idle")
         update_successful = (update_failed_count == 0)
         updater.set_params(update_successful, update_failed_count, exception)
       except Exception:
