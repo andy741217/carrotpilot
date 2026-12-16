@@ -32,7 +32,9 @@ class CarStateExt:
 
     if self.CP.flags & HyundaiFlags.CANFD:
       if self.CP_SP.flags & HyundaiFlagsSP.SPEED_LIMIT_AVAILABLE:
-        bus = cp if self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG else cp_cam
+        # EV6 advertises FR_CMR_02 on ECAN even without LKA steering.
+        use_ecan = self.CP.carFingerprint == CAR.KIA_EV6 or self.CP.flags & HyundaiFlags.CANFD_LKA_STEER_MSG
+        bus = cp if use_ecan else cp_cam
         speed_limit = bus.vl["FR_CMR_02_100ms"]["ISLW_SpdCluMainDis"]
     else:
       nav, cam = 0, 0
