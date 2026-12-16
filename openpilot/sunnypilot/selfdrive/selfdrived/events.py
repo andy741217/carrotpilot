@@ -27,6 +27,12 @@ EVENT_NAME_SP = {v: k for k, v in EventNameSP.schema.enumerants.items()}
 IS_MICI = HARDWARE.get_device_type() == 'mici'
 
 
+def mads_wrong_car_mode_alert(CP, CS, sm, metric, soft_disable_time, personality) -> Alert:
+  if CP.carFingerprint == "KIA_EV6" and CP.pcmCruise and not CP.openpilotLongitudinalControl:
+    return NoEntryAlert("Factory ACC unavailable", "Speed control not engaged")
+  return wrong_car_mode_alert(CP, CS, sm, metric, soft_disable_time, personality)
+
+
 def speed_limit_adjust_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:
   speedLimit = sm['longitudinalPlanSP'].speedLimit.resolver.speedLimit
   speed = round(speedLimit * (CV.MS_TO_KPH if metric else CV.MS_TO_MPH))
@@ -182,7 +188,7 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
   },
 
   EventNameSP.wrongCarModeAlertOnly: {
-    ET.WARNING: wrong_car_mode_alert,
+    ET.WARNING: mads_wrong_car_mode_alert,
   },
 
   EventNameSP.pedalPressedAlertOnly: {

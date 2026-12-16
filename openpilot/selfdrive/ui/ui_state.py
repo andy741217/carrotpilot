@@ -213,6 +213,11 @@ class UIState(UIStateSP):
 
       self.status = UIStatus(UIStateSP.update_status(ss, self.sm["selfdriveStateSP"], self.sm["onroadEvents"]))
 
+      # EV6 MADS may stay enabled while lateral output is paused at low speed.
+      if self.status == UIStatus.LAT_ONLY and self.CP is not None and self.CP.carFingerprint == "KIA_EV6":
+        if not (self.sm.alive["carControl"] and self.sm.valid["carControl"] and self.sm["carControl"].latActive):
+          self.status = UIStatus.OVERRIDE
+
     # Check for engagement state changes
     if self.engaged != self._engaged_prev:
       for callback in self._engaged_transition_callbacks:
