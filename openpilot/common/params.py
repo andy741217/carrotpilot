@@ -166,6 +166,13 @@ class Params:
   def get_bool(self, key, block=False):
     return bool(params_get_bool(self.p, self.check_key(key), block))
 
+  def get_int(self, key, block=False, default=0):
+    value = self.get(key, block=block, return_default=True)
+    try:
+      return int(value) if value is not None else default
+    except (TypeError, ValueError):
+      return default
+
   def _put_cast(self, key, dat):
     return ensure_bytes(self.python2cpp(type(dat), self.get_type(key), dat, key))
 
