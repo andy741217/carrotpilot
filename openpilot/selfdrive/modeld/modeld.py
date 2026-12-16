@@ -36,6 +36,7 @@ from openpilot.selfdrive.modeld.signal_shadow import ShadowClient
 from openpilot.selfdrive.modeld.helpers import (get_tg_input_devices, load_oob, modeld_pkl_path,
                                                 refresh_usbgpu_device_cache, select_vision_streams, usbgpu_compiled_path,
                                                 usbgpu_pcie_not_ready, usbgpu_present, wait_for_usbgpu_present)
+from openpilot.selfdrive.modeld.big_model import model_cache_dir
 
 PROCESS_NAME = "openpilot.selfdrive.modeld.modeld"
 SEND_RAW_PRED = os.getenv('SEND_RAW_PRED')
@@ -110,6 +111,8 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
                                                 ModelConstants.T_IDXS,
                                                 v_ego,
                                                 lat_action_t)
+    if '_sunny_curvature' in model_output:
+      desired_curvature = float(model_output['_sunny_curvature'])
   else:
     desired_accel = model_output['action'][0,1]
     desired_curvature = model_output['action'][0,0] / (max(2.5, v_ego))**2
@@ -235,6 +238,11 @@ def main(demo=False):
 
   params = Params()
   usbgpu_pkl_path = usbgpu_compiled_path()
+  try:
+    from openpilot.selfdrive.modeld import offline_egpu_library
+    sunny_big = offline_egpu_library.selected_backend(model_cache_dir()) == 'sunnypilot-tinygrad-v1'
+  except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    sunny_big = False
   _compiled = usbgpu_pkl_path is not None
   _hardware_seen = params.get_bool("UsbGpuHardwareSeen")
   _present = usbgpu_present()
@@ -298,13 +306,16 @@ def main(demo=False):
     precompiled = usbgpu_pkl_path.name == 'model.pkl' and (usbgpu_pkl_path.parent / 'installed.json').is_file()
     # Repeatedly reloading the same large PKL cannot repair a persistently down
     # PCIe link. One retry allows delayed readiness, then start the internal model.
-    init_attempts = USBGPU_PRECOMPILED_INIT_ATTEMPTS if precompiled else USBGPU_INIT_ATTEMPTS
+    init_attempts = USBGPU_PRECOMPILED_INIT_ATTEMPTS if precompiled or sunny_big else USBGPU_INIT_ATTEMPTS
 
     def load_usbgpu_model():
       nonlocal usbgpu_model
       for attempt in range(1, init_attempts + 1):
         try:
-          if precompiled:
+          if sunny_big:
+            from openpilot.selfdrive.modeld.sunny_runner import SunnyModelState
+            usbgpu_model = SunnyModelState(vipc_client_main.width, vipc_client_main.height, 'etcw')
+          elif precompiled:
             from openpilot.selfdrive.modeld.precompiled_runner import PrecompiledModelState
             usbgpu_model = PrecompiledModelState(vipc_client_main.width, vipc_client_main.height, usbgpu_pkl_path)
           else:
@@ -514,6 +525,9 @@ def main(demo=False):
       'traffic_convention': traffic_convention,
       'action_t': np.array([lat_action_t, long_action_t], dtype=np.float32),
     }
+    if sunny_big:
+      policy_lat_delay = lat_delay_dynamic if custom_lat_delay > 0 or (sm.valid['liveDelay'] and sm.alive['liveDelay']) else lat_delay
+      inputs['lateral_control_params'] = np.array([v_ego, policy_lat_delay], dtype=np.float32)
 
     inputs.update(nav_input.update(model, sm, v_ego))
 

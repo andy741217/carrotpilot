@@ -260,6 +260,11 @@ both comma and Jetson to download, verify, and apply the choice. A new Jetson mo
 needs engine preparation. The eGPU downloads the official precompiled PKL without
 recompiling the driving model itself.
 
+ETCW is an offline package in the eGPU selector. It appears after ETCW support is
+installed and its five package files are copied into the ETCW library folder. It
+requires a Chestnut AMD USB eGPU and runs on the comma only, not the Jetson.
+After setup, selecting and loading ETCW does not require network access.
+
 `NOO supported` identifies models accepting route images and navigation inputs. Currently
 N16 supports these inputs; Flip Flop, Light speed and Light speed 2 do not. This label does not establish current
 route validity or driving performance. MD v3 has been retired from the list. Flip Flop uses

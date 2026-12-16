@@ -476,7 +476,7 @@ Turn the toggle off to restore automatic Onroad operation when ignition and the 
 
 ### Offline AMD eGPU models
 
-On the comma device, copy each trusted model package into its own folder under `/data/media/0/carrot/models/library/`. Each package contains the PKL named by `manifest.json`, `manifest.json`, `precompiled.json` and `precompiled-runtime.tar.gz`. In Carrot Web, open **Tools → Change model** and choose the AMD eGPU model under **eGPU · Next boot**. Restart while parked to verify and load the stored package. If files are missing or fail verification, the device uses its internal model.
+On the comma device, copy each trusted model package into its own folder under `/data/media/0/carrot/models/library/`. ETCW uses `/data/media/0/carrot/models/library/etcw/` and needs five files: its PKL, `manifest.json`, `precompiled.json`, `runtime.tar.gz` and `precompiled-runtime.tar.gz`. ETCW appears in the eGPU selector after the branch includes ETCW support and all five files are present. It requires a Chestnut AMD USB eGPU and runs on the comma eGPU only; it does not change the internal or Jetson model. In Carrot Web, open **Tools → Change model** and choose the AMD eGPU model under **eGPU · Next boot**. Restart while parked to verify and load the stored package. The package can load offline after it is installed; missing or invalid files leave the internal model in use.
 
 <a id="always-on-changes"></a>
 ## Always-on changes (no setting)

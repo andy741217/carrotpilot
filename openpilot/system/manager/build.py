@@ -50,6 +50,34 @@ def build_usbgpu_model(spinner: Spinner) -> bool:
     "downloaded_bytes": manifest.size,
     "total_bytes": manifest.size,
   }
+  try:
+    from openpilot.selfdrive.modeld import offline_egpu_library
+    sunny_backend = offline_egpu_library.selected_backend(model_cache_dir()) == 'sunnypilot-tinygrad-v1'
+  except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    sunny_backend = False
+  if sunny_backend:
+    if not usbgpu_present():
+      write_big_model_status(model_cache_dir(), "waiting_for_ignition",
+                             detail="ETCW package selected; waiting for Chestnut USB eGPU", **status_values)
+      return True
+    try:
+      from openpilot.selfdrive.modeld.precompiled_validation import camera_sizes, device_context
+      from openpilot.selfdrive.modeld.sunny_runner import SunnyModelState
+      try:
+        device = device_context()['device']
+      except (OSError, ValueError, KeyError, TypeError):
+        device = ''
+      for width, height in camera_sizes(device):
+        spinner.update(f"USB eGPU big model\nChecking ETCW runtime at {width}x{height}")
+        model = SunnyModelState(width, height, 'etcw')
+        model.close()
+      write_big_model_status(model_cache_dir(), "compiled", detail="ETCW runtime smoke check passed", **status_values)
+      print("Using pinned ETCW tinygrad runtime and verified camera warps")
+      return True
+    except Exception as exc:
+      write_big_model_status(model_cache_dir(), "error", detail=f"ETCW runtime check failed: {exc}"[:2000], **status_values)
+      print(f"ETCW runtime check failed; using the internal model: {exc}")
+      return False
   # Only ONNX models can fall back to local SCons compilation.
   fallback = 'internal model' if manifest.precompiled_only else 'local compiler'
   from openpilot.selfdrive.modeld.precompiled_model import ensure_precompiled, record_failure

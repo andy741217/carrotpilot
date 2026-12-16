@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import TypeVar
 
 from openpilot.common.file_chunker import get_manifest_path
-from openpilot.selfdrive.modeld.big_model import selected_manifest
+from openpilot.selfdrive.modeld.big_model import model_cache_dir, selected_manifest
 
 MODELS_DIR = Path(__file__).resolve().parent / 'models'
 TG_INPUT_DEVICES_PATH = MODELS_DIR / 'tg_input_devices.json'
@@ -181,6 +181,14 @@ def active_usbgpu_compiled_path() -> Path | None:
   model = selected_manifest()
   if model is None:
     return None
+  cache = model_cache_dir()
+  try:
+    from openpilot.selfdrive.modeld import offline_egpu_library
+    if offline_egpu_library.selected_backend(cache) == 'sunnypilot-tinygrad-v1':
+      from openpilot.common import etcw_model_package as etcw
+      return etcw.model_file(cache) if etcw.is_installed(cache) and model.sha256 == etcw.MODEL_SHA256 else None
+  except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    return None
   from openpilot.selfdrive.modeld.precompiled_model import installed
   if (precompiled := installed(model)) is not None:
     return precompiled
@@ -194,6 +202,14 @@ def usbgpu_compile_pending() -> bool:
   model = selected_manifest()
   if model is None:
     return False
+  cache = model_cache_dir()
+  try:
+    from openpilot.selfdrive.modeld import offline_egpu_library
+    if offline_egpu_library.selected_backend(cache) == 'sunnypilot-tinygrad-v1':
+      from openpilot.common import etcw_model_package as etcw
+      return not etcw.is_installed(cache)
+  except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    return True
   from openpilot.selfdrive.modeld.precompiled_model import installed
   if installed(model) is not None:
     return False

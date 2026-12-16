@@ -473,7 +473,7 @@ comma 장치에서 **설정 → 토글**을 엽니다. 시동이 켜진 상태�
 
 ### 오프라인 AMD eGPU 모델
 
-comma 장치의 `/data/media/0/carrot/models/library/` 아래에 신뢰하는 모델 패키지를 각각 별도 폴더로 복사합니다. 각 패키지에는 `manifest.json`에 적힌 PKL, `manifest.json`, `precompiled.json`, `precompiled-runtime.tar.gz`가 들어 있습니다. Carrot Web **도구 → 모델 변경**의 **eGPU · 다음 부팅**에서 모델을 고릅니다. 주차 상태에서 다시 시작하면 장치가 저장된 패키지를 검증하고 불러옵니다. 파일이 없거나 검증에 실패하면 내부 모델을 사용합니다.
+comma 장치의 `/data/media/0/carrot/models/library/` 아래에 신뢰하는 모델 패키지를 각각 별도 폴더로 복사합니다. ETCW는 `/data/media/0/carrot/models/library/etcw/`를 사용하며 PKL, `manifest.json`, `precompiled.json`, `runtime.tar.gz`, `precompiled-runtime.tar.gz` 다섯 파일이 필요합니다. 브랜치에 ETCW 지원이 포함되고 다섯 파일이 모두 있어야 eGPU 모델 선택 목록에 나타납니다. Chestnut AMD USB eGPU가 필요하며 comma eGPU에서만 실행됩니다. 내부 모델이나 Jetson 모델은 바뀌지 않습니다. Carrot Web **도구 → 모델 변경**의 **eGPU · 다음 부팅**에서 모델을 고릅니다. 주차 상태에서 다시 시작하면 장치가 저장된 패키지를 검증하고 불러옵니다. 설치 후에는 오프라인으로 불러올 수 있으며 파일이 없거나 검증에 실패하면 내부 모델을 사용합니다.
 
 <a id="always-on-changes"></a>
 ## 항상 적용되는 변경 (설정 없음)
