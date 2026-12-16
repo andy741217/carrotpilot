@@ -421,11 +421,11 @@ int comms_control_handler(ControlPacket_t *req, uint8_t *resp) {
         UNUSED(ret);
       }
       break;
-    // **** 0xfa: set EV6 ADRV display-only lane change direction
+    // **** 0xfa: set EV6 ADRV display-only lane direction and position
     case 0xfa:
       ENTER_CRITICAL();
       mpu_safety_open();
-      hyundai_ev6_adrv_set_lane_change(req->param1, microsecond_timer_get());
+      hyundai_ev6_adrv_set_lane_display(req->param1, req->param2, microsecond_timer_get());
       mpu_safety_close();
       EXIT_CRITICAL();
       break;
