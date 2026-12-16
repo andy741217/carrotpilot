@@ -143,8 +143,11 @@ def freeze_boot(cache):
 
 
 @catalog.synchronized
-def select(cache, key):
-  package(cache, key)
+def select(cache, key, can_prepare=None):
+  _, _, value, _ = package(cache, key)
+  if value.get('backend') == 'sunnypilot-tinygrad-v1':
+    from openpilot.common import sunny_model_package as sunny
+    sunny.prepare(cache, key, can_prepare)
   catalog.atomic_json(cache / 'egpu-selection.json', {'selected': key})
 
 

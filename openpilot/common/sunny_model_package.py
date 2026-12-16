@@ -53,10 +53,16 @@ def warp_records(key=LEGACY_KEY, cache=None):
   return {entry['filename']: (entry['sha256'], entry['size']) for entry in precompiled['warps']}
 
 
-def digest(path):
+def _check_preparation_allowed(allowed):
+  if allowed is not None and not allowed():
+    raise ValueError('Park before preparing a sunnypilot model')
+
+
+def digest(path, allowed=None):
   h = hashlib.sha256()
   with Path(path).open('rb') as stream:
     while chunk := stream.read(4 * 1024 * 1024):
+      _check_preparation_allowed(allowed)
       h.update(chunk)
   return h.hexdigest()
 
@@ -196,13 +202,14 @@ def identity(cache=None, key=LEGACY_KEY):
           pin['runtime']['sha256'], pin['precompiled_runtime']['sha256'], warp_records(key, cache)]
 
 
-def _safe_extract(archive_path, destination, allowed_prefix=None, expected=None, strip_prefix=False):
+def _safe_extract(archive_path, destination, allowed_prefix=None, expected=None, strip_prefix=False, allowed=None):
   destination.mkdir(parents=True, exist_ok=True)
   with tarfile.open(archive_path, 'r:gz') as archive:
     members = archive.getmembers()
     if sum(member.size for member in members if member.isfile()) > 256 * 1024 * 1024:
       raise ValueError('sunnypilot archive expands beyond the permitted size')
     for member in members:
+      _check_preparation_allowed(allowed)
       if not member.isfile() and not member.isdir():
         raise ValueError('sunnypilot archive contains links or special files')
       raw = member.name.replace('\\', '/')
@@ -236,11 +243,11 @@ def _safe_extract(archive_path, destination, allowed_prefix=None, expected=None,
   if expected is not None:
     for filename, (sha, size) in expected.items():
       path = destination / filename
-      if not path.is_file() or path.stat().st_size != size or digest(path) != sha:
+      if not path.is_file() or path.stat().st_size != size or digest(path, allowed) != sha:
         raise ValueError(f'sunnypilot archive file failed verification: {filename}')
 
 
-def install(cache=None, key=LEGACY_KEY):
+def _verified_package(cache, key, allowed=None):
   cache = _cache(cache)
   pin, precompiled = read_metadata(cache, key)
   root = directory(cache, key)
@@ -251,17 +258,43 @@ def install(cache=None, key=LEGACY_KEY):
   expected_runtime = (pin['runtime']['sha256'], pin['runtime']['size'])
   expected_warp = (pin['precompiled_runtime']['sha256'], pin['precompiled_runtime']['size'])
   for path, (sha, _) in ((model, expected_model), (runtime_archive, expected_runtime), (warp_archive, expected_warp)):
-    if digest(path) != sha:
+    _check_preparation_allowed(allowed)
+    if digest(path, allowed) != sha:
       raise ValueError(f'sunnypilot package SHA-256 mismatch: {path.name}')
+  return pin, precompiled, root, runtime_archive, warp_archive
+
+
+def _unpack_runtime(archive, destination, allowed=None):
+  _safe_extract(archive, destination, 'tinygrad', allowed=allowed)
+  if not (destination / 'tinygrad' / '__init__.py').is_file():
+    raise ValueError('sunnypilot runtime is missing tinygrad')
+
+
+def prepare(cache, key, allowed):
+  """Verify and unpack in a temporary directory before accepting a selection."""
+  if allowed is None:
+    raise ValueError('Park before preparing a sunnypilot model')
+  _check_preparation_allowed(allowed)
+  _, precompiled, root, runtime_archive, warp_archive = _verified_package(cache, key, allowed)
+  warps = {entry['filename']: (entry['sha256'], entry['size']) for entry in precompiled['warps']}
+  # Never replace files used by a running worker during selection.
+  with tempfile.TemporaryDirectory(dir=root) as staging:
+    stage = Path(staging)
+    _unpack_runtime(runtime_archive, stage / 'runtime', allowed)
+    _safe_extract(warp_archive, stage / 'warps', 'warps', warps, strip_prefix=True, allowed=allowed)
+  _check_preparation_allowed(allowed)
+
+
+def install(cache=None, key=LEGACY_KEY):
+  cache = _cache(cache)
+  pin, precompiled, root, runtime_archive, warp_archive = _verified_package(cache, key)
 
   runtime_dir = runtime(key, cache)
   if runtime_dir.parent.is_symlink() or runtime_dir.is_symlink():
     raise ValueError('sunnypilot runtime path cannot contain symbolic links')
   with tempfile.TemporaryDirectory(dir=root) as staging:
     stage = Path(staging) / 'runtime'
-    _safe_extract(runtime_archive, stage, 'tinygrad')
-    if not (stage / 'tinygrad' / '__init__.py').is_file():
-      raise ValueError('sunnypilot runtime is missing tinygrad')
+    _unpack_runtime(runtime_archive, stage)
     runtime_dir.parent.mkdir(parents=True, exist_ok=True)
     if runtime_dir.exists():
       shutil.rmtree(runtime_dir)

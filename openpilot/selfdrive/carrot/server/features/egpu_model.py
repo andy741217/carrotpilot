@@ -204,7 +204,16 @@ async def api_library(request: web.Request) -> web.Response:
     action, key = body['action'], body['model']
     if action == 'select_egpu' and isinstance(key, str):
       from openpilot.selfdrive.modeld import offline_egpu_library
-      await asyncio.to_thread(offline_egpu_library.select, model_cache_dir(), key)
+      params = Params() if HAS_PARAMS and Params is not None else None
+
+      def can_prepare():
+        try:
+          return (params is not None and params.get_bool('IsOffroad') and not params.get_bool('IsOnroad') and
+                  not params.get_bool('IsEngaged') and not params.get_bool('UsbGpuLoading'))
+        except Exception:
+          return False
+
+      await asyncio.to_thread(offline_egpu_library.select, model_cache_dir(), key, can_prepare)
     elif action == 'select' and isinstance(key, str) and key in catalog.available():
       await asyncio.to_thread(catalog.select, key)
     else:
