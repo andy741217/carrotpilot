@@ -9,6 +9,8 @@ from openpilot.system.ui.widgets import Widget
 
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 from openpilot.selfdrive.ui.lead_tracking import lead_tracking_color
+from openpilot.selfdrive.ui.corner_radar_tracking import CornerRadarTracker
+from openpilot.system.ui.lib.text_draw import draw_text_ui_style
 from openpilot.selfdrive.ui.sunnypilot.onroad.model_renderer import ChevronMetrics, ModelRendererSP
 
 CLIP_MARGIN = 500
@@ -47,6 +49,7 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
     self._lane_line_probs = np.zeros(4, dtype=np.float32)
     self._road_edge_stds = np.zeros(2, dtype=np.float32)
     self._lead_vehicles = [LeadVehicle(), LeadVehicle()]
+    self._corner_tracker = CornerRadarTracker()
     self._path_offset_z = HEIGHT_INIT[0]
     self._counter = -1
     self._camera_offset = ui_state.params.get("CameraOffset", return_default=True) if ui_state.active_bundle else 0.0
@@ -132,6 +135,8 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
       if color is not None:
         box_drawn = self._draw_tracking_box(lead_one, color)
 
+    self._draw_corner_tracks(sm)
+
     if render_lead_indicator and radar_state:
       self._draw_lead_indicator(skip_primary=box_drawn)
       self.chevron_metrics.draw_lead_status(sm, radar_state, self._rect, self._lead_vehicles)
@@ -166,11 +171,26 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
         if point:
           self._lead_vehicles[i] = self._update_lead_vehicle(d_rel, v_rel, point, self._rect)
 
+  def _draw_corner_tracks(self, sm):
+    now = rl.get_time()
+    if not (sm.alive["radarTracks"] and sm.valid["radarTracks"] and ui_state.received_since_started("radarTracks")):
+      self._corner_tracker.clear()
+      return
+    if sm.updated["radarTracks"]:
+      radar = sm["radarTracks"]
+      points = radar.displayPoints if getattr(radar, "hasDisplayData", False) else radar.points
+      self._corner_tracker.update(points, now)
+
+    for side, distance, lateral, number, alpha in self._corner_tracker.visible(now):
+      self._draw_object_box(distance + RADAR_TO_CAMERA, -lateral + self._camera_offset,
+                            (180, 110, 255), alpha, f"{side}{number}  {distance:.0f}m")
+
   def _draw_tracking_box(self, lead, color):
+    return self._draw_object_box(float(lead.dRel) + RADAR_TO_CAMERA, -float(lead.yRel) + self._camera_offset, color)
+
+  def _draw_object_box(self, distance, lateral, color, alpha=1.0, label=None):
     path = self._path.raw_points
-    distance = float(lead.dRel) + RADAR_TO_CAMERA
-    lateral = -float(lead.yRel) + self._camera_offset
-    if len(path) < 2 or not np.isfinite(lateral) or not 2.0 <= distance <= MAX_DRAW_DISTANCE:
+    if len(path) < 2 or not np.isfinite([distance, lateral]).all() or not 2.0 <= distance <= MAX_DRAW_DISTANCE:
       return False
 
     ground = np.interp(distance, path[:, 0], path[:, 2]) + self._path_offset_z
@@ -189,8 +209,13 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
     if right <= left or bottom <= top:
       return False
     box = rl.Rectangle(left, top, right - left, bottom - top)
-    rl.draw_rectangle_lines_ex(box, 5.0, rl.Color(0, 0, 0, 180))
-    rl.draw_rectangle_lines_ex(box, 3.0, rl.Color(*color, 255))
+    opacity = int(255 * alpha)
+    rl.draw_rectangle_lines_ex(box, 5.0, rl.Color(0, 0, 0, int(180 * alpha)))
+    rl.draw_rectangle_lines_ex(box, 3.0, rl.Color(*color, opacity))
+    if label:
+      label_y = max(rect.y, top - 28)
+      draw_text_ui_style(label, left, label_y, 24, rl.Color(*color, opacity),
+                         align="left_top", y_offset=0.0, border_width=2.0, shadow_offset=2.0)
     return True
 
   def _update_model(self, lead, path_x_array):
