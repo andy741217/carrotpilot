@@ -32,6 +32,7 @@ class LeadVehicle:
   glow: list[tuple[float, float]] = field(default_factory=list)
   chevron: list[tuple[float, float]] = field(default_factory=list)
   fill_alpha: int = 0
+  box: tuple[float, float, float, float] | None = None
 
 
 class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
@@ -112,7 +113,7 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
         return
 
       self._update_model(lead_one, path_x_array)
-      if render_lead_indicator:
+      if radar_state is not None:
         self._update_leads(radar_state, path_x_array)
       self._transform_dirty = False
 
@@ -120,6 +121,11 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
     self._draw_lane_lines()
     self._draw_path()
     self.blendful.draw(self._rect)
+
+    if radar_state is not None and self._lead_vehicles[0].box is not None:
+      box = rl.Rectangle(*self._lead_vehicles[0].box)
+      rl.draw_rectangle_lines_ex(box, 5.0, rl.Color(0, 0, 0, 180))
+      rl.draw_rectangle_lines_ex(box, 3.0, rl.Color(255, 175, 3, 255))
 
     if render_lead_indicator and radar_state:
       self._draw_lead_indicator()
@@ -154,6 +160,30 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
         point = self._map_to_screen(d_rel, -y_rel + self._camera_offset, z + self._path_offset_z)
         if point:
           self._lead_vehicles[i] = self._update_lead_vehicle(d_rel, v_rel, point, self._rect)
+          if i == 0:
+            self._lead_vehicles[i].box = self._project_lead_box(d_rel, -y_rel + self._camera_offset, z + self._path_offset_z)
+
+  def _project_lead_box(self, distance, lateral, ground_z):
+    # Radar supplies a position, so use a nominal vehicle size for the outline.
+    if not np.isfinite([distance, lateral, ground_z]).all() or distance <= 0.75:
+      return None
+
+    points = []
+    for y in (lateral - 0.95, lateral + 0.95):
+      for z in (ground_z, ground_z + 1.5):
+        pt = self._car_space_transform @ np.array([distance, y, z])
+        if not np.isfinite(pt).all() or abs(pt[2]) < 1e-6:
+          return None
+        points.append((pt[0] / pt[2], pt[1] / pt[2]))
+
+    xs, ys = zip(*points)
+    left = max(min(xs), self._rect.x)
+    right = min(max(xs), self._rect.x + self._rect.width)
+    top = max(min(ys), self._rect.y)
+    bottom = min(max(ys), self._rect.y + self._rect.height)
+    if right - left < 4 or bottom - top < 4:
+      return None
+    return (float(left), float(top), float(right - left), float(bottom - top))
 
   def _update_model(self, lead, path_x_array):
     """Update model visualization data based on model message"""
@@ -288,7 +318,7 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
   def _draw_lead_indicator(self):
     # Draw lead vehicles if available
     for lead in self._lead_vehicles:
-      if not lead.glow or not lead.chevron:
+      if lead.box is not None or not lead.glow or not lead.chevron:
         continue
 
       rl.draw_triangle_fan(lead.glow, len(lead.glow), rl.Color(218, 202, 37, 255))
