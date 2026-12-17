@@ -10,7 +10,6 @@ from openpilot.system.ui.widgets import Widget
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 from openpilot.selfdrive.ui.lead_tracking import lead_tracking_color
 from openpilot.selfdrive.ui.corner_radar_tracking import CornerRadarTracker
-from openpilot.system.ui.lib.text_draw import draw_text_ui_style
 from openpilot.selfdrive.ui.sunnypilot.onroad.model_renderer import ChevronMetrics, ModelRendererSP
 
 CLIP_MARGIN = 500
@@ -212,10 +211,6 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
     opacity = int(255 * alpha)
     rl.draw_rectangle_lines_ex(box, 5.0, rl.Color(0, 0, 0, int(180 * alpha)))
     rl.draw_rectangle_lines_ex(box, 3.0, rl.Color(*color, opacity))
-    if label:
-      label_y = max(rect.y, top - 28)
-      draw_text_ui_style(label, left, label_y, 24, rl.Color(*color, opacity),
-                         align="left_top", y_offset=0.0, border_width=2.0, shadow_offset=2.0)
     return True
 
   def _update_model(self, lead, path_x_array):
