@@ -21,6 +21,7 @@ from openpilot.common.hardware.hw import Paths
 
 from openpilot.cereal import messaging, custom
 from openpilot.sunnypilot.models.fetcher import ModelFetcher
+from openpilot.sunnypilot.models.offline_models import bundled_model_path
 from openpilot.sunnypilot.models.helpers import (ACTIVE_BUNDLE_KEYS, get_active_bundle, get_selected_bundle,
                                                   resolve_bundle_by_ref, validate_active_bundles, verify_file)
 
@@ -334,6 +335,13 @@ class ModelManagerSP:
     artifact.downloadProgress.canceling = False
 
     try:
+      if url.startswith("bundled://"):
+        self._set_progress(artifact, status.verifying, 0)
+        path = bundled_model_path(url, filename)
+        if not path or not await verify_file(path, expected_hash):
+          raise ValueError(f"Bundled artifact missing or invalid: {filename}")
+        self._set_progress(artifact, status.cached, 100)
+        return
       if _download_in_progress(full_path):
         cloudlog.info(f"Resuming interrupted download of {filename}")
         artifact.downloadProgress.resuming = True

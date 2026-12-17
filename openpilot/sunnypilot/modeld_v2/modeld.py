@@ -66,6 +66,10 @@ def _find_driving_pkl(bundle):
     return override
   if bundle is None or not bundle.models:
     return None
+  artifact = bundle.models[0].artifact
+  if artifact.downloadUri.uri.startswith("bundled://"):
+    from openpilot.sunnypilot.models.offline_models import bundled_model_path
+    return bundled_model_path(artifact.downloadUri.uri, artifact.fileName)
   from openpilot.common.hardware.hw import Paths
   model_root = Paths.model_root()
 

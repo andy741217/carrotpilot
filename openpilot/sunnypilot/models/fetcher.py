@@ -11,6 +11,7 @@ from requests.exceptions import (SSLError, RequestException, HTTPError)
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.models.helpers import is_bundle_version_compatible
+from openpilot.sunnypilot.models.offline_models import bundled_models
 from openpilot.cereal import custom
 
 
@@ -71,6 +72,12 @@ class ModelParser:
   def parse_models(json_data: dict) -> list[custom.ModelManagerSP.ModelBundle]:
     found_bundles = [ModelParser._parse_bundle(bundle) for bundle in json_data.get("bundles", [])]
     return [bundle for bundle in found_bundles if is_bundle_version_compatible(bundle.to_dict())]
+
+
+def _with_bundled_models(source, parsed):
+  local = ModelParser.parse_models({"bundles": bundled_models(source)})
+  refs = {bundle.ref for bundle in local}
+  return [bundle for bundle in parsed if bundle.ref not in refs] + local
 
 
 class ModelCache:
@@ -196,7 +203,7 @@ class ModelFetcher:
         else:
           if parsed:
             cloudlog.debug(f"Using valid cached models data for source {source}")
-            return parsed
+            return _with_bundled_models(source, parsed)
           # a source-matching cache that yields no valid bundles is stale (e.g. an old
           # manifest version) - do not trust it, refetch so the source is repopulated
           cloudlog.warning(f"Cached models for {source} have no valid bundles; refetching")
@@ -206,16 +213,16 @@ class ModelFetcher:
 
     fetched_bundles = self._fetch_and_cache_models(source)
     if fetched_bundles is not None:
-      return fetched_bundles
+      return _with_bundled_models(source, fetched_bundles)
 
     if not cached_data:
       cloudlog.warning("Failed to fetch fresh data and no cache available")
 
     cloudlog.warning("Failed to fetch fresh data. Using expired cache as fallback")
     try:
-      return self.model_parser.parse_models(cached_data)
+      return _with_bundled_models(source, self.model_parser.parse_models(cached_data))
     except Exception:
-      return []
+      return _with_bundled_models(source, [])
 
 
 def get_cached_bundles(params: Params, source: str) -> list[custom.ModelManagerSP.ModelBundle]:
@@ -226,12 +233,12 @@ def get_cached_bundles(params: Params, source: str) -> list[custom.ModelManagerS
   _, suffix = ModelFetcher.MODEL_SOURCES[source]
   cached_data = params.get(f"ModelManager_ModelsCache{suffix}")
   if not cached_data:
-    return []
+    return _with_bundled_models(source, [])
   try:
-    return ModelParser.parse_models(cached_data)
+    return _with_bundled_models(source, ModelParser.parse_models(cached_data))
   except Exception as e:
     cloudlog.warning(f"Failed to parse cached models for source {source}: {e}")
-    return []
+    return _with_bundled_models(source, [])
 
 
 if __name__ == "__main__":
