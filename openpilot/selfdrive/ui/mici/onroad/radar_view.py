@@ -38,10 +38,10 @@ def draw_radar(state, rect, page, reverse, spas_label=None):
   # EV6 nominal body dimensions in metres. The longitudinal reference is the front bumper.
   length, width = 4.695, 1.89
   if zoom:
-    sy = (h - 56) / (20 + length)
+    sy = (h - 78) / (20 + length)
     sx = min((w - 100) / 22, sy * 2.5)
-    origin = y + h / 2 - length * sy / 2
-    distances = (0.5, 1, 2, 3, 5, 10)
+    origin = y + 29 + 10 * sy
+    distances = (1, 3, 5, 10)
   else:
     origin = y + h - 39
     sy, sx = (h - 90) / 80, w / 18
@@ -53,19 +53,18 @@ def draw_radar(state, rect, page, reverse, spas_label=None):
   for d in distances:
     row = xy(d, 0)[1]
     line((x + 8, row), (x + w - 37, row))
-    if not zoom or d in (1, 3, 5, 10):
-      text(f"{d}m", x + w - 35, row - 7, BLUE, 13)
+    text(f"{d}m", x + w - 35, row - 7, BLUE, 13)
   if zoom:
-    for offset in (-5, -3, -2, -1, -0.5, 0.5, 1, 2, 3, 5):
+    for offset in (-5, -3, -1, 1, 3, 5):
       col = xy(0, offset + math.copysign(width / 2, offset))[0]
-      line((col, y + 28), (col, y + h - 27))
+      line((col, y + 28), (col, y + h - 49))
     if reverse and cs is not None:
       cp = state.CP
       for path in arc_points(cs.steeringAngleDeg, cp.steerRatio, cp.wheelbase, width):
         projected = [xy(d - 0.9 - cp.wheelbase, lat) for d, lat in path]
         for a, b in zip(projected, projected[1:]):
           line(a, b, AMBER)
-    text("R  /  10m" if reverse else "NEAR  /  10m", x + 9, y + 5)
+    text("REVERSE" if reverse else "NEAR", x + 12, y + 4, AMBER if reverse else rl.WHITE, 20)
     if cs is not None:
       text(f"{abs(cs.vEgo) * 3.6:.0f} km/h", cx - 26, y + 5)
     if spas_label:

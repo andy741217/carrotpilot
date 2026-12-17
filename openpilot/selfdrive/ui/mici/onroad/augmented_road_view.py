@@ -289,18 +289,20 @@ class AugmentedRoadView(CameraView):
     page = self._pages.update(str(cs.gearShifter) if cs is not None else "", cs.vEgo if cs is not None else 0, rl.get_time())
     if page == 2:
       show_navigation = False
-    # Keep the factory alert renderer visible, including reverseGear during parking.
-    reverse_alert = (page == 2 and alert_to_render is not None and alert_to_render.alert_type.split('/')[0] == "reverseGear"
+    # The parking header carries the normal reverse indication. Other alerts retain priority.
+    reverse_alert = (page == 2 and alert_to_render is not None and alert_to_render.alert_type == "reverseGear/permanent"
                      and alert_to_render.status == log.SelfdriveState.AlertStatus.normal)
     panel = ev6 and not show_navigation and (alert_to_render is None or reverse_alert)
-    full = panel and page == 2 and alert_to_render is None
+    full = panel and page == 2
     self._model_renderer.radar_panel = panel
     self._radar_rect = None
     side_panel = 0 if show_navigation else SIDE_PANEL_WIDTH
-    if panel:
-      side_panel = self.rect.width * (0.60 if reverse_alert else 0.50)
+    if full:
+      self._radar_rect = self.rect
+    elif panel:
+      side_panel = self.rect.width / 2
       self._radar_rect = rl.Rectangle(self.rect.x + SIDE_PANEL_WIDTH, self.rect.y,
-                                      (self.rect.width if full else side_panel) - SIDE_PANEL_WIDTH, self.rect.height)
+                                      side_panel - SIDE_PANEL_WIDTH, self.rect.height)
     self._content_rect = rl.Rectangle(self.rect.x + side_panel, self.rect.y,
                                       self.rect.width - (PANEL_WIDTH if show_navigation else side_panel), self.rect.height)
     spas_label = None
@@ -365,7 +367,8 @@ class AugmentedRoadView(CameraView):
 
     if full:
       draw_radar(ui_state, self._radar_rect, page, self._pages.reverse, spas_label)
-    self._render_left_panel(show_navigation)
+    else:
+      self._render_left_panel(show_navigation)
 
     # Custom UI extension point - add custom overlays here
     # Use self._content_rect for positioning within camera bounds
