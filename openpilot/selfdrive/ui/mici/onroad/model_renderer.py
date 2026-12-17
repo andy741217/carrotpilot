@@ -134,6 +134,7 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
     self._lead_bars = [LeadVehicle(), LeadVehicle()]
     self._stop_point = StopPoint()
     self.has_lead = False
+    self.radar_panel = False
     self._torque_filter = FirstOrderFilter(0, 0.1, 1 / gui_app.target_fps)
     self._status = StatusFade(0.1)
     self._visible = 0.0
@@ -190,7 +191,7 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
       self._draw_path()
       self.blendful.draw(self._rect)
 
-    if render_lead_indicator and sm.alive["radarState"] and ui_state.received_since_started("radarState"):
+    if not self.radar_panel and render_lead_indicator and sm.alive["radarState"] and ui_state.received_since_started("radarState"):
       radar_points = ()
       if (sm.alive["radarTracks"] and sm.valid["radarTracks"] and ui_state.received_since_started("radarTracks")):
         radar_points = sm["radarTracks"].points
@@ -318,6 +319,23 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
       draw_polygon(self._rect, path_pts, gradient=_faded(self._path_gradient, self._visible))
     else:
       draw_polygon(self._rect, path_pts, rl.Color(255, 255, 255, round(30 * self._visible)))
+
+  def draw_radar_points(self, tracks):
+    path = self._path.raw_points
+    if not tracks or len(path) < 2 or not all(ui_state.received_since_started(k) and ui_state.sm.alive[k] and ui_state.sm.valid[k]
+                                             for k in ("modelV2", "extrinsicsCalibration")):
+      return
+    d = np.array([p.dRel for p, _ in tracks]) + RADAR_TO_CAMERA
+    y = self._camera_offset - np.array([p.yRel for p, _ in tracks])
+    z = np.interp(d, path[:, 0], path[:, 2]) + self._path_offset_z - 0.65
+    projected = self._car_space_transform @ np.vstack((d, y, z))
+    rect = self._rect
+    for i in np.flatnonzero((d > 0) & (projected[2] > 0.1) & np.isfinite(projected).all(axis=0)):
+      x, y_px = projected[:2, i] / projected[2, i]
+      if 0 <= x < rect.width and 0 <= y_px < rect.height:
+        cx, cy = int(rect.x + x), int(rect.y + y_px)
+        rl.draw_circle(cx, cy, 4, rl.BLACK)
+        rl.draw_circle(cx, cy, 3, tracks[i][1])
 
   def _draw_tracking_box(self, lead, color):
     path = self._path.raw_points

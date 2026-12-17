@@ -1,0 +1,59 @@
+"""EV6 display-only radar pages. Coordinates are relative to the front bumper."""
+import math
+
+
+class RadarPages:
+  def __init__(self):
+    self.selected = 0
+    self.reverse = False
+    self.until = 0.0
+    self.automatic = False
+    self.can_zoom = False
+
+  def update(self, gear, speed, now):
+    self.can_zoom = math.isfinite(speed) and abs(speed) <= 10 / 3.6 and gear in ("drive", "reverse")
+    if not self.can_zoom:
+      self.until = 0.0
+      if self.selected == 2:
+        self.selected = 1
+    elif self.reverse and gear == "drive":
+      self.until = now + 5.0
+    self.reverse = self.can_zoom and gear == "reverse"
+    self.automatic = self.can_zoom and (self.reverse or now < self.until)
+    return 2 if self.automatic else self.selected
+
+  def move(self, step):
+    if not self.automatic:
+      self.selected = (self.selected + step) % (3 if self.can_zoom else 2)
+
+
+def radar_rows(radar):
+  # The two lists often contain identical objects. Track IDs are local to a source.
+  points = {(str(p.radarSource), p.trackId): p for group in (radar.points, getattr(radar, "displayPoints", ())) for p in group}
+  return [p for p in points.values() if math.isfinite(p.dRel) and math.isfinite(p.yRel)]
+
+
+def lead_source(lead):
+  if not lead or not lead.present or not math.isfinite(lead.dRel) or lead.dRel <= 0 or not math.isfinite(lead.yRel):
+    return None
+  if lead.radar:
+    return "FUSION" if lead.modelProb > 0.5 else "RADAR"
+  return "VISION" if lead.modelProb > 0.5 else None
+
+
+def arc_points(angle, ratio, wheelbase, width):
+  """Approximate rear axle bicycle model. Left-positive steering and lateral position."""
+  if not all(math.isfinite(x) for x in (angle, ratio, wheelbase, width)) or ratio < 5 or wheelbase < 1 or width < 1:
+    return []
+  curvature = math.tan(math.radians(angle / ratio)) / wheelbase
+  paths = []
+  for side in (-width / 2, width / 2):
+    line = []
+    for i in range(21):
+      s = -i / 4
+      a = curvature * s
+      dx = math.sin(a) / curvature if abs(curvature) > 1e-6 else s
+      dy = (1 - math.cos(a)) / curvature if abs(curvature) > 1e-6 else 0
+      line.append((dx - side * math.sin(a), dy + side * math.cos(a)))
+    paths.append(line)
+  return paths

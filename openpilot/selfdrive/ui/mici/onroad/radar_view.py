@@ -1,0 +1,122 @@
+import math
+import raylib_nb as rl
+from openpilot.selfdrive.ui.mici.onroad.radar_pages import arc_points, lead_source, radar_rows
+from openpilot.system.ui.lib.application import FontWeight, gui_app
+
+COLORS = {"frontRadar": (255, 181, 44), "scc": (116, 178, 255), "corner180": (69, 245, 210),
+          "corner235": (208, 150, 255), "corner430": (255, 130, 176)}
+GRID = rl.Color(54, 73, 93, 255)
+AMBER = rl.Color(255, 184, 60, 255)
+BLUE = rl.Color(107, 190, 255, 255)
+
+
+def fresh(state, name):
+  return state.sm.alive[name] and state.sm.valid[name] and state.received_since_started(name)
+
+
+def draw_radar(state, rect, page, reverse):
+  sm = state.sm
+  cs = sm["carState"] if fresh(state, "carState") else None
+  radar = sm["radarTracks"] if fresh(state, "radarTracks") else None
+  if radar is not None and any(getattr(radar.errors, key) for key in ("canError", "radarFault", "wrongConfig", "radarUnavailableTemporary")):
+    radar = None
+  points = radar_rows(radar) if radar is not None else []
+  lead = sm["radarState"].leadOne if fresh(state, "radarState") else None
+  source = lead_source(lead)
+  zoom = page == 2
+  x, y, w, h = map(int, (rect.x, rect.y, rect.width, rect.height))
+  cx = x + w // 2
+  font = gui_app.font(FontWeight.BOLD)
+  rl.draw_rectangle(x, y, w, h, rl.Color(7, 17, 34, 255))
+
+  def text(label, left, top, color=rl.WHITE, size=16):
+    rl.draw_text_ex(font, label, rl.Vector2(left, top), size, 0, color)
+
+  def line(a, b, color=GRID):
+    rl.draw_line_ex(rl.Vector2(*a), rl.Vector2(*b), 1, color)
+
+  # EV6 nominal body dimensions in metres. The longitudinal reference is the front bumper.
+  length, width = 4.695, 1.89
+  if zoom:
+    sy = (h - 56) / (20 + length)
+    sx = min((w - 100) / 22, sy * 2.5)
+    origin = y + h / 2 - length * sy / 2
+    distances = (0.5, 1, 2, 3, 5, 10)
+  else:
+    origin = y + h - 39
+    sy, sx = (h - 90) / 80, w / 18
+    distances = (20, 40, 60, 80)
+
+  def xy(d, lateral):
+    return round(cx - lateral * sx), round(origin - d * sy)
+
+  for d in distances:
+    row = xy(d, 0)[1]
+    line((x + 8, row), (x + w - 37, row))
+    if not zoom or d in (1, 3, 5, 10):
+      text(f"{d}m", x + w - 35, row - 7, BLUE, 13)
+  if zoom:
+    for offset in (-5, -3, -2, -1, -0.5, 0.5, 1, 2, 3, 5):
+      col = xy(0, offset + math.copysign(width / 2, offset))[0]
+      line((col, y + 28), (col, y + h - 27))
+    if reverse and cs is not None:
+      cp = state.CP
+      for path in arc_points(cs.steeringAngleDeg, cp.steerRatio, cp.wheelbase, width):
+        projected = [xy(d - 0.9 - cp.wheelbase, lat) for d, lat in path]
+        for a, b in zip(projected, projected[1:]):
+          line(a, b, AMBER)
+    text("R  /  10m" if reverse else "NEAR  /  10m", x + 9, y + 5)
+    if cs is not None:
+      text(f"{abs(cs.vEgo) * 3.6:.0f} km/h", cx - 26, y + 5)
+    text("NO REAR DATA / CHECK MIRRORS", cx - 107, y + h - 25, AMBER, 14)
+  else:
+    for lat in (-5.4, -1.8, 1.8, 5.4):
+      col = xy(0, lat)[0]
+      for row in range(y + 48, y + h - 22, 15):
+        line((col, row), (col, row + 8))
+    if cs is not None and math.isfinite(cs.vEgo):
+      text(f"{abs(cs.vEgo) * 3.6:.0f} km/h", x + 7, y + 4, size=18)
+      if 0 < cs.vCruiseCluster < 255:
+        text(f"MAX {cs.vCruiseCluster:.0f}", x + 7, y + 25, BLUE, 14)
+    if page == 0:
+      text(source or "NO LEAD", x + w - 91, y + 4)
+      if source:
+        if math.isfinite(lead.vLead):
+          text(f"{max(0, lead.vLead) * 3.6:.0f} km/h", x + w - 145, y + 24, AMBER)
+        text(f"{lead.dRel:.0f}m", x + w - 59, y + 24, BLUE)
+
+  body_w = round(width * sx) if zoom else 12
+  body_h = round(length * sy) if zoom else 21
+  rl.draw_rectangle_rounded(rl.Rectangle(cx - body_w / 2, origin, body_w, body_h), 0.4, 5, rl.WHITE)
+  rl.draw_rectangle(cx - body_w // 3, round(origin + body_h * 0.2), body_w * 2 // 3, max(3, body_h // 5), GRID)
+  tracks = []
+  for p in points:
+    kind = str(p.radarSource)
+    if page == 0 and (kind not in ("frontRadar", "scc") or p.dRel <= 0):
+      continue
+    color = rl.Color(*COLORS.get(kind, (220, 220, 220)), 255)
+    tracks.append((p, color))
+    px, py = xy(p.dRel, p.yRel)
+    if zoom:
+      if not -length - 10 <= p.dRel <= 10 or abs(p.yRel) > 10:
+        continue
+      gap = math.hypot(max(0, p.dRel, -length - p.dRel), max(0, abs(p.yRel) - width / 2))
+      color = rl.RED if gap < 0.5 else AMBER if gap < 1.5 else rl.Color(255, 224, 64, 255) if gap < 3 else BLUE
+      if math.isfinite(p.yvRel) and math.isfinite(p.vRel) and 0.5 < math.hypot(p.yvRel, p.vRel) < 50:
+        scale = min(0.5, 1.3 / math.hypot(p.yvRel, p.vRel))
+        line((px, py), xy(p.dRel + p.vRel * scale, p.yRel + p.yvRel * scale), color)
+    else:
+      px = min(x + w - 8, max(x + 8, px))
+      py = min(y + h - 16, max(y + 46, py))
+    rl.draw_circle(px, py, 4, color)
+  if page == 0 and source:
+    px, py = xy(lead.dRel, lead.yRel)
+    px, py = min(x + w - 9, max(x + 9, px)), min(y + h - 16, max(y + 46, py))
+    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 7, py - 7, 14, 14), 0.4, 4, 2, rl.WHITE)
+  if radar is None:
+    text("RADAR OFF", x + 8, y + 51, AMBER)
+  elif page != 0:
+    text(f"RAD {len(points)}", x + w - 80, y + 5)
+  for i in range(3):
+    rl.draw_circle(cx + (i - 1) * 15, y + h - 6, 3, rl.WHITE if i == page else GRID)
+  return tracks
