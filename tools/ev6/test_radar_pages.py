@@ -55,3 +55,21 @@ class TestRadarPages(unittest.TestCase):
     self.assertEqual(pages.arc_points(0, 15, 2.9, 1.9)[0][-1], (-5, -0.95))
     self.assertGreater(pages.arc_points(240, 15, 2.9, 1.9)[1][-1][1], 0.95)
     self.assertFalse(pages.arc_points(0, 0, 2.9, 1.9))
+
+
+class TestSpasMonitor(unittest.TestCase):
+  def test_rx_length_echo_and_expiration(self):
+    monitor = pages.SpasMonitor()
+    def observe(address, size, src=0, valid=True):
+      frame = Obj(address=address, dat=bytes(size), src=src)
+      monitor.observe(Obj(valid=valid, logMonoTime=100, can=[frame]))
+
+    observe(0x165, 24, src=128)
+    observe(0x165, 24, valid=False)
+    observe(0x16A, 24)
+    self.assertNotIn("RX", monitor.label(100))
+    observe(0x165, 24)
+    self.assertEqual(monitor.label(100).count("RX"), 1)
+    observe(0x16A, 32, src=2)
+    self.assertEqual(monitor.label(101).count("RX"), 2)
+    self.assertNotIn("RX", monitor.label(1_000_000_100))

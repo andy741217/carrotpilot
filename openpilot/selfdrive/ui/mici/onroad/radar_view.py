@@ -14,7 +14,7 @@ def fresh(state, name):
   return state.sm.alive[name] and state.sm.valid[name] and state.received_since_started(name)
 
 
-def draw_radar(state, rect, page, reverse):
+def draw_radar(state, rect, page, reverse, spas_label=None):
   sm = state.sm
   cs = sm["carState"] if fresh(state, "carState") else None
   radar = sm["radarTracks"] if fresh(state, "radarTracks") else None
@@ -68,6 +68,8 @@ def draw_radar(state, rect, page, reverse):
     text("R  /  10m" if reverse else "NEAR  /  10m", x + 9, y + 5)
     if cs is not None:
       text(f"{abs(cs.vEgo) * 3.6:.0f} km/h", cx - 26, y + 5)
+    if spas_label:
+      text(spas_label, cx - 83, y + h - 43, BLUE, 14)
     text("NO REAR DATA / CHECK MIRRORS", cx - 107, y + h - 25, AMBER, 14)
   else:
     for lat in (-5.4, -1.8, 1.8, 5.4):

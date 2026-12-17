@@ -57,3 +57,25 @@ def arc_points(angle, ratio, wheelbase, width):
       line.append((dx - side * math.sin(a), dy + side * math.cos(a)))
     paths.append(line)
   return paths
+
+
+class SpasMonitor:
+  """Read-only CAN presence check. RX does not imply usable parking information."""
+  sizes = {0x165: 24, 0x16A: 32}
+
+  def __init__(self):
+    self.last_seen = {}
+
+  def observe(self, event):
+    if event.valid:
+      for frame in event.can:
+        address = frame.address
+        if address in self.sizes and frame.src < 128 and len(frame.dat) == self.sizes[address]:
+          self.last_seen[address] = event.logMonoTime
+
+  def label(self, now_ns):
+    def status(address):
+      age = now_ns - self.last_seen.get(address, -1_000_000_000)
+      return "RX" if 0 <= age < 1_000_000_000 else "--"
+
+    return f"SPAS   165 {status(0x165)}    16A {status(0x16A)}"

@@ -1,6 +1,7 @@
+import time
 import numpy as np
 import raylib_nb as rl
-from openpilot.cereal import log
+from openpilot.cereal import log, messaging
 from opendbc.car.structs import car
 from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
@@ -11,7 +12,7 @@ from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer, adjacent_corner_targets
-from openpilot.selfdrive.ui.mici.onroad.radar_pages import RadarPages
+from openpilot.selfdrive.ui.mici.onroad.radar_pages import RadarPages, SpasMonitor
 from openpilot.selfdrive.ui.mici.onroad.radar_view import draw_radar, fresh
 from openpilot.selfdrive.ui.mici.onroad.navigation import NavigationPanel, PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall
@@ -198,6 +199,7 @@ class AugmentedRoadView(CameraView):
     # Bookmark icon with swipe gesture
     self._bookmark_icon = BookmarkIcon(bookmark_callback)
     self._pages = RadarPages()
+    self._spas_socket = None
     self._radar_rect = None
     self._radar_press = None
 
@@ -264,6 +266,7 @@ class AugmentedRoadView(CameraView):
   def _render(self, rect: rl.Rectangle):
     # Offroad shows the side panel in its disengaged state with text in the camera area
     if not ui_state.started:
+      self._spas_socket = None
       self._pages = RadarPages()
       self._radar_rect = self._radar_press = None
       rl.draw_rectangle_rec(self.rect, rl.BLACK)
@@ -300,7 +303,21 @@ class AugmentedRoadView(CameraView):
                                       (self.rect.width if full else side_panel) - SIDE_PANEL_WIDTH, self.rect.height)
     self._content_rect = rl.Rectangle(self.rect.x + side_panel, self.rect.y,
                                       self.rect.width - (PANEL_WIDTH if show_navigation else side_panel), self.rect.height)
-    tracks = draw_radar(ui_state, self._radar_rect, page, self._pages.reverse) if panel and not full else []
+    spas_label = None
+    if panel and page == 2:
+      if self._spas_socket is None:
+        self._spas_socket = messaging.sub_sock("can")
+        self._spas = SpasMonitor()
+      # Bound UI work even when the CAN publisher is faster than the display.
+      for _ in range(6):
+        packet = messaging.recv_one_or_none(self._spas_socket)
+        if packet is None:
+          break
+        self._spas.observe(packet)
+      spas_label = self._spas.label(time.monotonic_ns())
+    else:
+      self._spas_socket = None
+    tracks = draw_radar(ui_state, self._radar_rect, page, self._pages.reverse, spas_label) if panel and not full else []
 
     # Enable scissor mode to clip all rendering within content rectangle boundaries
     # This creates a rendering viewport that prevents graphics from drawing outside the border
@@ -347,7 +364,7 @@ class AugmentedRoadView(CameraView):
     rl.end_scissor_mode()
 
     if full:
-      draw_radar(ui_state, self._radar_rect, page, self._pages.reverse)
+      draw_radar(ui_state, self._radar_rect, page, self._pages.reverse, spas_label)
     self._render_left_panel(show_navigation)
 
     # Custom UI extension point - add custom overlays here
