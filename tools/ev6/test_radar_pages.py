@@ -73,3 +73,18 @@ class TestSpasMonitor(unittest.TestCase):
     observe(0x16A, 32, src=2)
     self.assertEqual(monitor.label(101).count("RX"), 2)
     self.assertNotIn("RX", monitor.label(1_000_000_100))
+
+  def test_model_to_radar(self):
+    curve = Obj(x=[0, 4, 84], y=[0, 2, 2])
+    model = Obj(position=curve, laneLines=[curve, curve], laneLineProbs=[0.8, 0.1])
+    segments = list(pages.road_segments(model, 2))
+    self.assertEqual([s[0] for s in segments], [True, True, False, False])
+    self.assertEqual(segments[0][1:], ((0, -1), (2, -2)))
+    self.assertEqual(segments[1][2], (80, -2))
+
+  def test_model_gaps_and_bounds(self):
+    curve = Obj(x=[1, 2, 3, 4, 5], y=[0, float("nan"), 0, -12, -12])
+    model = Obj(position=curve, laneLines=[], laneLineProbs=[])
+    segments = list(pages.road_segments(model, 0))
+    self.assertEqual(len(segments), 1)
+    self.assertAlmostEqual(segments[0][2][1], 8.4)

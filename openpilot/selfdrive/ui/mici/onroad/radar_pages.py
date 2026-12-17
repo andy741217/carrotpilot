@@ -79,3 +79,30 @@ class SpasMonitor:
       return "RX" if 0 <= age < 1_000_000_000 else "--"
 
     return f"SPAS   165 {status(0x165)}    16A {status(0x16A)}"
+
+
+def road_segments(model, camera_to_bumper):
+  """Clip model polylines to the 80 m radar view. Radar lateral coordinates are left-positive."""
+  curves = [(model.position, True)]
+  curves.extend((lane, False) for lane, prob in zip(model.laneLines, model.laneLineProbs, strict=False) if prob >= 0.5)
+  for curve, is_path in curves:
+    previous = None
+    for x, y in zip(curve.x, curve.y, strict=False):
+      if not (math.isfinite(x) and math.isfinite(y)):
+        previous = None
+        continue
+      point = (x - camera_to_bumper, -y)
+      if previous is not None:
+        d, lat = previous
+        dx, dy = point[0] - d, point[1] - lat
+        if dx > 0:
+          lo, hi = max(0.0, -d / dx), min(1.0, (80 - d) / dx)
+          # Leave a small margin for the stroke so curves cannot spill into the camera.
+          if dy:
+            a, b = (-8.4 - lat) / dy, (8.4 - lat) / dy
+            lo, hi = max(lo, min(a, b)), min(hi, max(a, b))
+          elif abs(lat) > 8.4:
+            hi = 0
+          if lo < hi:
+            yield is_path, (d + dx * lo, lat + dy * lo), (d + dx * hi, lat + dy * hi)
+      previous = point

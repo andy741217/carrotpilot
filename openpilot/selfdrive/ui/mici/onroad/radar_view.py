@@ -1,6 +1,7 @@
 import math
 import raylib_nb as rl
-from openpilot.selfdrive.ui.mici.onroad.radar_pages import arc_points, lead_source, radar_rows
+from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
+from openpilot.selfdrive.ui.mici.onroad.radar_pages import arc_points, lead_source, radar_rows, road_segments
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 
 COLORS = {"frontRadar": (255, 181, 44), "scc": (116, 178, 255), "corner180": (69, 245, 210),
@@ -50,6 +51,16 @@ def draw_radar(state, rect, page, reverse, spas_label=None):
   def xy(d, lateral):
     return round(cx - lateral * sx), round(origin - d * sy)
 
+  if page == 1:
+    distances = ()
+    if fresh(state, "modelV2"):
+      for is_path, start, end in road_segments(sm["modelV2"], RADAR_TO_CAMERA):
+        a, b = xy(*start), xy(*end)
+        if a == b:
+          continue
+        color = rl.Color(66, 221, 144, 210) if is_path else rl.Color(224, 234, 248, 190)
+        rl.draw_line_ex(rl.Vector2(*a), rl.Vector2(*b), 5 if is_path else 1.5, color)
+
   for d in distances:
     row = xy(d, 0)[1]
     line((x + 8, row), (x + w - 37, row))
@@ -71,10 +82,11 @@ def draw_radar(state, rect, page, reverse, spas_label=None):
       text(spas_label, cx - 83, y + h - 43, BLUE, 14)
     text("NO REAR DATA / CHECK MIRRORS", cx - 107, y + h - 25, AMBER, 14)
   else:
-    for lat in (-5.4, -1.8, 1.8, 5.4):
-      col = xy(0, lat)[0]
-      for row in range(y + 48, y + h - 22, 15):
-        line((col, row), (col, row + 8))
+    if page == 0:
+      for lat in (-5.4, -1.8, 1.8, 5.4):
+        col = xy(0, lat)[0]
+        for row in range(y + 48, y + h - 22, 15):
+          line((col, row), (col, row + 8))
     if cs is not None and math.isfinite(cs.vEgo):
       text(f"{abs(cs.vEgo) * 3.6:.0f} km/h", x + 7, y + 4, size=18)
       if 0 < cs.vCruiseCluster < 255:
