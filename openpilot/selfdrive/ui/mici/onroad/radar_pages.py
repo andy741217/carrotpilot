@@ -14,17 +14,18 @@ class RadarPages:
     self.can_zoom = math.isfinite(speed) and abs(speed) <= 10 / 3.6 and gear in ("drive", "reverse")
     if not self.can_zoom:
       self.until = 0.0
-      if self.selected == 2:
-        self.selected = 1
+      self.selected = 0
     elif self.reverse and gear == "drive":
       self.until = now + 5.0
+    if gear == "reverse":
+      self.selected = 0
     self.reverse = self.can_zoom and gear == "reverse"
     self.automatic = self.can_zoom and (self.reverse or now < self.until)
-    return 2 if self.automatic else self.selected
+    return 1 if self.automatic else self.selected
 
   def move(self, step):
-    if not self.automatic:
-      self.selected = (self.selected + step) % (3 if self.can_zoom else 2)
+    if self.can_zoom and not self.automatic:
+      self.selected = (self.selected + step) % 2
 
 
 def radar_rows(radar):

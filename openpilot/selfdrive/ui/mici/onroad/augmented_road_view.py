@@ -287,13 +287,13 @@ class AugmentedRoadView(CameraView):
     ev6 = ui_state.CP is not None and ui_state.CP.carFingerprint == "KIA_EV6"
     cs = ui_state.sm["carState"] if ev6 and fresh(ui_state, "carState") else None
     page = self._pages.update(str(cs.gearShifter) if cs is not None else "", cs.vEgo if cs is not None else 0, rl.get_time())
-    if page == 2:
+    if page == 1:
       show_navigation = False
     # The parking header carries the normal reverse indication. Other alerts retain priority.
-    reverse_alert = (page == 2 and alert_to_render is not None and alert_to_render.alert_type == "reverseGear/permanent"
+    reverse_alert = (page == 1 and alert_to_render is not None and alert_to_render.alert_type == "reverseGear/permanent"
                      and alert_to_render.status == log.SelfdriveState.AlertStatus.normal)
     panel = ev6 and not show_navigation and (alert_to_render is None or reverse_alert)
-    full = panel and page == 2
+    full = panel and page == 1
     self._model_renderer.radar_panel = panel
     self._radar_rect = None
     side_panel = 0 if show_navigation else SIDE_PANEL_WIDTH
@@ -306,7 +306,7 @@ class AugmentedRoadView(CameraView):
     self._content_rect = rl.Rectangle(self.rect.x + side_panel, self.rect.y,
                                       self.rect.width - (PANEL_WIDTH if show_navigation else side_panel), self.rect.height)
     spas_label = None
-    if panel and page == 2:
+    if panel and page == 1:
       if self._spas_socket is None:
         self._spas_socket = messaging.sub_sock("can")
         self._spas = SpasMonitor()

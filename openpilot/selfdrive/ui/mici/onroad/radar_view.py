@@ -24,7 +24,7 @@ def draw_radar(state, rect, page, reverse, spas_label=None):
   points = radar_rows(radar) if radar is not None else []
   lead = sm["radarState"].leadOne if fresh(state, "radarState") else None
   source = lead_source(lead)
-  zoom = page == 2
+  zoom = page == 1
   x, y, w, h = map(int, (rect.x, rect.y, rect.width, rect.height))
   cx = x + w // 2
   font = gui_app.font(FontWeight.BOLD)
@@ -46,13 +46,12 @@ def draw_radar(state, rect, page, reverse, spas_label=None):
   else:
     origin = y + h - 39
     sy, sx = (h - 90) / 80, w / 18
-    distances = (20, 40, 60, 80)
+    distances = ()
 
   def xy(d, lateral):
     return round(cx - lateral * sx), round(origin - d * sy)
 
-  if page == 1:
-    distances = ()
+  if not zoom:
     if fresh(state, "modelV2"):
       for is_path, start, end in road_segments(sm["modelV2"], RADAR_TO_CAMERA):
         a, b = xy(*start), xy(*end)
@@ -82,22 +81,15 @@ def draw_radar(state, rect, page, reverse, spas_label=None):
       text(spas_label, cx - 83, y + h - 43, BLUE, 14)
     text("NO REAR DATA / CHECK MIRRORS", cx - 107, y + h - 25, AMBER, 14)
   else:
-    if page == 0:
-      for lat in (-5.4, -1.8, 1.8, 5.4):
-        col = xy(0, lat)[0]
-        for row in range(y + 48, y + h - 22, 15):
-          line((col, row), (col, row + 8))
     if cs is not None and math.isfinite(cs.vEgo):
       text(f"{abs(cs.vEgo) * 3.6:.0f} km/h", x + 7, y + 4, size=18)
       if 0 < cs.vCruiseCluster < 255:
         text(f"MAX {cs.vCruiseCluster:.0f}", x + 7, y + 25, BLUE, 14)
-    if page == 0:
-      text(source or "NO LEAD", x + w - 91, y + 4)
-      if source:
-        if math.isfinite(lead.vLead):
-          text(f"{max(0, lead.vLead) * 3.6:.0f} km/h", x + w - 145, y + 24, AMBER)
-        text(f"{lead.dRel:.0f}m", x + w - 59, y + 24, BLUE)
-
+    text(source or "NO LEAD", x + w - 91, y + 4)
+    if source:
+      if math.isfinite(lead.vLead):
+        text(f"{max(0, lead.vLead) * 3.6:.0f} km/h", x + w - 145, y + 24, AMBER)
+      text(f"{lead.dRel:.0f}m", x + w - 59, y + 24, BLUE)
   body_w = round(width * sx) if zoom else 12
   body_h = round(length * sy) if zoom else 21
   rl.draw_rectangle_rounded(rl.Rectangle(cx - body_w / 2, origin, body_w, body_h), 0.4, 5, rl.WHITE)
@@ -105,8 +97,6 @@ def draw_radar(state, rect, page, reverse, spas_label=None):
   tracks = []
   for p in points:
     kind = str(p.radarSource)
-    if page == 0 and (kind not in ("frontRadar", "scc") or p.dRel <= 0):
-      continue
     color = rl.Color(*COLORS.get(kind, (220, 220, 220)), 255)
     tracks.append((p, color))
     px, py = xy(p.dRel, p.yRel)
@@ -122,14 +112,16 @@ def draw_radar(state, rect, page, reverse, spas_label=None):
       px = min(x + w - 8, max(x + 8, px))
       py = min(y + h - 16, max(y + 46, py))
     rl.draw_circle(px, py, 4, color)
-  if page == 0 and source:
+  if not zoom and source:
     px, py = xy(lead.dRel, lead.yRel)
     px, py = min(x + w - 9, max(x + 9, px)), min(y + h - 16, max(y + 46, py))
     rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 7, py - 7, 14, 14), 0.4, 4, 2, rl.WHITE)
   if radar is None:
     text("RADAR OFF", x + 8, y + 51, AMBER)
-  elif page != 0:
+  elif zoom:
     text(f"RAD {len(points)}", x + w - 80, y + 5)
-  for i in range(3):
-    rl.draw_circle(cx + (i - 1) * 15, y + h - 6, 3, rl.WHITE if i == page else GRID)
+  else:
+    text(f"RAD {len(points)}", x + 7, y + h - 16, BLUE, 13)
+  for i in range(2):
+    rl.draw_circle(cx + (2 * i - 1) * 7, y + h - 6, 3, rl.WHITE if i == page else GRID)
   return tracks

@@ -14,25 +14,29 @@ class TestRadarPages(unittest.TestCase):
     p = pages.RadarPages()
     self.assertEqual(p.update("drive", 12, 0), 0)
     p.move(1)
-    self.assertEqual(p.update("reverse", -1, 10), 2)
+    self.assertEqual(p.update("reverse", -1, 10), 1)
     p.move(1)
-    self.assertEqual(p.update("drive", 1, 15), 2)
-    self.assertEqual(p.update("drive", 1, 19.9), 2)
-    self.assertEqual(p.update("drive", 1, 20), 1)
+    self.assertEqual(p.update("drive", 1, 15), 1)
+    self.assertEqual(p.update("drive", 1, 19.9), 1)
+    self.assertEqual(p.update("drive", 1, 20), 0)
 
   def test_cancel(self):
     for gear, speed in (("park", 0), ("drive", 3), ("", 0), ("reverse", -3), ("drive", float("nan"))):
       p = pages.RadarPages()
-      self.assertEqual(p.update("reverse", 0, 1), 2)
+      self.assertEqual(p.update("reverse", 0, 1), 1)
       self.assertEqual(p.update(gear, speed, 2), 0)
       self.assertEqual(p.update("drive", 0, 3), 0)
 
   def test_manual_zoom_only_at_low_speed(self):
     p = pages.RadarPages()
     p.update("drive", 0, 1)
+    p.move(1)
+    self.assertEqual(p.update("drive", 0, 1), 1)
+    p.move(1)
+    self.assertEqual(p.update("drive", 0, 1), 0)
     p.move(-1)
-    self.assertEqual(p.update("drive", 0, 2), 2)
-    self.assertEqual(p.update("drive", 12, 3), 1)
+    self.assertEqual(p.update("drive", 0, 2), 1)
+    self.assertEqual(p.update("drive", 12, 3), 0)
     p.move(1)
     self.assertEqual(p.update("drive", 12, 4), 0)
 
