@@ -7,6 +7,8 @@ from openpilot.selfdrive.ui.ui_state import ui_state
 from openpilot.system.ui.lib.polygon import draw_polygon, Gradient
 from openpilot.system.ui.widgets import Widget
 
+from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
+from openpilot.selfdrive.ui.lead_tracking import lead_tracking_color
 from openpilot.selfdrive.ui.sunnypilot.onroad.model_renderer import ChevronMetrics, ModelRendererSP
 
 CLIP_MARGIN = 500
@@ -32,7 +34,6 @@ class LeadVehicle:
   glow: list[tuple[float, float]] = field(default_factory=list)
   chevron: list[tuple[float, float]] = field(default_factory=list)
   fill_alpha: int = 0
-  box: tuple[float, float, float, float] | None = None
 
 
 class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
@@ -122,13 +123,17 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
     self._draw_path()
     self.blendful.draw(self._rect)
 
-    if radar_state is not None and self._lead_vehicles[0].box is not None:
-      box = rl.Rectangle(*self._lead_vehicles[0].box)
-      rl.draw_rectangle_lines_ex(box, 5.0, rl.Color(0, 0, 0, 180))
-      rl.draw_rectangle_lines_ex(box, 3.0, rl.Color(255, 175, 3, 255))
+    box_drawn = False
+    if radar_state is not None and sm.alive["radarState"] and ui_state.received_since_started("radarState"):
+      radar_points = ()
+      if sm.alive["radarTracks"] and sm.valid["radarTracks"] and ui_state.received_since_started("radarTracks"):
+        radar_points = sm["radarTracks"].points
+      color = lead_tracking_color(lead_one, radar_points)
+      if color is not None:
+        box_drawn = self._draw_tracking_box(lead_one, color)
 
     if render_lead_indicator and radar_state:
-      self._draw_lead_indicator()
+      self._draw_lead_indicator(skip_primary=box_drawn)
       self.chevron_metrics.draw_lead_status(sm, radar_state, self._rect, self._lead_vehicles)
 
   def _update_raw_points(self, model):
@@ -160,30 +165,33 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
         point = self._map_to_screen(d_rel, -y_rel + self._camera_offset, z + self._path_offset_z)
         if point:
           self._lead_vehicles[i] = self._update_lead_vehicle(d_rel, v_rel, point, self._rect)
-          if i == 0:
-            self._lead_vehicles[i].box = self._project_lead_box(d_rel, -y_rel + self._camera_offset, z + self._path_offset_z)
 
-  def _project_lead_box(self, distance, lateral, ground_z):
-    # Radar supplies a position, so use a nominal vehicle size for the outline.
-    if not np.isfinite([distance, lateral, ground_z]).all() or distance <= 0.75:
-      return None
+  def _draw_tracking_box(self, lead, color):
+    path = self._path.raw_points
+    distance = float(lead.dRel) + RADAR_TO_CAMERA
+    lateral = -float(lead.yRel) + self._camera_offset
+    if len(path) < 2 or not np.isfinite(lateral) or not 2.0 <= distance <= MAX_DRAW_DISTANCE:
+      return False
 
-    points = []
-    for y in (lateral - 0.95, lateral + 0.95):
-      for z in (ground_z, ground_z + 1.5):
-        pt = self._car_space_transform @ np.array([distance, y, z])
-        if not np.isfinite(pt).all() or abs(pt[2]) < 1e-6:
-          return None
-        points.append((pt[0] / pt[2], pt[1] / pt[2]))
+    ground = np.interp(distance, path[:, 0], path[:, 2]) + self._path_offset_z
+    corners = np.array([[distance, lateral + dy, ground + dz]
+                        for dy in (-0.9, 0.9) for dz in (-1.5, 0.0)])
+    projected = self._car_space_transform @ corners.T
+    if not np.isfinite(projected).all() or not (projected[2] > 0.1).all():
+      return False
 
-    xs, ys = zip(*points)
-    left = max(min(xs), self._rect.x)
-    right = min(max(xs), self._rect.x + self._rect.width)
-    top = max(min(ys), self._rect.y)
-    bottom = min(max(ys), self._rect.y + self._rect.height)
-    if right - left < 4 or bottom - top < 4:
-      return None
-    return (float(left), float(top), float(right - left), float(bottom - top))
+    pixels = (projected[:2] / projected[2]).T + self._draw_offset()
+    left, top = pixels.min(axis=0)
+    right, bottom = pixels.max(axis=0)
+    rect = self._rect
+    left, right = max(left, rect.x), min(right, rect.x + rect.width)
+    top, bottom = max(top, rect.y), min(bottom, rect.y + rect.height)
+    if right <= left or bottom <= top:
+      return False
+    box = rl.Rectangle(left, top, right - left, bottom - top)
+    rl.draw_rectangle_lines_ex(box, 5.0, rl.Color(0, 0, 0, 180))
+    rl.draw_rectangle_lines_ex(box, 3.0, rl.Color(*color, 255))
+    return True
 
   def _update_model(self, lead, path_x_array):
     """Update model visualization data based on model message"""
@@ -315,10 +323,10 @@ class ModelRenderer(Widget, ChevronMetrics, ModelRendererSP):
     else:
       draw_polygon(self._rect, self._path.projected_points, rl.Color(255, 255, 255, 30))
 
-  def _draw_lead_indicator(self):
+  def _draw_lead_indicator(self, skip_primary=False):
     # Draw lead vehicles if available
-    for lead in self._lead_vehicles:
-      if lead.box is not None or not lead.glow or not lead.chevron:
+    for i, lead in enumerate(self._lead_vehicles):
+      if (skip_primary and i == 0) or not lead.glow or not lead.chevron:
         continue
 
       rl.draw_triangle_fan(lead.glow, len(lead.glow), rl.Color(218, 202, 37, 255))
