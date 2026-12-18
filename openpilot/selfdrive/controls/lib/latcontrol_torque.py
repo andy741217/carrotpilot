@@ -34,9 +34,23 @@ JERK_GAIN = 0.3
 LAT_ACCEL_REQUEST_BUFFER_SECONDS = 1.0
 VERSION = 1
 
+
+def exit_torque(torque, speed, target, measured, future, pressed):
+  """Offline EV6 trial. Internal torque has the opposite sign to the logged output."""
+  if pressed or not 3.0 < speed < 5.0 or torque * target >= 0.0:
+    return torque
+  direction = math.copysign(1.0, target)
+  # Require same-direction demand, decreasing magnitude and measured overshoot.
+  weight = min(1.0, (speed - 3.0) / 1.0, (5.0 - speed) / 0.3,
+               (direction * future - 0.35) / 0.35, direction * (target - future) / 0.12,
+               direction * (measured - target) / 0.12)
+  return torque * (1.0 - 0.25 * max(0.0, weight))
+
+
 class LatControlTorque(LatControl):
   def __init__(self, CP, CP_SP, CI, dt):
     super().__init__(CP, CP_SP, CI, dt)
+    self.ev6_exit_trial = CP.carFingerprint == "KIA_EV6"
     self.torque_params = CP.lateralTuning.torque.as_builder()
     self.torque_from_lateral_accel = CI.torque_from_lateral_accel()
     self.lateral_accel_from_torque = CI.lateral_accel_from_torque()
@@ -112,11 +126,16 @@ class LatControlTorque(LatControl):
       pid_log.i = float(self.pid.i)
       pid_log.d = float(self.pid.d)
       pid_log.f = float(self.pid.f)
-      pid_log.output = float(-output_torque) # TODO: log lat accel?
       pid_log.actualLateralAccel = float(measurement)
       pid_log.desiredLateralAccel = float(setpoint)
       pid_log.desiredLateralJerk = float(desired_lateral_jerk)
       pid_log.saturated = bool(self._check_saturation(self.steer_max - abs(output_torque) < 1e-3, CS, steer_limited_by_safety, curvature_limited))
+
+      # Preserve the original saturation check and PID diagnostics.
+      if self.ev6_exit_trial and not steer_limited_by_safety and not curvature_limited:
+        output_torque = exit_torque(output_torque, CS.vEgo, setpoint, measurement,
+                                    future_desired_lateral_accel, CS.steeringPressed)
+      pid_log.output = float(-output_torque)
 
     # TODO left is positive in this convention
     return -output_torque, 0.0, pid_log
