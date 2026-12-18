@@ -59,10 +59,62 @@ def exit_torque(torque, speed, target, measured, future, pressed):
   return torque * (1.0 - 0.25 * max(0.0, weight))
 
 
+class Ev6ExitTorqueRiseLimit:
+  """Limit a new into-turn torque request while the EV6 is unwinding."""
+
+  def __init__(self, dt):
+    self.dt = dt
+    self.reset()
+
+  def reset(self):
+    self.previous_torque = 0.0
+    self.reversal_elapsed = 0.0
+    self.previous_target = None
+    self.previous_measured = None
+    self.limited_magnitude = None
+    self.minimum_target = None
+
+  def update(self, torque, speed, target, measured, eligible):
+    if not eligible or not 3.0 < speed < 6.0:
+      self.reset()
+      return torque
+
+    target_magnitude = abs(target)
+    measured_magnitude = abs(measured)
+    into_turn = target * measured > 0.0 and torque * measured > 0.0 and measured_magnitude >= 0.005
+    if self.limited_magnitude is not None:
+      if not into_turn or target_magnitude > self.minimum_target + 0.002:
+        self.limited_magnitude = None
+        self.minimum_target = None
+    elif (into_turn and self.previous_target is not None and self.previous_measured is not None and
+          target * self.previous_target > 0.0 and measured * self.previous_measured > 0.0 and
+          target_magnitude <= abs(self.previous_target) and measured_magnitude < abs(self.previous_measured) and
+          target_magnitude < measured_magnitude and self.previous_torque * measured <= 0.0):
+      self.limited_magnitude = 0.0
+      self.reversal_elapsed = 0.0
+      self.minimum_target = target_magnitude
+
+    self.previous_torque = torque
+    self.previous_target = target
+    self.previous_measured = measured
+
+    if self.limited_magnitude is None:
+      return torque
+
+    self.minimum_target = min(self.minimum_target, target_magnitude)
+    self.reversal_elapsed += self.dt
+    # Candidate for offline replay: ramp for 120 ms, then fade out over 120 ms.
+    envelope = 1.5 * max(0.0, min(self.reversal_elapsed, 0.24 - self.reversal_elapsed))
+    self.limited_magnitude = min(abs(torque), self.limited_magnitude + 1.5 * self.dt, envelope)
+    return math.copysign(self.limited_magnitude, torque)
+
+
 class LatControlTorque(LatControl):
   def __init__(self, CP, CP_SP, CI, dt):
     super().__init__(CP, CP_SP, CI, dt)
     self.ev6_exit_trial = CP.carFingerprint == "KIA_EV6"
+    self.unshaped_torque_request = 0.0
+    self.ev6_exit_rise_limit = Ev6ExitTorqueRiseLimit(dt) if self.ev6_exit_trial else None
     self.torque_params = CP.lateralTuning.torque.as_builder()
     self.torque_from_lateral_accel = CI.torque_from_lateral_accel()
     self.lateral_accel_from_torque = CI.lateral_accel_from_torque()
@@ -86,7 +138,7 @@ class LatControlTorque(LatControl):
     self.pid.set_limits(self.lateral_accel_from_torque(self.steer_max, self.torque_params),
                         self.lateral_accel_from_torque(-self.steer_max, self.torque_params))
 
-  def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, calibrated_pose, curvature_limited, lat_delay):
+  def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, calibrated_pose, curvature_limited, lat_delay, *, freeze_integrator_for_shaping=False):
     # Override torque params from extension
     if self.extension.update_override_torque_params(self.torque_params):
       self.update_limits()
@@ -117,13 +169,16 @@ class LatControlTorque(LatControl):
     ff += get_friction(error + JERK_GAIN * desired_lateral_jerk, lateral_accel_deadzone, FRICTION_THRESHOLD, self.torque_params)
 
     if not active:
+      self.unshaped_torque_request = 0.0
       output_torque = 0.0
+      if self.ev6_exit_rise_limit is not None:
+        self.ev6_exit_rise_limit.reset()
       pid_log.active = False
     else:
       # do error correction in lateral acceleration space, convert at end to handle non-linear torque responses correctly
       pid_log.error = float(error)
 
-      freeze_integrator = steer_limited_by_safety or CS.steeringPressed or CS.vEgo < 5
+      freeze_integrator = steer_limited_by_safety or freeze_integrator_for_shaping or CS.steeringPressed or CS.vEgo < 5
       output_lataccel = self.pid.update(pid_log.error, speed=CS.vEgo, feedforward=ff, freeze_integrator=freeze_integrator)
       output_torque = self.torque_from_lateral_accel(output_lataccel, self.torque_params)
 
@@ -147,6 +202,14 @@ class LatControlTorque(LatControl):
       if self.ev6_exit_trial and not steer_limited_by_safety and not curvature_limited:
         output_torque = exit_torque(output_torque, CS.vEgo, setpoint, measurement,
                                     future_desired_lateral_accel, CS.steeringPressed)
+      self.unshaped_torque_request = float(-output_torque)
+      if self.ev6_exit_rise_limit is not None:
+        # The downstream request/report mismatch is expected while card is slewing.
+        # This limiter only attenuates the requested magnitude; card still enforces its limits.
+        eligible = not (CS.steeringPressed or CS.steerFaultTemporary or CS.steerFaultPermanent or curvature_limited)
+        # Restrict the candidate to the latter part of the unwind, not the initial steering release.
+        eligible = eligible and abs(CS.steeringAngleDeg - params.angleOffsetDeg) <= 140.0
+        output_torque = self.ev6_exit_rise_limit.update(output_torque, CS.vEgo, desired_curvature, measured_curvature, eligible)
       pid_log.output = float(-output_torque)
 
     # TODO left is positive in this convention

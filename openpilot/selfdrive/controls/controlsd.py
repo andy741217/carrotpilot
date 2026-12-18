@@ -51,6 +51,7 @@ class Controls(ControlsExt):
     self.pm = messaging.PubMaster(['carControl', 'controlsState'] + self.pm_services_ext)
 
     self.steer_limited_by_safety = False
+    self.freeze_integrator_for_shaping = False
     self.curvature = 0.0
     self.desired_curvature = 0.0
 
@@ -148,9 +149,12 @@ class Controls(ControlsExt):
     lat_delay = self.sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS
 
     actuators.curvature = self.desired_curvature
+    torque_kwargs = {}
+    if isinstance(self.LaC, LatControlTorque):
+      torque_kwargs["freeze_integrator_for_shaping"] = self.freeze_integrator_for_shaping
     steer, lateral_output, lac_log = self.LaC.update(CC.latActive, CS, self.VM, lp,
                                                      self.steer_limited_by_safety, self.desired_curvature,
-                                                     self.calibrated_pose, curvature_limited, lat_delay)
+                                                     self.calibrated_pose, curvature_limited, lat_delay, **torque_kwargs)
     actuators.torque = float(steer)
     if self.CP.steerControlType == car.CarParams.SteerControlType.curvature:
       actuators.curvature = float(lateral_output)
@@ -196,13 +200,21 @@ class Controls(ControlsExt):
       hudControl.leftLaneDepart = self.sm['driverAssistance'].leftLaneDeparture
       hudControl.rightLaneDepart = self.sm['driverAssistance'].rightLaneDeparture
 
+    self.freeze_integrator_for_shaping = False
     if self.lat_active:
       CO = self.sm['carOutput']
       if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
         self.steer_limited_by_safety = abs(CC.actuators.steeringAngleDeg - CO.actuatorsOutput.steeringAngleDeg) > \
                                               STEER_ANGLE_SATURATION_THRESHOLD
       else:
-        self.steer_limited_by_safety = abs(CC.actuators.torque - CO.actuatorsOutput.torque) > 1e-2
+        requested_torque = CC.actuators.torque
+        reported_torque = CO.actuatorsOutput.torque
+        self.steer_limited_by_safety = abs(requested_torque - reported_torque) > 1e-2
+        if isinstance(self.LaC, LatControlTorque):
+          unshaped_torque = self.LaC.unshaped_torque_request
+          # Shaping may make card appear to have caught up before the raw demand did.
+          self.freeze_integrator_for_shaping = (abs(unshaped_torque - requested_torque) > 1e-6 and
+                                                abs(unshaped_torque - reported_torque) > 1e-2)
 
     # TODO: both controlsState and carControl valids should be set by
     #       sm.all_checks(), but this creates a circular dependency
