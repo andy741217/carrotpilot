@@ -3,6 +3,7 @@ import numpy as np
 from collections import deque
 
 from openpilot.cereal import log
+from opendbc.car.hyundai.values import CAR, HyundaiFlags
 from opendbc.car.lateral import FRICTION_THRESHOLD, get_friction
 from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -34,13 +35,25 @@ JERK_GAIN = 0.3
 LAT_ACCEL_REQUEST_BUFFER_SECONDS = 1.0
 VERSION = 1
 
+def torque_kp_schedule(CP):
+  harness_flags = HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CANFD_LKA_STEER_MSG
+  if CP.carFingerprint != CAR.KIA_EV6 or CP.flags & harness_flags != harness_flags:
+    return [INTERP_SPEEDS, KP_INTERP]
+
+  # Candidate for the EV6 Camera SCC harness. Preserve the original gains at highway speed.
+  speeds = sorted(set(INTERP_SPEEDS + [7.0, 11.0]))
+  baseline = np.interp(speeds, INTERP_SPEEDS, KP_INTERP)
+  scale = np.interp(speeds, [7.0, 11.0], [0.9, 1.0])
+  return [speeds, (baseline * scale).tolist()]
+
+
 class LatControlTorque(LatControl):
   def __init__(self, CP, CP_SP, CI, dt):
     super().__init__(CP, CP_SP, CI, dt)
     self.torque_params = CP.lateralTuning.torque.as_builder()
     self.torque_from_lateral_accel = CI.torque_from_lateral_accel()
     self.lateral_accel_from_torque = CI.lateral_accel_from_torque()
-    self.pid = PIDController([INTERP_SPEEDS, KP_INTERP], KI, rate=1/self.dt)
+    self.pid = PIDController(torque_kp_schedule(CP), KI, rate=1/self.dt)
     self.update_limits()
     self.steering_angle_deadzone_deg = self.torque_params.steeringAngleDeadzoneDeg
     self.lat_accel_request_buffer_len = int(LAT_ACCEL_REQUEST_BUFFER_SECONDS / self.dt)
