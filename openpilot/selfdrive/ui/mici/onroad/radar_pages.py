@@ -89,6 +89,10 @@ def sector_cue(row, now):
     state = "follow"
   scan = row.get("scan_zone")
   zone = None
+  # Keep the candidate visible while the left scan is still being acquired.
+  # Older snapshots and the right side have no acquisition flag.
+  if isinstance(scan, dict) and "ready" in scan and (scan["ready"] is not True or scan.get("t") != t):
+    return (SectorCue(raw / 100, "dot"),)
   if (state != "dot" and isinstance(scan, dict) and scan.get("t") == t
       and scan.get("stable") in ("front", "rear")):
     zone = scan["stable"]

@@ -27,6 +27,36 @@ class TestLeftZone(unittest.TestCase):
       last = self.feed(ms, 19)
     self.assertEqual(last["stable"], "rear")
 
+  def test_acquisition_counts_real_samples_not_elapsed_wall_time(self):
+    for ms in (0, 50, 100, 150, 150, 179):
+      self.assertFalse(self.feed(ms, 18)["ready"])
+    row = dict(t=179*MS, start=0, state="bcw")
+    self.assertFalse(self.zone.snapshot(270*MS, row)["ready"])
+    self.assertTrue(self.feed(200, 18, "follow")["ready"])
+    self.assertFalse(self.feed(450, 18)["ready"])
+
+  def test_window_edges_and_reset(self):
+    for ms in (0, 60, 120):
+      self.assertFalse(self.feed(ms, 18)["ready"])
+    self.assertTrue(self.feed(180, 18)["ready"])
+    self.assertIsNone(self.feed(200, 18, "dot"))
+    for ms in (250, 350, 400):
+      self.assertFalse(self.feed(ms, 18)["ready"])
+    self.assertTrue(self.feed(500, 18)["ready"])
+    for ms in (550, 650, 700, 801):
+      self.assertFalse(self.feed(ms, 18, start=550*MS)["ready"])
+    self.assertTrue(self.feed(850, 18, start=550*MS)["ready"])
+    self.assertFalse(self.feed(800, 18, start=550*MS)["ready"])
+
+  def test_short_candidate_stays_a_dot_and_expires(self):
+    radar, ui = RadarInterface(), pages.SpasMonitor()
+    for i in range(10):
+      event = cycle(i, left=1, slot=17, flag=2 if i < 6 else 1)
+      ui.observe_xy(radar.update(event))
+      if i >= 2:
+        self.assertEqual(ui.rear_markers(event.logMonoTime)[0], (pages.SectorCue(2.5, "dot"),))
+    self.assertEqual(ui.rear_markers(500*MS), ((), ()))
+
   def test_neutral_reversal_drop_and_expiry(self):
     self.assertIsNone(self.feed(0, 20)["stable"])
     self.feed(50, 19)
@@ -62,11 +92,12 @@ class TestLeftZone(unittest.TestCase):
       row = json.loads(payload)["rear_tracks"]["L"]
       if row:
         marker = ui.rear_markers(event.logMonoTime)[0][0]
-        self.assertEqual(marker.zone, "front" if i == 10 else "rear")
+        self.assertEqual(marker.state, "dot" if i < 6 else "bcw")
+        self.assertEqual(marker.zone, None if i < 6 else "front" if i == 10 else "rear")
         seen.append((row["t"], row["scan_x_est_m"], row["scan_y_est_m"], marker.zone))
     entries, zones = review(frames)
     self.assertEqual(entries, [])
-    self.assertEqual(seen, [(r["t"], r["scan_x"], r["scan_y"], r["stable"]) for r in zones])
+    self.assertEqual(seen, [(r["t"], r["scan_x"], r["scan_y"], r["stable"] if r["ready"] else None) for r in zones])
     self.assertEqual(ui.rear_markers(event.logMonoTime+TTL), ((), ()))
     self.assertIsNone(json.loads(radar.update(cycle(0, left=1)))["rear_tracks"]["L"])
     with self.assertRaises(ValueError):
@@ -89,15 +120,22 @@ class TestLeftZone(unittest.TestCase):
     self.assertIsNone(pages.sector_cue(row, 10)[0].zone)
 
   def test_calibration_filters(self):
-    samples = [(100*MS, 0, "bcw", 19, 300)]
+    samples = [(100*MS, 0, "bcw", 19, 300, True)]
     entry = (150*MS, 42)
     def result(x=1., confirmed=100*MS, delta=0):
       return compare(entry, samples, [((100+delta)*MS, x, 3.5)], {0: confirmed})
     self.assertEqual(result()["status"], "overlap")
+    for delta in (-15, 0, 15):
+      self.assertEqual(result(delta=delta)["time_gate"], "pass")
+    for delta in (-16, 16):
+      self.assertEqual(result(delta=delta)["time_gate"], "wide_skew")
     self.assertEqual((result()["dy"], result()["dy_plus_091"]), (-.5, .41))
     self.assertEqual(result(0)["status"], "near_zero")
     self.assertNotIn("dy", result(.2))
     self.assertEqual(result(delta=41)["status"], "unpaired")
     self.assertEqual(result(confirmed=120*MS)["status"], "unpaired")
-    samples.append((120*MS, 110*MS, "dot", 17, 300))
+    samples[0] = (100*MS, 0, "bcw", 19, 300, False)
+    self.assertEqual(result()["time_gate"], "short_track")
+    self.assertEqual(compare((105*MS, 42), samples, [(110*MS, 1., 3.5)], {0: 0})["status"], "unpaired")
+    samples.append((120*MS, 110*MS, "dot", 17, 300, False))
     self.assertEqual(result()["status"], "unpaired")

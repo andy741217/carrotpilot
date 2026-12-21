@@ -29,7 +29,9 @@ EV6_XY_V1.echo_1ea counts 32-byte 0x1EA transmit echoes on source 128 since moni
 
 Supply one drive in order. Both modes replay original CAN with the current tracker and V3 geometry, including logs without any research fields. The zone file records fresh BCW or follow samples before the C4 publication rate limit. Group by start, then compare observed and stable in time order. Ignore blank classifications when counting switches. The 250 ms switch delay and 250 ms sample expiry are independent.
 
-The comparisons file keeps one row per left front entry. The most recent track before entry must be younger than 250 ms and have already seen same-side BCW. Search back up to 600 ms within that track, starting no earlier than the first BCW observation. Use the latest scan with a quality-positive left front sample within 40 ms for the entry's front id8. dt_ms is front time minus scan time. The rear scan has no matching ID.
+The left C4 cue stays a dot until the first 250 ms rolling window with at least four distinct BCW or follow measurements spanning 180 ms or more. The ready flag stays true for the rest of that active track. Only fresh measurements advance acquisition. A held sample cannot promote itself. The switch timer runs in parallel. To replay C4, show the stable zone only when ready. The raw track state is preserved for analysis.
+
+The comparisons file keeps one row per left front entry. The most recent track before entry must be younger than 250 ms and have already seen same-side BCW. Search back up to 600 ms within that track, starting no earlier than the first BCW observation. Use the latest scan with a quality-positive left front sample within 40 ms for the entry's front id8. Exclude front samples after entry. dt_ms is front time minus scan time. The rear scan has no matching ID.
 
 - overlap marks a BCW or follow sample with front X above 0.2 m. This is only a timing match.
 - dot_only marks a sample after BCW follow ended. Keep it separate from active comparisons.
@@ -37,3 +39,5 @@ The comparisons file keeps one row per left front entry. The most recent track b
 - unpaired means no comparison qualified.
 
 dx and dy are scan minus front in metres. dy_plus_091 tests adding 0.91 m to the left scan Y offline. None of these differences are corrections to live coordinates. They include differences in timing, reflection points and potentially object identity.
+
+For comparisons, filter time_gate to pass. A pass requires overlap, a ready scan and at most 15 ms of absolute timestamp skew. The 15 ms bound is half a nominal 30 ms front sampling period. short_track and wide_skew retain raw values for inspection. Other statuses leave the field blank. This time filter does not establish target identity or calibrate the scan origin.

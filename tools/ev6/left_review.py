@@ -10,8 +10,9 @@ from openpilot.system.manager.ev6_research.radar_interface import scan_v2
 from openpilot.system.manager.ev6_research.rear_track import MS, TTL
 from openpilot.system.manager.ev6_research.sector_geometry import project_sector
 
-FIELDS = "entry_ns id8 status scan_ns state slot dt_ms scan_x scan_y front_x front_y dx dy dy_plus_091".split()
-ZONE_FIELDS = "start t state slot sample_raw scan_x scan_y observed stable pending_ms".split()
+FIELDS = "entry_ns id8 status scan_ns state slot dt_ms scan_x scan_y front_x front_y dx dy dy_plus_091 time_gate".split()
+ZONE_FIELDS = "start t state slot sample_raw scan_x scan_y observed stable pending_ms ready".split()
+MAX_SKEW_NS = 15 * MS
 
 
 def compare(entry, samples, front, confirmed):
@@ -28,11 +29,14 @@ def compare(entry, samples, front, confirmed):
   if start not in confirmed or confirmed[start] >= t:
     return result
   for i in range(end-1, -1, -1):
-    u, run, state, slot, raw = samples[i]
+    u, run, state, slot, raw, ready = samples[i]
     if run != start or u < confirmed[start] or t-u > 600*MS:
       break
     k = bisect_left(front, (u,))
-    v, fx, fy = min(front[max(0, k-1):k+1], key=lambda p: abs(p[0]-u))
+    nearby = [p for p in front[max(0, k-1):k+1] if p[0] <= t]
+    if not nearby:
+      continue
+    v, fx, fy = min(nearby, key=lambda p: abs(p[0]-u))
     if abs(v-u) > 40*MS:
       continue
     x, y = project_sector("L", slot, raw)
@@ -41,6 +45,8 @@ def compare(entry, samples, front, confirmed):
                   scan_x=round(x, 3), scan_y=round(y, 3), front_x=fx, front_y=fy)
     if fx > .2:
       result.update(dx=round(x-fx, 3), dy=round(y-fy, 3), dy_plus_091=round(y+.91-fy, 3))
+    if status == "overlap":
+      result["time_gate"] = "short_track" if not ready else "wide_skew" if abs(v-u) > MAX_SKEW_NS else "pass"
     break
   return result
 
@@ -63,8 +69,8 @@ def review(frames):
         continue
       if row["state"] == "bcw":
         confirmed.setdefault(row["start"], t)
-      samples.append((t, row["start"], row["state"], row["slot"], row["sample_raw"]))
       zone = h.left_zone.snapshot(t, row)
+      samples.append((t, row["start"], row["state"], row["slot"], row["sample_raw"], bool(zone and zone["ready"])))
       if zone:
         x, y = project_sector("L", row["slot"], row["sample_raw"])
         timeline.append(dict(start=row["start"], state=row["state"], slot=row["slot"], sample_raw=row["sample_raw"],

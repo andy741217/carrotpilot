@@ -32,8 +32,10 @@ class TestRearTrack(unittest.TestCase):
       self.assertFalse(r)
       if i < 2:
         self.assertFalse(l)
+      elif i < 6:
+        self.assertEqual(l, (pages.SectorCue(2.5, "dot"),))
       else:
-        self.assertEqual(l, (pages.SectorCue(2.5, "bcw" if i == 2 else "follow", "front"),))
+        self.assertEqual(l, (pages.SectorCue(2.5, "follow", "front"),))
     self.assertTrue(ui.rear_markers(event.logMonoTime+TTL-1)[0])
     self.assertFalse(ui.rear_markers(event.logMonoTime+TTL)[0])
 
