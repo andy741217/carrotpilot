@@ -59,3 +59,29 @@ class TestHandoff(unittest.TestCase):
         bits = (35 << 24) | (key << 44) | (pos << 64) | (1976 << 78) | (2030 << 91)
         h.observe(i*30*MS, 1, 0x180, bits.to_bytes(32, "little"))
     self.assertEqual([(e["object_id"], e["id8"]) for e in h.events], [(114, 242)])
+
+  def test_adjacent_pairs(self):
+    for flag, gap, bcw in ((2, 0, True), (1, 0, True), (2, 100, True), (2, 0, False)):
+      h = Handoff()
+      if bcw:
+        h.observe(0, 0, 0x1ba, bytes([0, 0, 0, 64]) + bytes(20))
+      for i in range(10):
+        t = (50*i + (gap if i >= 5 else 0))*MS
+        samples = [(8000, 13, 0)]*35
+        samples[3] = (110, 4, 1)
+        j = 6 + 2*i
+        samples[j:j+2] = [(250, 4, flag), (270, 4, 2)]
+        for k in range(5):
+          h.record_scan(t, "L", k+2, samples[7*k:7*k+7])
+      self.assertEqual(h.history["L"][-1][1], 17)
+      if gap or flag != 2:
+        self.assertFalse(h.pending)
+        continue
+      hit = h.pending["L"]
+      self.assertEqual(hit[2][0], (20, 250))
+      self.assertEqual(hit[1], bcw)
+      self.assertFalse(h.link_pair(dict(t=t+251*MS), hit))
+      for delta in (-50, 50):
+        e = dict(t=t-delta*MS)
+        self.assertTrue(h.link_pair(e, hit))
+        self.assertEqual(e["pair_ms"], delta)

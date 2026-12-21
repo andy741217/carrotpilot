@@ -12,6 +12,9 @@ class Handoff:
     self.entry = SideEntry()
     self.entry.short_motion = True
     self.bcw = {}
+    self.last_bcw = {}
+    self.chains = {s: deque(maxlen=10) for s in "LR"}
+    self.pending = {}
     self.runs = {s: deque(maxlen=5) for s in "LR"}
     self.last_run = {}
     self.groups = {s: {} for s in "LR"}
@@ -23,12 +26,49 @@ class Handoff:
     if not 2 <= group <= 6:
       return
     groups = self.groups[side]
-    groups[group] = t, min(((v, group*7+j) for j, (v, code, _) in enumerate(scan)
-                            if 100 <= v < 8000 and code != 13), default=(8000, -1))
+    groups[group] = t, scan
     if len(groups) == 5 and t - min(u for u, _ in groups.values()) <= 25 * MS:
-      raw, slot = min(pair for _, pair in groups.values())
+      samples = [sample for g in range(2, 7) for sample in groups[g][1]]
+      raw, slot = min(((v, j) for j, (v, code, _) in enumerate(samples, 14)
+                       if 100 <= v < 8000 and code != 13), default=(8000, -1))
       self.history[side].append((t, slot, raw))
       groups.clear()
+      self.record_pairs(t, side, samples)
+
+  @staticmethod
+  def link_pair(event, hit):
+    t, bcw, trace = hit
+    delta = t - event["t"]
+    if abs(delta) <= 250 * MS and "pair_ms" not in event:
+      event.update(pair_ms=round(delta / MS), pair_bcw=bcw, pair_trace=trace)
+      return True
+    return False
+
+  def record_pairs(self, t, side, samples):
+    chain = self.chains[side]
+    valid = {j: v for j, (v, code, flag) in enumerate(samples, 14)
+             if 100 <= v <= 1000 and code != 13 and flag == 2}
+    best = min(((v, j) for j, v in valid.items()
+                if any(k in valid and abs(valid[k]-v) <= 75 for k in (j-1, j+1))), default=None)
+    if best is None:
+      chain.clear()
+      return
+    raw, slot = best
+    if chain:
+      u, j, v = chain[-1]
+      if not (0 < t-u <= 85 * MS and 0 <= slot-j <= 7 and abs(raw-v) <= 100):
+        chain.clear()
+    chain.append((t, slot, raw))
+    if len(chain) == 10 and slot - chain[0][1] >= 10:
+      stamp = self.last_bcw.get(side)
+      active = stamp is not None and 0 <= t-stamp <= 2000 * MS
+      hit = t, active, [(j, v) for _, j, v in chain]
+      for event in reversed(self.events):
+        if event["side"] == side:
+          if self.link_pair(event, hit):
+            return
+          break
+      self.pending[side] = hit
 
   def sweep(self, side, start, end):
     rows = [(t, slot, raw) for t, slot, raw in self.history[side] if start <= t <= end]
@@ -68,7 +108,7 @@ class Handoff:
       flags = next(decode(bus, address, data))
       for side, key in (("L", "left"), ("R", "right")):
         if flags[key] in (1, 2):
-          self.bcw[side] = t
+          self.bcw[side] = self.last_bcw[side] = t
         else:
           self.bcw.pop(side, None)
           self.runs[side].clear()
@@ -88,6 +128,8 @@ class Handoff:
         if run and 0 <= t - run[0] <= 2000 * MS:
           e["sweep"], e["sweep_ok"] = self.sweep(side, run[0], t)
           e.update(prior_ms=round((t-run[0])/MS), range_m=run[1]/100, slot=run[2])
+        if side in self.pending:
+          self.link_pair(e, self.pending.pop(side))
         self.events.append(e)
     elif bus == 128 and address == 0x1ea and len(data) == 32:
       # ECAN transmit echo only. Does not prove that the cluster displayed the target.
