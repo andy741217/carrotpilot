@@ -2,6 +2,7 @@
 import json
 import os
 import struct
+from openpilot.system.manager.ev6_research.handoff import Handoff, NEAR
 
 SERVICE = "customReservedRawData0"
 TAG = "EV6_XY_V1"
@@ -21,6 +22,7 @@ def scan_v2(data):
 class RadarInterface:
   def __init__(self):
     self.rows = {}
+    self.handoff = Handoff()
     self.last = None
 
   def update(self, event):
@@ -29,13 +31,18 @@ class RadarInterface:
     t = event.logMonoTime
     if self.last is not None and t < self.last:
       self.rows.clear()
+      self.handoff = Handoff()
       self.last = None
     changed = False
     for frame in event.can:
       a = frame.address
+      if a in (0x1ba, 0x1ea) or 0x180 <= a <= 0x184:
+        self.handoff.observe(t, frame.src, a, frame.dat)
       if frame.src != 1 or a not in SIDES or len(frame.dat) != 32:
         continue
       scan = scan_v2(frame.dat)
+      if a in NEAR:
+        self.handoff.sector(t, NEAR[a], scan)
       # Legacy XY overlaps the second V2 record. Do not treat these as independent detections.
       raw, code, _ = scan[1]
       word = raw | (code << 16)
@@ -53,7 +60,7 @@ class RadarInterface:
       return None
     self.last = t
     rows = [r for r in self.rows.values() if 0 <= t - r["t"] < TTL]
-    return json.dumps(dict(schema=TAG, rows=rows), separators=(",", ":")).encode()
+    return json.dumps(dict(schema=TAG, rows=rows, handoff_v2=self.handoff.recent(t)), separators=(",", ":")).encode()
 
 
 def read_snapshot(payload):
