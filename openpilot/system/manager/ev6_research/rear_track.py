@@ -9,9 +9,9 @@ PROGRESS_TTL = 450 * MS
 FOLLOW_LIMIT = 1200 * MS
 
 
-def paired_returns(samples):
-  """One cycle of sectors 14..48. Keep both members of each plausible pair."""
-  valid = {j: v for j, (v, code, flag) in enumerate(samples, 14)
+def paired_returns(samples, start_sector=14):
+  """One cycle of sectors start_sector.. . Keep both members of each plausible pair."""
+  valid = {j: v for j, (v, code, flag) in enumerate(samples, start_sector)
            if 100 <= v <= 1000 and code != 13 and flag == 2}
   return [(v, j) for j, v in valid.items()
           if any(k in valid and abs(valid[k]-v) <= 75 for k in (j-1, j+1))]

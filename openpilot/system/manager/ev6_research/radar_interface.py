@@ -77,7 +77,10 @@ class RadarInterface:
           row.update(scan_x_est_m=round(xy[0], 3), scan_y_est_m=round(xy[1], 3))
         if side == "L":
           row["scan_zone"] = self.handoff.left_zone.snapshot(t, row)
-    return json.dumps(dict(schema=TAG, rows=rows, rear_tracks=tracks, echo_1ea=self.handoff.echo_counts,
+    bcw_sides = {side: stamp is not None and 0 <= t - stamp < 150_000_000
+                 for side, stamp in ((side, self.handoff.bcw.get(side)) for side in ("L", "R"))}
+    return json.dumps(dict(schema=TAG, rows=rows, rear_tracks=tracks, bcw_sides=bcw_sides,
+                           echo_1ea=self.handoff.echo_counts,
                            handoff_v2=self.handoff.recent(t)), separators=(",", ":")).encode()
 
 
@@ -104,32 +107,70 @@ def read_display(payload):
     return {}, {}, {}
 
 
-def rear_cluster_points(tracks):
-  """BCW-confirmed rear-scan tracks as OEM cluster LR/RR candidate points.
+# Provisional cluster calibration: scan reflections sit ~0.5 m closer to ego
+# than the corner-object centre the cluster icon is scaled for.
+CLUSTER_CAL_M = 0.5
+# BCW-only provisional position (scan origin frame, before calibration): the
+# OEM blind-spot warning confirms a vehicle rear-side seconds before the
+# scan tracker can seed (far flag=2 returns are intermittent bursts above
+# the seed raw cap), so show it at a nominal adjacent-lane rear position
+# until the scan track takes over.
+BCW_NOMINAL_X_M = -4.0
+BCW_NOMINAL_Y_M = 2.8
 
-  Only state bcw/follow, rear of the scan origin, within the LR/RR field
-  ranges (distance <= 25.5 m, lateral 1.4-6.3 m). Malformed tracks are
-  skipped; this never raises on payload-shaped input.
+
+def _cluster_point(track_id, x, y):
+  # Deadband around the origin: hold the rear slot until clearly side-front,
+  # so the icon does not flicker LR<->LF as x crosses zero.
+  if -0.2 <= x <= 0.2:
+    x = -0.2
+  x = max(-25.5, min(x + (CLUSTER_CAL_M if x > 0 else -CLUSTER_CAL_M), 15.0))
+  y = math.copysign(min(abs(y) + CLUSTER_CAL_M, 6.3), y)
+  return SimpleNamespace(measured=True, trackId=track_id, radarSource="rearScan", dRel=x, yRel=y)
+
+
+def rear_cluster_points(tracks, bcw_sides=None):
+  """BCW-confirmed rear-scan tracks as OEM cluster quadrant candidate points.
+
+  State bcw/follow tracks pass front (x up to 15 m, for LF/RF handoff as the
+  vehicle passes) and rear (x down to -25.5 m, LR/RR); lateral 1.4-6.3 m.
+  A side with fresh BCW but no usable track gets a nominal rear point so the
+  cluster shows the vehicle for the whole BCW period, not only the last
+  second before it reaches the side. Malformed input is skipped; this never
+  raises on payload-shaped input.
   """
-  points = []
   if not isinstance(tracks, dict):
-    return ()
+    tracks = {}
+  if not isinstance(bcw_sides, dict):
+    bcw_sides = {}
+  points = []
   for side, track_id in (("L", 2000), ("R", 2001)):
     row = tracks.get(side)
-    if not isinstance(row, dict) or row.get("state") not in ("bcw", "follow"):
-      continue
-    x, y = row.get("scan_x_est_m"), row.get("scan_y_est_m")
-    if type(x) not in (int, float) or type(y) not in (int, float):
-      continue
-    x, y = float(x), float(y)
-    if not math.isfinite(x) or not math.isfinite(y):
-      continue
-    if not -25.5 <= x < -0.2 or not 1.4 <= abs(y) <= 6.3:
-      continue
-    if (side == "L") != (y > 0):
-      continue
-    points.append(SimpleNamespace(measured=True, trackId=track_id, radarSource="rearScan", dRel=x, yRel=y))
+    point = None
+    if isinstance(row, dict) and row.get("state") in ("bcw", "follow"):
+      x, y = row.get("scan_x_est_m"), row.get("scan_y_est_m")
+      if type(x) in (int, float) and type(y) in (int, float):
+        x, y = float(x), float(y)
+        if (math.isfinite(x) and math.isfinite(y) and -25.5 <= x <= 15.0
+            and 1.4 <= abs(y) <= 6.3 and (side == "L") == (y > 0)):
+          point = _cluster_point(track_id, x, y)
+    if point is None and bcw_sides.get(side) is True:
+      point = _cluster_point(track_id, BCW_NOMINAL_X_M,
+                             BCW_NOMINAL_Y_M if side == "L" else -BCW_NOMINAL_Y_M)
+    if point is not None:
+      points.append(point)
   return tuple(points)
+
+
+def read_rear_cluster(payload):
+  """Cluster points from one EV6_XY_V1 payload; () on any malformed input."""
+  try:
+    doc = json.loads(payload)
+    if not isinstance(doc, dict) or doc.get("schema") != TAG:
+      return ()
+    return rear_cluster_points(doc.get("rear_tracks"), doc.get("bcw_sides"))
+  except (TypeError, ValueError, KeyError, AttributeError, OverflowError, RecursionError):
+    return ()
 
 
 def read_snapshot(payload):

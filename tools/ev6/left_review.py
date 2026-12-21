@@ -62,7 +62,7 @@ def review(frames):
     if t < previous:
       raise ValueError("Use one drive in timestamp order")
     previous = t
-    if bus == 1 and 0x272 <= addr <= 0x276 and len(data) == 32:
+    if bus == 1 and 0x270 <= addr <= 0x276 and len(data) == 32:
       h.record_scan(t, "L", addr-0x270, scan_v2(data))
       row = h.tracks["L"].snapshot(t, h.bcw.get("L"))
       if not row or row["t"] != t or (samples and samples[-1][0] == t):

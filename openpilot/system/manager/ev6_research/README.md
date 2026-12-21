@@ -39,9 +39,9 @@ RX 為 Bus 1 過去 250 ms 收到的不同 32-byte ID 數量。三組分別是 0
 
 - Bus 1 的 0x270–277、0x288–28F 分別暫列左、右。每側 56 區。ev6_scan_v2.dbc 描述 16 個訊息各 7 筆 RANGE_EST、CODE、FLAG。方向、角度、物件身分仍待校準。舊 XY 投影使用重疊的位元，僅供舊紀錄對照。
 - Bus 0 的 0x1BA 只接受同側狀態 1、2，時效 150 ms。ev6_rear_status.dbc 摘錄 Carrot opendbc 4c383ff 的 BCW 及 0x1EA 後方欄位。距離上限按位元寬度計算。分開觀察來源 2 與 128，後者是本機發送回送。此 DBC 僅供解碼，無完整控制欄位。
-- 14–48 區需在 25 ms 內收齊。相鄰兩筆需要 FLAG=2、CODE 非 13、估距 1–10 m 且相差不超過 0.75 m。在 14–24 區、6.3 m 內選最近的一筆起始。至少三次觀測且橫跨 60 ms 才顯示。每次在前次分區 −3 至 +7、距離差 1 m 內選最近回波，顯示最近三次距離中位數。
+- 0–48 區需在 25 ms 內收齊（包含後方 0–13 區）。相鄰兩筆需要 FLAG=2、CODE 非 13、估距 1–10 m 且相差不超過 0.75 m。在 0–24 區、6.3 m 內選最近的一筆起始。至少三次觀測且橫跨 60 ms 才顯示。每次在前次分區 −3 至 +7、距離差 1 m 內選最近回波，顯示最近三次距離中位數。
 - BCW 解除後，若仍有新回波，每 450 ms 內需有分區前進至少兩格或估距變化至少 0.25 m 才延長框線，最多延續 1.2 秒，再退回橘點。最後一次匹配滿 250 ms 即消失。前方同側新進入事件會清除已推進至第 28 區以上的近期提示。這些都是顯示用假設。
-- rlog 的 customReservedRawData0 內 EV6_XY_V1.rear_tracks 包含 L、R。空值表示未達門檻。t 和 start 是觀測與起始時間（ns），slot 是最近分區，raw 是中位數（暫按 cm），state 是 dot、bcw 或 follow。供 C4 與回放使用，未寫入 radarTracks 或車輛控制。例外：state 為 bcw/follow 且座標在 LR/RR 範圍內時，card 會把候選交給 opendbc，只填原廠儀表 0x1EA 仍為空的 LR/RR 格（相機與前角物件優先），dot 狀態不填。
+- rlog 的 customReservedRawData0 內 EV6_XY_V1.rear_tracks 包含 L、R。空值表示未達門檻。t 和 start 是觀測與起始時間（ns），slot 是最近分區，raw 是中位數（暫按 cm），state 是 dot、bcw 或 follow。供 C4 與回放使用，未寫入 radarTracks 或車輛控制。例外：state 為 bcw/follow 時，card 會把候選交給 opendbc，只填原廠儀表 0x1EA 仍為空的格（相機與前角物件優先）：後方填 LR/RR、車到側前方（x>0.2）改填 LF/RF 交接，dot 狀態不填。座標另加暫定校準：縱向與橫向各往外 0.5 m（橫向 clamp 6.3 m）。BCW 已亮但 scan track 尚未取得時（遠處 FLAG=2 回波是間歇 burst、raw 超過 seed 上限，rlog 實測晚約 6 秒），payload 的 bcw_sides 會讓 card 先以名義位置（x=−4 m、橫向 2.8 m，校準後 −4.5／3.3 m）填 LR/RR，track 取得後自動接手；C4 顯示不因此改變。
 
 ## V3 分區幾何與座標紀錄
 
@@ -56,7 +56,7 @@ ev6_scan_v3.dbc 是獨立的讀取用檔案，包含 16 個掃描訊息與 0x1BA
 
 θ = (j − 19.5) × 2.5°，由側向朝前量。每格的 DBC 註解列出 X 中心或角度。三角換算由 sector_geometry.py 處理。這個模型修正 V2 將所有讀數解釋為徑向距離的做法。C4 保留原本的中位數顯示，過渡時三筆讀數可能跨越兩段。
 
-新紀錄中 EV6_XY_V1.rear_tracks 每側新增 sample_raw、scan_x_est_m、scan_y_est_m，取自同次掃描的原始值及分區。raw 仍是 C4 三筆中位數。請勿把 raw 與當前分區混算。歷史資料請由 can 回放。新欄位不改變追蹤門檻、radarTracks 或車輛控制；scan_x_est_m/scan_y_est_m 另供上述原廠儀表 LR/RR 填值使用。
+新紀錄中 EV6_XY_V1.rear_tracks 每側新增 sample_raw、scan_x_est_m、scan_y_est_m，取自同次掃描的原始值及分區。raw 仍是 C4 三筆中位數。請勿把 raw 與當前分區混算。歷史資料請由 can 回放。新欄位不改變追蹤門檻、radarTracks 或車輛控制；scan_x_est_m/scan_y_est_m 另供上述原廠儀表四格填值使用。
 
 ### 左側紫框的分區切換
 

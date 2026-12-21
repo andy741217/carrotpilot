@@ -40,7 +40,7 @@ class TestHandoff(unittest.TestCase):
   def test_sweep_requires_complete_cycles(self):
     h = Handoff()
     for i in range(6):
-      for g in range(2, 7):
+      for g in range(7):
         scan = [(8000, 13, 1)] * 7
         slot = 20 + i*3
         if g == slot // 7:
@@ -67,12 +67,12 @@ class TestHandoff(unittest.TestCase):
         h.observe(0, 0, 0x1ba, bytes([0, 0, 0, 64]) + bytes(20))
       for i in range(10):
         t = (50*i + (gap if i >= 5 else 0))*MS
-        samples = [(8000, 13, 0)]*35
-        samples[3] = (110, 4, 1)
-        j = 6 + 2*i
+        samples = [(8000, 13, 0)]*49
+        samples[17] = (110, 4, 1)
+        j = 20 + 2*i
         samples[j:j+2] = [(250, 4, flag), (270, 4, 2)]
-        for k in range(5):
-          h.record_scan(t, "L", k+2, samples[7*k:7*k+7])
+        for k in range(7):
+          h.record_scan(t, "L", k, samples[7*k:7*k+7])
       self.assertEqual(h.history["L"][-1][1], 17)
       if gap or flag != 2:
         self.assertFalse(h.pending)

@@ -35,7 +35,7 @@ class TestSectorGeometry(unittest.TestCase):
     radar = RadarInterface()
     for i in range(3):
       event = cycle(i, left=1, slot=18)
-      frame = event.can[1]
+      frame = event.can[3]  # group 2 frame (sectors 14-20)
       data = bytearray(frame.dat)
       for offset in (20, 24):
         struct.pack_into("<H", data, offset, 250+10*i)

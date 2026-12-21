@@ -11,7 +11,7 @@ from tools.ev6.test_radar_pages import pages
 def cycle(i, left=0, right=0, base=0x270, flag=2, skip=None, slot=20, bus=1):
   bcw = Obj(address=0x1ba, src=0, dat=bytes([0, 0, 0, left << 6, right])+bytes(19))
   frames = [bcw]
-  for group in range(2, 7):
+  for group in range(7):
     data = bytearray(32)
     for j, offset in enumerate((3, 8, 12, 16, 20, 24, 28)):
       sector = group*7+j
@@ -38,6 +38,18 @@ class TestRearTrack(unittest.TestCase):
         self.assertEqual(l, (pages.SectorCue(2.5, "follow", "front"),))
     self.assertTrue(ui.rear_markers(event.logMonoTime+TTL-1)[0])
     self.assertFalse(ui.rear_markers(event.logMonoTime+TTL)[0])
+
+  def test_rear_sector_seed(self):
+    # Sectors 0-13 (groups 0-1) seed a track directly behind, before side entry.
+    radar = RadarInterface()
+    payload = None
+    for i in range(4):
+      payload = radar.update(cycle(i, left=1, slot=8+i))
+    doc = json.loads(payload)
+    self.assertEqual(doc["rear_tracks"]["L"]["state"], "bcw")
+    self.assertLess(doc["rear_tracks"]["L"]["slot"], 14)
+    self.assertTrue(doc["bcw_sides"]["L"])
+    self.assertFalse(doc["bcw_sides"]["R"])
 
   def test_side_and_quality(self):
     for kwargs, expected in ((dict(left=1), "dot"), (dict(right=2), "bcw"), (dict(right=3), "dot"),

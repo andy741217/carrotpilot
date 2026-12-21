@@ -27,13 +27,15 @@ class Handoff:
 
   def record_scan(self, t, side, group, scan):
     # Pool complete cycles only. The minimum can change reflectors between sectors.
-    if not 2 <= group <= 6:
+    # Groups 0-6 cover sectors 0-48, including the rear sectors 0-13 so a
+    # candidate directly behind can seed before it reaches the side sectors.
+    if not 0 <= group <= 6:
       return
     groups = self.groups[side]
     groups[group] = t, scan
-    if len(groups) == 5 and t - min(u for u, _ in groups.values()) <= 25 * MS:
-      samples = [sample for g in range(2, 7) for sample in groups[g][1]]
-      raw, slot = min(((v, j) for j, (v, code, _) in enumerate(samples, 14)
+    if len(groups) == 7 and t - min(u for u, _ in groups.values()) <= 25 * MS:
+      samples = [sample for g in range(7) for sample in groups[g][1]]
+      raw, slot = min(((v, j) for j, (v, code, _) in enumerate(samples)
                        if 100 <= v < 8000 and code != 13), default=(8000, -1))
       self.history[side].append((t, slot, raw))
       groups.clear()
@@ -50,7 +52,7 @@ class Handoff:
 
   def record_pairs(self, t, side, samples):
     chain = self.chains[side]
-    pairs = paired_returns(samples)
+    pairs = paired_returns(samples, 0)
     self.tracks[side].update(t, pairs, self.bcw.get(side))
     if side == "L":
       self.left_zone.observe(self.tracks[side].snapshot(t, self.bcw.get(side)))

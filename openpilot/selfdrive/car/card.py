@@ -23,7 +23,7 @@ from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
-from openpilot.system.manager.ev6_research.radar_interface import read_display, rear_cluster_points
+from openpilot.system.manager.ev6_research.radar_interface import read_rear_cluster
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 
 REPLAY = "REPLAY" in os.environ
@@ -209,8 +209,7 @@ class Car:
 
     if self.CP.carFingerprint == "KIA_EV6" and self.sm.updated['customReservedRawData0']:
       try:
-        _, _, rear_tracks = read_display(self.sm['customReservedRawData0'])
-        self.ev6_rear_cluster_points = (time.monotonic(), rear_cluster_points(rear_tracks))
+        self.ev6_rear_cluster_points = (time.monotonic(), read_rear_cluster(self.sm['customReservedRawData0']))
       except Exception:
         self.ev6_rear_cluster_points = (0.0, ())
 
