@@ -218,7 +218,9 @@ class RadarD:
       self.v_ego_hist.append(self.v_ego)
       self.last_v_ego_frame = sm.recv_frame['carState']
 
-    ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points}
+    # Rear/display tracks (dRel < 0, e.g. synthesized rearScan points) are
+    # for the UI only: they must never enter lead selection.
+    ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points if pt.dRel >= 0}
 
     # *** remove missing points from meta data ***
     for ids in list(self.tracks.keys()):

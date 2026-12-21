@@ -23,7 +23,7 @@ from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
-from openpilot.system.manager.ev6_research.radar_interface import CornerClusterSmoother, RearClusterSmoother, read_rear_cluster
+from openpilot.system.manager.ev6_research.radar_interface import CornerClusterSmoother, RearClusterSmoother, read_rear_cluster, rear_radar_track_points
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 
 REPLAY = "REPLAY" in os.environ
@@ -247,6 +247,30 @@ class Car:
       corner_points = corner_smoother.output(now) if corner_smoother is not None else ()
       points = getattr(self, "ev6_other_radar_points", ()) + corner_points + rear_points
       self.CI.CS.ev6_cluster_radar_snapshot = (now, points)
+
+      # Publish real rear-scan tracks (never the BCW nominal point) in
+      # radarTracks so the C4 UI shows the approaching rear vehicle.
+      # radard ignores dRel < 0 points, so rear tracks cannot become a
+      # lead; a passing vehicle entering the front quadrant is an
+      # adjacent-lane point like the existing corner objects.
+      if RD is not None and not RD.errors.canError:
+        try:
+          injected = []
+          for point in rear_radar_track_points(rear_points):
+            pt = structs.RadarData.RadarPoint()
+            pt.trackId = point.trackId
+            pt.dRel = point.dRel
+            pt.yRel = point.yRel
+            pt.vRel = point.vRel
+            pt.yvRel = 0.0
+            pt.measured = True
+            pt.radarSource = "rearScan"
+            injected.append(pt)
+          if injected:
+            RD.points = list(RD.points) + injected
+            RD.displayPoints = list(RD.displayPoints) + injected
+        except Exception:
+          pass
 
     can_rcv_valid = len(can_strs) > 0
 

@@ -335,12 +335,30 @@ class RearClusterSmoother:
       x = max(-25.5, min(x, 15.0))
       y = math.copysign(min(abs(state["y"]), 6.3), state["y"])
       out.append(SimpleNamespace(measured=True, trackId=track_id, radarSource="rearScan",
-                                 dRel=x, yRel=y, nominal=state["nominal"]))
+                                 dRel=x, yRel=y, vRel=state["vx"], yvRel=0.0,
+                                 nominal=state["nominal"]))
     # Drop expired sides so a returning point starts fresh.
     for track_id in [tid for tid, s in self._state.items()
                      if t - s["t_meas"] > self._hold_limit(s, t)]:
       del self._state[track_id]
     return tuple(out)
+
+
+def rear_radar_track_points(rear_points):
+  """Smoothed rearScan points safe to publish as radarTracks.
+
+  Only real scan-track-derived points: the BCW nominal point is display
+  fiction for the OEM cluster and must not enter radarTracks/radard.
+  """
+  out = []
+  for point in rear_points or ():
+    if getattr(point, "nominal", False):
+      continue
+    x, y, vx = point.dRel, point.yRel, getattr(point, "vRel", 0.0)
+    if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(vx)):
+      continue
+    out.append(point)
+  return tuple(out)
 
 
 CORNER_SOURCES = ("corner180", "corner235", "corner430")

@@ -78,3 +78,5 @@ ev6_scan_v3.dbc 是獨立的讀取用檔案，包含 16 個掃描訊息與 0x1BA
 scan_xy.csv 列出可解讀的所有分區，不代表車輛數。geometry.csv 只以 FLAG=1 作為背景回波候選，對照 0xA0 四輪平均速度。strip 比較車行進 0.5、1、1.5、2 m 後，相近讀值最常移動多少格。fan 比較每格相鄰掃描讀值減少量除以本車行進距離的眾數與 sin θ。votes 為參與統計的樣本數，樣本會重疊。這兩種檢查可測相對幾何，無法證明 FLAG=2 的分類、座標絕對偏移或與前角雷達共用物件身分。
 
 corner 雷達物件（corner180/235/430）同樣以 XY＋相對速度連續顯示（CornerClusterSmoother）：vx 取 radar point 的 vRel 並與 XY 微分估計融合，card 每圈以 vx 外推；超車時被超車輛順順往後退、經側邊進 LR/RR 後格顯示到離開範圍，旁邊首次出現的物件先偏移 2 m 再融合進位（漸入不 pop-in）；量測中斷時移動中物件外推 hold 最多 1.0 秒、慢速 0.3 秒後移除。opendbc 填值規則不變（相機格不覆蓋、後掃描近 5 m 以上勝出），不需 bump。
+
+後掃描合成 track（trackId 2000/2001、radarSource rearScan、XY＋估計 vRel）另外注入 radarTracks 的 points/displayPoints 供 C4 顯示；BCW 名義點是儀表顯示用的假位置，不注入。radard 忽略 dRel < 0 的點，後方 track 不會成為 leadOne/leadTwo、不影響縱向控制；車通過到側前方後與既有 corner 相鄰車道點同級。需要 opendbc RadarSource 新增 rearScan enum，bump 前注入會被 card 的例外保護跳過（僅不顯示，不影響其他功能）。

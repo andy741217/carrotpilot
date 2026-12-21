@@ -4,7 +4,8 @@ import unittest
 from types import SimpleNamespace
 
 from openpilot.system.manager.ev6_research.radar_interface import (
-  CornerClusterSmoother, RearClusterSmoother, read_display, read_rear_cluster, rear_cluster_points)
+  CornerClusterSmoother, RearClusterSmoother, read_display, read_rear_cluster, rear_cluster_points,
+  rear_radar_track_points)
 
 
 def track(state="bcw", x=-3.0, y=3.6, **extra):
@@ -336,6 +337,29 @@ class TestCornerClusterSmoother(unittest.TestCase):
     by_id = {p.trackId: p.dRel for p in pts}
     self.assertLess(by_id[2401], 0)
     self.assertGreater(by_id[2402], 0)
+
+
+class TestRearRadarTrackPoints(unittest.TestCase):
+  def test_nominal_excluded_track_included_with_vrel(self):
+    # BCW nominal point is cluster display fiction: never published as a
+    # radar track. A real scan track is, carrying estimated vRel.
+    smoother = RearClusterSmoother()
+    nominal = rear_cluster_points({}, {"L": True})
+    smoother.update(nominal, 0.0)
+    self.assertEqual(rear_radar_track_points(smoother.output(0.0)), ())
+    for i in range(1, 30):
+      pts = smoother.update(rear_cluster_points({"L": track(x=-4.0 + 0.08 * i)}), 0.04 * i)
+    published = rear_radar_track_points(pts)
+    self.assertEqual(len(published), 1)
+    self.assertEqual((published[0].trackId, published[0].radarSource), (2000, "rearScan"))
+    self.assertGreater(published[0].vRel, 0.5)  # closing from behind
+    self.assertLess(published[0].dRel, 0)
+
+  def test_malformed_filtered(self):
+    bad = [SimpleNamespace(nominal=False, dRel=float("nan"), yRel=3.0, vRel=1.0),
+           SimpleNamespace(nominal=True, dRel=-4.0, yRel=3.0, vRel=1.0)]
+    self.assertEqual(rear_radar_track_points(bad), ())
+    self.assertEqual(rear_radar_track_points(None), ())
 
 
 if __name__ == "__main__":
