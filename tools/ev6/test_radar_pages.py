@@ -137,5 +137,18 @@ class TestSpasMonitor(unittest.TestCase):
       frames = [Obj(address=a, src=1, dat=bytes([0 if a < 0x288 else 255])*32) for a in monitor.sector_ids]
       frames.extend([Obj(address=0x270, src=0, dat=bytes(32)), Obj(address=0x270, src=1, dat=b"")])
       monitor.observe(Obj(valid=True, logMonoTime=i*50_000_000, can=frames))
-    self.assertEqual(monitor.samples(1_490_000_000)[4:], ("100%", "0%"))
-    self.assertEqual(monitor.samples(1_700_000_000)[4:], ("--", "--"))
+    self.assertEqual(monitor.samples(1_490_000_000)[4:6], ("100%", "0%"))
+    self.assertEqual(monitor.samples(1_700_000_000)[4:6], ("--", "--"))
+
+  def test_xy_experiment(self):
+    monitor = pages.SpasMonitor()
+    def send(a, raw, bus=1):
+      frame = Obj(address=a, src=bus, dat=(raw << 64).to_bytes(32, "little"))
+      monitor.observe(Obj(valid=True, logMonoTime=100, can=[frame]))
+    send(0x270, 135 | (4095 << 11))
+    send(0x288, 600 | (70 << 11))
+    send(0x270, 0, 0)
+    self.assertEqual(monitor.samples(101)[6:], ((13.5, -0.05), (60, 3.5)))
+    send(0x288, 1856 | (419 << 11))
+    self.assertIsNone(monitor.samples(101)[7])
+    self.assertEqual(monitor.samples(250000100)[6:], (None, None))

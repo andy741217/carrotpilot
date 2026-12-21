@@ -135,7 +135,8 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line):
   x, y, w, h = map(int, (rect.x, rect.y, rect.width, rect.height))
   cx = x + w // 2
   top, bottom = y + 50, y + h - 57
-  origin = bottom - 50
+  inset = min(100, max(32, (h - 215) // 2))
+  origin = bottom - 50 - inset
   sy, sx = (origin - top) / 60, (w - 48) / 18
   muted = rl.Color(158, 182, 205, 255)
   tracks = [(p, rl.Color(*COLORS.get(str(p.radarSource), (220, 220, 220)), 255)) for p in points]
@@ -187,6 +188,23 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line):
          rl.BLACK if active else muted, 12)
   # Diagnostic percentages only. Keep separate from the metric plot and BCW.
   text(f"EXP L270 {samples[4]}   R288 {samples[5]}", x + 7, origin + 30, muted, 12)
+  if inset >= 32:
+    # Independent test panel. Assign sides by CAN ID, never publish radar tracks.
+    start = origin + 48
+    line((x + 7, start), (x + w - 7, start))
+    line((cx, start), (cx, bottom - 14))
+    for side, point, color in ((-1, samples[6], rl.Color(211, 150, 255, 255)), (1, samples[7], BLUE)):
+      label = "--"
+      if point is not None:
+        d, lat = point
+        px = cx + side * round(6 + abs(lat) / 25 * (w / 2 - 20))
+        py = start + 5 + round(d / 60 * (inset - 21))
+        for dx in (-4, 4):
+          for dy in (-4, 4):
+            line((px + dx, py), (px, py + dy), color)
+        label = f"{d:.1f}/{lat:+.1f}"
+      text(label, x + 5 if side < 0 else cx + 18, bottom - 13, color, 10)
+    text("TEST", cx - 15, bottom - 13, AMBER, 11)
   line((x + 7, bottom), (x + w - 7, bottom))
   text(f"L {side_speed(points, 1)}", x + 7, bottom + 4, BLUE, 13)
   text("Vx m/s", cx - 22, bottom + 4, muted, 12)
