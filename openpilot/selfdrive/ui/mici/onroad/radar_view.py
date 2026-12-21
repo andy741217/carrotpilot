@@ -1,7 +1,7 @@
 import math
 import raylib_nb as rl
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
-from openpilot.selfdrive.ui.mici.onroad.radar_pages import arc_points, bev_diamond_offset, bev_inset, lead_source, radar_rows, road_segments, side_speed
+from openpilot.selfdrive.ui.mici.onroad.radar_pages import BevMap, arc_points, lead_source, radar_rows, road_segments
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 
 COLORS = {"frontRadar": (255, 181, 44), "scc": (116, 178, 255), "corner180": (69, 245, 210),
@@ -37,7 +37,8 @@ def draw_radar(state, rect, page, reverse, spas_label=None, samples=None):
     rl.draw_line_ex(rl.Vector2(*a), rl.Vector2(*b), 1, color)
 
   if samples is not None and w >= 185 and h >= 215:
-    return draw_bev(rect, cs, points, radar is not None, lead, source, samples, text, line)
+    model = sm["modelV2"] if fresh(state, "modelV2") else None
+    return draw_bev(rect, cs, points, radar is not None, lead, source, samples, text, line, model)
 
   # EV6 nominal body dimensions in metres. The longitudinal reference is the front bumper.
   length, width = 4.695, 1.89
@@ -130,93 +131,65 @@ def draw_radar(state, rect, page, reverse, spas_label=None, samples=None):
   return tracks
 
 
-def draw_bev(rect, cs, points, online, lead, source, samples, text, line):
-  """Display only. Longitudinal zero is the front bumper, Y positive to the left."""
+def draw_bev(rect, cs, points, online, lead, source, samples, text, line, model=None):
   x, y, w, h = map(int, (rect.x, rect.y, rect.width, rect.height))
-  cx = x + w // 2
-  top, bottom = y + 50, y + h - 57
-  inset = bev_inset(h)
-  origin = bottom - 50 - inset
-  sy, sx = (origin - top) / 60, (w - 48) / 18
-  muted = rl.Color(158, 182, 205, 255)
-  tracks = [(p, rl.Color(*COLORS.get(str(p.radarSource), (220, 220, 220)), 255)) for p in points]
+  view = BevMap(w, h)
+  bg = rl.Color(25, 25, 30, 255)
+  grid = rl.Color(42, 42, 49, 255)
+  muted = rl.Color(169, 169, 181, 255)
+  purple, red = rl.Color(194, 111, 235, 255), rl.Color(255, 77, 102, 255)
+  rl.draw_rectangle(x, y, w, h, bg)
 
   def xy(d, lat):
-    return round(cx - lat * sx), round(origin - d * sy)
+    u, v = view.xy(d, lat)
+    return x + u, y + v
 
-  def inside(d, lat):
-    return 0 <= d <= 60 and abs(lat) <= 7.5
+  def marker(px, py, color):
+    rl.draw_rectangle_rounded(rl.Rectangle(px - 2, py - 3, 5, 7), 0.55, 4, color)
 
-  speed = f"{abs(cs.vEgo)*3.6:.0f}" if cs is not None and math.isfinite(cs.vEgo) else "--"
-  text(f"{speed} km/h", x + 7, y + 4, size=17)
-  if cs is not None and 0 < cs.vCruiseCluster < 255:
-    text(f"MAX {cs.vCruiseCluster:.0f}", x + 7, y + 24, BLUE, 13)
-  text(source or "NO LEAD", x + w - 78, y + 4, muted, 14)
-  if source:
-    text(f"{lead.dRel:.0f} m", x + w - 78, y + 23, rl.WHITE, 14)
-  line((x + 7, top - 8), (x + w - 7, top - 8))
-  # Reference grid only, no inferred lane boundaries or off-scale dots.
-  for lateral in (-7, -3.5, 0, 3.5, 7):
-    col = xy(0, lateral)[0]
-    line((col, top), (col, origin))
-  for dist in (60, 40, 20, 0):
-    row = xy(dist, 0)[1]
-    line((x + 24, row), (x + w - 24, row))
-    text(str(dist), x + 4, row - 6, muted, 12)
-
-  for point, color in tracks:
-    if not inside(point.dRel, point.yRel):
-      continue
-    px, py = xy(point.dRel, point.yRel)
-    if str(point.radarSource).startswith("corner"):
-      rl.draw_rectangle_rounded(rl.Rectangle(px - 3, py - 5, 7, 10), 0.55, 4, color)
-    else:
-      rl.draw_circle(px, py, 4, color)
-  if source and online and inside(lead.dRel, lead.yRel):
-    px, py = xy(lead.dRel, lead.yRel)
-    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 8, py - 8, 16, 16), 0.5, 5, 2, rl.WHITE)
+  cx, cy = xy(0, 0)
+  text("Bird's-eye", x + 6, y + 2, rl.WHITE, 13)
+  text(f"+/-95 m   x{view.sx / view.sy:.1f}", x + 6, y + 15, muted, 10)
   if not online:
-    text("RADAR OFF", cx - 44, top + 10, AMBER, 16)
+    text("RADAR OFF", x + w - 72, y + 4, AMBER, 11)
+  elif cs is not None and math.isfinite(cs.vEgo):
+    text(f"{abs(cs.vEgo)*3.6:.0f} km/h", x + w - 60, y + 4, rl.WHITE, 12)
+  for d in range(-90, 91, 10):
+    row = xy(d, 0)[1]
+    line((x + 2, row), (x + w - 3, row), grid if d else GRID)
+    if d and d % 20 == 0:
+      text(f"{d:+d}", x + 3, row - 5, muted, 10)
+  if model is not None:
+    for edge, start, end in road_segments(model, RADAR_TO_CAMERA, limit=95, bev=True):
+      line(xy(*start), xy(*end), rl.Color(154, 69, 57, 255) if edge else muted)
 
-  # Symbolic vehicle and factory blind-spot indicators, no synthetic rear positions.
-  rl.draw_rectangle_rounded(rl.Rectangle(cx - 8, origin + 3, 16, 24), 0.5, 5, rl.WHITE)
-  rl.draw_rectangle(cx - 5, origin + 8, 10, 6, GRID)
-  for label, side, active in (("L", -1, cs and cs.leftBlindspot), ("R", 1, cs and cs.rightBlindspot)):
-    left = cx + side * 51 - 29
-    rl.draw_rectangle_rounded(rl.Rectangle(left, origin + 6, 58, 18), 0.5, 4, AMBER if active else GRID)
-    text(label + (" BCW" if cs is not None else " --"), left + 7, origin + 8,
-         rl.BLACK if active else muted, 12)
-  # Diagnostic percentages only. Keep separate from the metric plot and BCW.
-  text(f"EXP L270 {samples[4]}   R288 {samples[5]}", x + 7, origin + 30, muted, 12)
-  if inset >= 32:
-    # Independent test panel. Assign sides by CAN ID, never publish radar tracks.
-    start = origin + 48
-    line((x + 7, start), (x + w - 7, start))
-    line((cx, start), (cx, bottom - 14))
-    for side, group, color in ((-1, samples[6], rl.Color(211, 150, 255, 255)), (1, samples[7], BLUE)):
-      label = "--"
-      for d, lat in group:
-        dx_px, dy_px = bev_diamond_offset(w, inset, d, lat)
-        px = cx + side * dx_px
-        py = start + dy_px
-        for dx in (-4, 4):
-          for dy in (-4, 4):
-            line((px + dx, py), (px, py + dy), color)
-      if group:
-        d, lat = min(group)
-        label = f"{d:.1f}/{lat:+.1f}"
-      text(label, x + 5 if side < 0 else cx + 18, bottom - 13, color, 10)
-    text("TEST", cx - 15, bottom - 13, AMBER, 11)
-  line((x + 7, bottom), (x + w - 7, bottom))
-  text(f"L {side_speed(points, 1)}", x + 7, bottom + 4, BLUE, 13)
-  text("Vx m/s", cx - 22, bottom + 4, muted, 12)
-  text(f"R {side_speed(points, -1)}", cx + 37, bottom + 4, BLUE, 13)
-  if samples[3]:
-    text(f"SIDE ENTRY   {samples[3]}", cx - 48, bottom + 22, BLUE, 14)
-  else:
-    corners = [p for p, _ in tracks if str(p.radarSource).startswith("corner") and inside(p.dRel, p.yRel)]
-    counts = f"L {sum(p.yRel > 0 for p in corners)}    R {sum(p.yRel < 0 for p in corners)}" if online else "--"
-    text(f"CORNER   {counts}", x + 7, bottom + 23, BLUE, 13)
+  for side, active in ((-1, cs and cs.leftBlindspot), (1, cs and cs.rightBlindspot)):
+    box = rl.Rectangle(cx + side * 12 - 6, cy, 12, 14)
+    rl.draw_rectangle_rounded_lines_ex(box, 0.35, 4, 1, AMBER if active else GRID)
+    if active:
+      text("BCW", x + 4 if side < 0 else x + w - 27, cy, AMBER, 10)
+  rl.draw_rectangle_rounded(rl.Rectangle(cx - 4, cy, 9, 12), 0.55, 4, rl.WHITE)
+  rl.draw_rectangle(cx - 2, cy + 2, 5, 3, bg)
+
+  tracks = [(p, rl.Color(*COLORS.get(str(p.radarSource), (220, 220, 220)), 255)) for p in points]
+  for p, _ in tracks:
+    if not (0 <= p.dRel <= 95 and abs(p.yRel) <= 25):
+      continue
+    px, py = xy(p.dRel, p.yRel)
+    if str(p.radarSource).startswith("corner"):
+      marker(px, py, rl.Color(255, 151, 13, 255) if p.yRel >= 0 else rl.Color(255, 202, 0, 255))
+    else:
+      rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 3, py - 3, 7, 7), 1.0, 5, 1, BLUE)
+  if online and source and 0 <= lead.dRel <= 95 and abs(lead.yRel) <= 25:
+    px, py = xy(lead.dRel, lead.yRel)
+    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 5, py - 5, 11, 11), 1.0, 5, 1, rl.Color(58, 201, 101, 255))
+
+  # Display only. Preserve the existing X range gate and ID-based side hypothesis.
+  for sign, group, color in ((1, samples[6], purple), (-1, samples[7], red)):
+    for distance, lateral in group:
+      marker(*xy(-distance, sign * abs(lateral)), color)
+  text("L TEST", x + 6, y + h - 15, purple, 11)
+  text("R TEST", x + w - 42, y + h - 15, red, 11)
   for i in range(3):
-    rl.draw_circle(cx + (i - 1) * 14, y + h - 7, 3, rl.WHITE if i == 2 else GRID)
+    rl.draw_circle(cx + (i - 1) * 11, y + h - 9, 2, rl.WHITE if i == 2 else GRID)
   return tracks

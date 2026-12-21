@@ -135,9 +135,11 @@ class SpasMonitor:
     return f"SPAS   165 {status(0x165)}    16A {status(0x16A)}"
 
 
-def road_segments(model, camera_to_bumper):
-  """Clip model polylines to the 80 m radar view. Radar lateral coordinates are left-positive."""
-  curves = [(model.position, True)]
+def road_segments(model, camera_to_bumper, limit=80, bev=False):
+  """Clip model polylines to the radar view. Radar lateral coordinates are left-positive."""
+  curves = [] if bev else [(model.position, True)]
+  if bev:
+    curves.extend((edge, True) for edge in model.roadEdges)
   curves.extend((lane, False) for lane, prob in zip(model.laneLines, model.laneLineProbs, strict=False) if prob >= 0.5)
   for curve, is_path in curves:
     previous = None
@@ -150,7 +152,7 @@ def road_segments(model, camera_to_bumper):
         d, lat = previous
         dx, dy = point[0] - d, point[1] - lat
         if dx > 0:
-          lo, hi = max(0.0, -d / dx), min(1.0, (80 - d) / dx)
+          lo, hi = max(0.0, -d / dx), min(1.0, (limit - d) / dx)
           # Leave a small margin for the stroke so curves cannot spill into the camera.
           if dy:
             a, b = (-8.4 - lat) / dy, (8.4 - lat) / dy
@@ -169,12 +171,12 @@ def side_speed(points, sign):
   return f"{min(side, key=lambda p: abs(p.yRel)).vRel:+.1f}" if side else "--"
 
 
-def bev_inset(height):
-  # Reserve at least 26 px for the forward grid on the smallest panel.
-  extra = min(24, max(0, (height - 247) // 2))
-  return min(100, max(32, (height - 215) // 2)) + extra
+class BevMap:
+  """Local panel coordinates. Keep icons outside the header, labels and footer."""
+  def __init__(self, w, h):
+    self.cx, self.cy = w // 2, (h + 10) // 2
+    self.sy = (h - 56) / 190
+    self.sx = min(self.sy * 2.2, (self.cx - 32) / 25)
 
-
-def bev_diamond_offset(width, inset, distance, lateral):
-  # Leave space for the four-pixel diamond, divider and numeric readout.
-  return 7 + round(abs(lateral) / 25 * (width / 2 - 21)), 6 + round(distance / 60 * (inset - 25))
+  def xy(self, d, lat):
+    return self.cx - round(lat * self.sx), self.cy - round(d * self.sy)

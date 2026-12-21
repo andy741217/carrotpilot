@@ -162,13 +162,17 @@ class TestSpasMonitor(unittest.TestCase):
 
   def test_bev_edges(self):
     for h in range(215, 721):
-      inset = pages.bev_inset(h)
-      self.assertGreaterEqual(h - 157 - inset, 26)
-      for w in (185, 240, 321):
-        for d, lat in ((0, 0), (60, -25), (60, 25)):
-          x, y = pages.bev_diamond_offset(w, inset, d, lat)
-          self.assertGreater(x - 4, 0)
-          self.assertLess(x + 4, w // 2)
-          self.assertGreater(y - 4, 0)
-          self.assertLess(y + 4, inset + 2 - 13)
-    self.assertEqual(pages.bev_inset(360), 96)
+      for w in (185, 196, 321):
+        view = pages.BevMap(w, h)
+        left, front = view.xy(95, 25)
+        right, rear = view.xy(-95, -25)
+        self.assertTrue(25 < left < view.cx < right < w - 25)
+        self.assertTrue(26 < front < view.cy < rear < h - 16)
+        self.assertGreater(view.xy(-10.4, -4.8)[1], view.cy)
+
+  def test_bev_lines(self):
+    curve = Obj(x=[0, 100], y=[1, 1])
+    model = Obj(roadEdges=[curve], laneLines=[curve, curve], laneLineProbs=[0.2, 0.9])
+    rows = list(pages.road_segments(model, 0, limit=95, bev=True))
+    self.assertEqual([edge for edge, _, _ in rows], [True, False])
+    self.assertEqual(rows[0][-1], (95, -1))
