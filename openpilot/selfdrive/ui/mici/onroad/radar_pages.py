@@ -167,3 +167,14 @@ def side_speed(points, sign):
   side = [p for p in points if str(p.radarSource) == "corner180" and 0 <= p.dRel <= 0.2
           and 1.4 <= sign * p.yRel <= 4.5 and math.isfinite(p.vRel)]
   return f"{min(side, key=lambda p: abs(p.yRel)).vRel:+.1f}" if side else "--"
+
+
+def bev_inset(height):
+  # Reserve at least 26 px for the forward grid on the smallest panel.
+  extra = min(24, max(0, (height - 247) // 2))
+  return min(100, max(32, (height - 215) // 2)) + extra
+
+
+def bev_diamond_offset(width, inset, distance, lateral):
+  # Leave space for the four-pixel diamond, divider and numeric readout.
+  return 7 + round(abs(lateral) / 25 * (width / 2 - 21)), 6 + round(distance / 60 * (inset - 25))

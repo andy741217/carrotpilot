@@ -1,7 +1,7 @@
 import math
 import raylib_nb as rl
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
-from openpilot.selfdrive.ui.mici.onroad.radar_pages import arc_points, lead_source, radar_rows, road_segments, side_speed
+from openpilot.selfdrive.ui.mici.onroad.radar_pages import arc_points, bev_diamond_offset, bev_inset, lead_source, radar_rows, road_segments, side_speed
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 
 COLORS = {"frontRadar": (255, 181, 44), "scc": (116, 178, 255), "corner180": (69, 245, 210),
@@ -135,7 +135,7 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line):
   x, y, w, h = map(int, (rect.x, rect.y, rect.width, rect.height))
   cx = x + w // 2
   top, bottom = y + 50, y + h - 57
-  inset = min(100, max(32, (h - 215) // 2))
+  inset = bev_inset(h)
   origin = bottom - 50 - inset
   sy, sx = (origin - top) / 60, (w - 48) / 18
   muted = rl.Color(158, 182, 205, 255)
@@ -196,8 +196,9 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line):
     for side, group, color in ((-1, samples[6], rl.Color(211, 150, 255, 255)), (1, samples[7], BLUE)):
       label = "--"
       for d, lat in group:
-        px = cx + side * round(6 + abs(lat) / 25 * (w / 2 - 20))
-        py = start + 5 + round(d / 60 * (inset - 21))
+        dx_px, dy_px = bev_diamond_offset(w, inset, d, lat)
+        px = cx + side * dx_px
+        py = start + dy_px
         for dx in (-4, 4):
           for dy in (-4, 4):
             line((px + dx, py), (px, py + dy), color)

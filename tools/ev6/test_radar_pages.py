@@ -159,3 +159,16 @@ class TestSpasMonitor(unittest.TestCase):
     self.assertEqual(json.loads(radar.update(packet))["rows"][0]["dxdt"], -10)
     monitor.observe_xy(b"unrelated")
     self.assertEqual(monitor.test_points(packet.logMonoTime), ((), ()))
+
+  def test_bev_edges(self):
+    for h in range(215, 721):
+      inset = pages.bev_inset(h)
+      self.assertGreaterEqual(h - 157 - inset, 26)
+      for w in (185, 240, 321):
+        for d, lat in ((0, 0), (60, -25), (60, 25)):
+          x, y = pages.bev_diamond_offset(w, inset, d, lat)
+          self.assertGreater(x - 4, 0)
+          self.assertLess(x + 4, w // 2)
+          self.assertGreater(y - 4, 0)
+          self.assertLess(y + 4, inset + 2 - 13)
+    self.assertEqual(pages.bev_inset(360), 96)
