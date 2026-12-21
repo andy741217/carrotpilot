@@ -164,15 +164,94 @@ def rear_cluster_points(tracks, bcw_sides=None):
   return tuple(points)
 
 
-def read_rear_cluster(payload):
-  """Cluster points from one EV6_XY_V1 payload; () on any malformed input."""
+class RearClusterSmoother:
+  """Stateful smoothing for rearScan cluster points (calibrated dRel/yRel).
+
+  The scan reflection point jitters around the rear/front quadrant boundary
+  as a vehicle passes the ego car's side, which flickers the OEM cluster
+  icon LR<->LF for a frame. Per side this holds the current quadrant until
+  the point is clearly across the boundary (|dRel| >= 1.1 m, i.e. raw scan
+  x beyond ~0.6 m) for 3 consecutive payload frames, low-passes x/y so the
+  icon glides instead of jumping, and holds the last point through dropouts
+  up to 0.3 s. Large jumps (>3 m, e.g. nominal point -> acquired track)
+  snap immediately so real acquisition is not lagged.
+  """
+
+  SWITCH_M = 1.1        # calibrated |dRel| that counts as clearly across
+  SWITCH_FRAMES = 3     # consecutive clear frames before quadrant switch
+  ALPHA = 0.5           # low-pass weight per payload frame
+  SNAP_M = 3.0          # jump distance that resets instead of smoothing
+  HOLD_S = 0.3          # dropout hold window
+  MIN_ABS_X = 0.7       # calibrated deadband edge; opendbc gate is |x| >= 0.3
+
+  def __init__(self):
+    self._state = {}  # trackId -> dict(sign, pending, x, y, t, out_x, out_y)
+
+  def _reset(self, track_id, point, t):
+    sign = 1 if point.dRel > 0 else -1
+    state = dict(sign=sign, pending=0, x=float(point.dRel), y=float(point.yRel), t=t)
+    self._state[track_id] = state
+    return state
+
+  def _output(self, track_id, state):
+    x = state["x"]
+    # Keep the icon in the held quadrant and outside the opendbc deadband.
+    if state["sign"] > 0:
+      x = max(x, self.MIN_ABS_X)
+    else:
+      x = min(x, -self.MIN_ABS_X)
+    x = max(-25.5, min(x, 15.0))
+    y = math.copysign(min(abs(state["y"]), 6.3), state["y"])
+    state["out_x"], state["out_y"] = x, y
+    return SimpleNamespace(measured=True, trackId=track_id, radarSource="rearScan", dRel=x, yRel=y)
+
+  def update(self, points, t):
+    """Smoothed points for one payload frame at monotonic time t (seconds)."""
+    out = []
+    seen = set()
+    for point in points:
+      track_id = point.trackId
+      seen.add(track_id)
+      state = self._state.get(track_id)
+      if (state is None or t - state["t"] > self.HOLD_S
+          or math.hypot(point.dRel - state["x"], point.yRel - state["y"]) > self.SNAP_M):
+        state = self._reset(track_id, point, t)
+      else:
+        clear_opposite = (point.dRel > 0) != (state["sign"] > 0) and abs(point.dRel) >= self.SWITCH_M
+        state["pending"] = state["pending"] + 1 if clear_opposite else 0
+        if state["pending"] >= self.SWITCH_FRAMES:
+          state["sign"] = -state["sign"]
+          state["pending"] = 0
+        state["x"] += self.ALPHA * (point.dRel - state["x"])
+        state["y"] += self.ALPHA * (point.yRel - state["y"])
+        state["t"] = t
+      out.append(self._output(track_id, state))
+    # Dropout hold: keep sending the last point briefly, then drop the side.
+    for track_id in sorted(set(self._state) - seen):
+      state = self._state[track_id]
+      if t - state["t"] <= self.HOLD_S:
+        out.append(SimpleNamespace(measured=True, trackId=track_id, radarSource="rearScan",
+                                   dRel=state["out_x"], yRel=state["out_y"]))
+      else:
+        del self._state[track_id]
+    out.sort(key=lambda p: p.trackId)
+    return tuple(out)
+
+
+def read_rear_cluster(payload, smoother=None, t=0.0):
+  """Cluster points from one EV6_XY_V1 payload; () on any malformed input.
+
+  With a RearClusterSmoother and monotonic time t, points are smoothed
+  across payload frames (quadrant hysteresis, low-pass, dropout hold).
+  """
   try:
     doc = json.loads(payload)
     if not isinstance(doc, dict) or doc.get("schema") != TAG:
       return ()
-    return rear_cluster_points(doc.get("rear_tracks"), doc.get("bcw_sides"))
+    points = rear_cluster_points(doc.get("rear_tracks"), doc.get("bcw_sides"))
   except (TypeError, ValueError, KeyError, AttributeError, OverflowError, RecursionError):
     return ()
+  return smoother.update(points, t) if smoother is not None else points
 
 
 def read_snapshot(payload):

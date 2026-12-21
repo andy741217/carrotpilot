@@ -1,7 +1,10 @@
 import json
 import unittest
 
-from openpilot.system.manager.ev6_research.radar_interface import read_display, read_rear_cluster, rear_cluster_points
+from types import SimpleNamespace
+
+from openpilot.system.manager.ev6_research.radar_interface import (
+  RearClusterSmoother, read_display, read_rear_cluster, rear_cluster_points)
 
 
 def track(state="bcw", x=-3.0, y=3.6, **extra):
@@ -69,6 +72,76 @@ class TestRearClusterPoints(unittest.TestCase):
       _, _, tracks = read_display(bad)
       self.assertEqual(rear_cluster_points(tracks), ())
       self.assertEqual(read_rear_cluster(bad), ())
+
+
+def point(track_id=2001, x=-2.0, y=-3.3):
+  return SimpleNamespace(measured=True, trackId=track_id, radarSource="rearScan", dRel=x, yRel=y)
+
+
+class TestRearClusterSmoother(unittest.TestCase):
+  def feed(self, smoother, xs, t0=0.0, track_id=2001, y=-3.3):
+    return [smoother.update((point(track_id, x, y),), t0 + 0.04 * i)[0].dRel
+            for i, x in enumerate(xs)]
+
+  def test_boundary_jitter_no_flicker(self):
+    # x jittering across the quadrant boundary never switches the slot.
+    smoother = RearClusterSmoother()
+    out = self.feed(smoother, [-1.5, -0.7, 0.71, -0.7, 0.8, -0.75, 0.71, -1.2])
+    self.assertTrue(all(x < 0 for x in out), out)
+    self.assertTrue(all(x <= -0.7 for x in out), out)  # outside opendbc deadband
+
+  def test_switch_after_sustained_crossing(self):
+    smoother = RearClusterSmoother()
+    out = self.feed(smoother, [-2.0, -1.2, 1.2, 1.6, 2.0, 2.4])
+    self.assertTrue(all(x < 0 for x in out[:4]), out)   # held rear while pending
+    self.assertGreater(out[4], 0)                        # 3rd clear frame switches
+    self.assertGreater(out[5], out[4])
+
+  def test_low_pass_convergence(self):
+    smoother = RearClusterSmoother()
+    out = self.feed(smoother, [-4.5, -3.5, -3.5, -3.5, -3.5])
+    self.assertEqual(out[0], -4.5)
+    self.assertEqual(out[1], -4.0)                       # alpha 0.5 step
+    self.assertTrue(all(b > a for a, b in zip(out[1:], out[2:])), out)
+    self.assertAlmostEqual(out[-1], -3.5625)
+
+  def test_large_jump_snaps(self):
+    # Nominal point -> acquired track far away: no smoothing lag.
+    smoother = RearClusterSmoother()
+    out = self.feed(smoother, [-4.5, -0.71])
+    self.assertEqual(out[1], -0.71)
+    # Jump across quadrants also snaps sign immediately.
+    out = self.feed(smoother, [3.5], t0=0.08)
+    self.assertEqual(out[0], 3.5)
+
+  def test_dropout_hold_and_expiry(self):
+    smoother = RearClusterSmoother()
+    smoother.update((point(x=-2.0),), 0.0)
+    held = smoother.update((), 0.2)
+    self.assertEqual([(p.trackId, p.dRel) for p in held], [(2001, -2.0)])
+    self.assertEqual(smoother.update((), 0.31), ())
+    # After expiry a returning point starts fresh (no stale quadrant hold).
+    out = smoother.update((point(x=1.2),), 0.4)
+    self.assertEqual(out[0].dRel, 1.2)
+
+  def test_per_side_independence(self):
+    smoother = RearClusterSmoother()
+    smoother.update((point(2000, -2.0, 3.3), point(2001, -2.0, -3.3)), 0.0)
+    # Right side crosses clearly; left side keeps jittering at the boundary.
+    for i, (lx, rx) in enumerate([(0.71, 1.2), (-0.7, 1.6), (0.71, 2.0)]):
+      out = smoother.update((point(2000, lx, 3.3), point(2001, rx, -3.3)), 0.04 * (i + 1))
+    by_id = {p.trackId: p.dRel for p in out}
+    self.assertLess(by_id[2000], 0)
+    self.assertGreater(by_id[2001], 0)
+
+  def test_read_rear_cluster_with_smoother(self):
+    smoother = RearClusterSmoother()
+    payload = json.dumps(dict(schema="EV6_XY_V1", rows=[], bcw_sides={"R": True},
+                              rear_tracks={"R": track("dot", -4.0, -3.6)})).encode()
+    points = read_rear_cluster(payload, smoother, 0.0)
+    self.assertEqual([(p.trackId, p.dRel, p.yRel) for p in points], [(2001, -4.5, -3.3)])
+    # Malformed payload still returns () and does not raise.
+    self.assertEqual(read_rear_cluster(b"not json", smoother, 0.04), ())
 
 
 if __name__ == "__main__":

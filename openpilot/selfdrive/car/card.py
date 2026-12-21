@@ -23,7 +23,7 @@ from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
-from openpilot.system.manager.ev6_research.radar_interface import read_rear_cluster
+from openpilot.system.manager.ev6_research.radar_interface import RearClusterSmoother, read_rear_cluster
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 
 REPLAY = "REPLAY" in os.environ
@@ -74,6 +74,7 @@ class Car:
     self.can_sock = messaging.sub_sock('can', timeout=20)
     self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents', 'modelV2', 'customReservedRawData0'] + ['carControlSP', 'longitudinalPlanSP'])
     self.ev6_rear_cluster_points = (0.0, ())  # (monotonic stamp, BCW-confirmed rear-scan points)
+    self.ev6_rear_cluster_smoother = RearClusterSmoother()
     self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks'] + ['carParamsSP', 'carStateSP'])
 
     self.can_rcv_cum_timeout_counter = 0
@@ -209,9 +210,14 @@ class Car:
 
     if self.CP.carFingerprint == "KIA_EV6" and self.sm.updated['customReservedRawData0']:
       try:
-        self.ev6_rear_cluster_points = (time.monotonic(), read_rear_cluster(self.sm['customReservedRawData0']))
+        now = time.monotonic()
+        smoother = getattr(self, "ev6_rear_cluster_smoother", None)
+        if smoother is None:
+          smoother = self.ev6_rear_cluster_smoother = RearClusterSmoother()
+        self.ev6_rear_cluster_points = (now, read_rear_cluster(self.sm['customReservedRawData0'], smoother, now))
       except Exception:
         self.ev6_rear_cluster_points = (0.0, ())
+        self.ev6_rear_cluster_smoother = RearClusterSmoother()
 
     can_rcv_valid = len(can_strs) > 0
 
