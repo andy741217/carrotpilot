@@ -185,7 +185,8 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line):
     rl.draw_rectangle_rounded(rl.Rectangle(left, origin + 6, 58, 18), 0.5, 4, AMBER if active else GRID)
     text(label + (" BCW" if cs is not None else " --"), left + 7, origin + 8,
          rl.BLACK if active else muted, 12)
-  text("REAR UNVERIFIED", cx - 61, origin + 31, AMBER, 13)
+  # Diagnostic percentages only. Keep separate from the metric plot and BCW.
+  text(f"EXP L270 {samples[4]}   R288 {samples[5]}", x + 7, origin + 30, muted, 12)
   line((x + 7, bottom), (x + w - 7, bottom))
   text(f"L {side_speed(points, 1)}", x + 7, bottom + 4, BLUE, 13)
   text("Vx m/s", cx - 22, bottom + 4, muted, 12)
@@ -193,7 +194,9 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line):
   if samples[3]:
     text(f"SIDE ENTRY   {samples[3]}", cx - 48, bottom + 22, BLUE, 14)
   else:
-    text(f"RX  1B6 {samples[0]}/4   1FB {samples[1]}/1   2BB {samples[2]}/4", x + 6, bottom + 24, muted, 11)
+    corners = [p for p, _ in tracks if str(p.radarSource).startswith("corner") and inside(p.dRel, p.yRel)]
+    counts = f"L {sum(p.yRel > 0 for p in corners)}    R {sum(p.yRel < 0 for p in corners)}" if online else "--"
+    text(f"CORNER   {counts}", x + 7, bottom + 23, BLUE, 13)
   for i in range(3):
     rl.draw_circle(cx + (i - 1) * 14, y + h - 7, 3, rl.WHITE if i == 2 else GRID)
   return tracks

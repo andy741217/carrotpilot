@@ -1,5 +1,6 @@
 """EV6 display-only radar pages. Coordinates are relative to the front bumper."""
 import math
+from collections import deque
 
 from openpilot.system.manager.ev6_research.decoder import CORNERS, SideEntry, decode
 
@@ -71,20 +72,42 @@ class SpasMonitor:
     self.probe_seen = {}
     self.entry = SideEntry()
     self.mark = None
+    self.sectors = [deque(maxlen=512), deque(maxlen=512)]
 
   # Unidentified Bus 1 traffic. A fresh ID is not a detected object.
   groups = (range(0x1b6, 0x1ba), (0x1fb,), range(0x2bb, 0x2bf))
   probes = frozenset().union(*groups)
 
+  # Mirror ev6_sectors.dbc. No range calibration or object identity implied.
+  sector_ids = {base + i: side for side, base in enumerate((0x270, 0x288)) for i in range(8)}
+  offsets = (3, 8, 12, 16, 20, 24, 28)
+
+  def activity(self, now_ns):
+    result = []
+    for queue in self.sectors:
+      while queue and queue[0][0] < now_ns - 1_500_000_000:
+        queue.popleft()
+      fresh = {addr for t, addr, _ in queue if 0 <= now_ns - t < 250_000_000}
+      if len(fresh) == 8 and len(queue) >= 216 and queue[-1][0] <= now_ns:
+        rate = sum(n for _, _, n in queue) / (7 * len(queue))
+        result.append(f"{rate:.0%}")
+      else:
+        result.append("--")
+    return tuple(result)
+
   def samples(self, now_ns):
     recent = self.mark[1] if self.mark and 0 <= now_ns - self.mark[0] < 2_000_000_000 else ""
     return tuple(sum(addr in self.probe_seen and 0 <= now_ns - self.probe_seen[addr] < 250_000_000
-                     for addr in group) for group in self.groups) + (recent,)
+                     for addr in group) for group in self.groups) + (recent,) + self.activity(now_ns)
 
   def observe(self, event):
     if event.valid:
       for frame in event.can:
         address = frame.address
+        if address in self.sector_ids and frame.src == 1 and len(frame.dat) == 32:
+          data = frame.dat
+          hits = sum(int.from_bytes(data[i:i+2], "little") < 500 for i in self.offsets)
+          self.sectors[self.sector_ids[address]].append((event.logMonoTime, address, hits))
         if address in CORNERS and frame.src == 1:
           for row in decode(1, address, frame.dat):
             marker = self.entry.observe(event.logMonoTime, row)

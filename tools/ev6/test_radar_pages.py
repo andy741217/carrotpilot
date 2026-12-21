@@ -105,12 +105,12 @@ class TestSpasMonitor(unittest.TestCase):
     rx(0x1b6, src=0)
     rx(0x1fb, length=24)
     rx(0x2bb, valid=False)
-    self.assertEqual(monitor.samples(101), (0, 0, 0, ""))
+    self.assertEqual(monitor.samples(101)[:4], (0, 0, 0, ""))
     for addr in [0x1b6, 0x1b6, 0x1b9, 0x1fb, 0x2be]:
       rx(addr)
-    self.assertEqual(monitor.samples(101), (2, 1, 1, ""))
-    self.assertEqual(monitor.samples(99), (0, 0, 0, ""))
-    self.assertEqual(monitor.samples(250000100), (0, 0, 0, ""))
+    self.assertEqual(monitor.samples(101)[:4], (2, 1, 1, ""))
+    self.assertEqual(monitor.samples(99)[:4], (0, 0, 0, ""))
+    self.assertEqual(monitor.samples(250000100)[:4], (0, 0, 0, ""))
 
   def test_side_speed_excludes_front_and_unverified_rear(self):
     def point(y, v, x=0, source="corner180"):
@@ -130,3 +130,12 @@ class TestSpasMonitor(unittest.TestCase):
       monitor.observe(Obj(valid=True, logMonoTime=i*30_000_000, can=[frame]))
     self.assertEqual(monitor.samples(60_000_000)[3], "R")
     self.assertEqual(monitor.samples(2_060_000_000)[3], "")
+
+  def test_experimental_activity(self):
+    monitor = pages.SpasMonitor()
+    for i in range(30):
+      frames = [Obj(address=a, src=1, dat=bytes([0 if a < 0x288 else 255])*32) for a in monitor.sector_ids]
+      frames.extend([Obj(address=0x270, src=0, dat=bytes(32)), Obj(address=0x270, src=1, dat=b"")])
+      monitor.observe(Obj(valid=True, logMonoTime=i*50_000_000, can=frames))
+    self.assertEqual(monitor.samples(1_490_000_000)[4:], ("100%", "0%"))
+    self.assertEqual(monitor.samples(1_700_000_000)[4:], ("--", "--"))
