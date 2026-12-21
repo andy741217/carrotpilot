@@ -45,6 +45,7 @@ class SideEntry:
   """Detect first near-side observation followed by forward motion, not a confirmed pass."""
   def __init__(self):
     self.previous = {}
+    self.short_motion = False
     self.pending = {}
 
   def observe(self, t, row):
@@ -65,7 +66,9 @@ class SideEntry:
     if (t - start > 1_000_000_000 or abs(y-y0) > 1 or x < x0-.3 or not 0 < vx <= 45 or
         abs(x-prev[1]) > 1 + 45 * max(0, t-prev[0])/1e9):
       self.pending.pop(key)
-    elif t-start >= 50_000_000 and x-x0 >= .3:
+    elif t-start >= 50_000_000 and (x-x0 >= .3 or (
+        self.short_motion and start < prev[0] < t and x0 < prev[1] < x and x-x0 >= .149
+        and abs(x-x0-vx*(t-start)/1e9) <= .1 and abs(y-y0) <= .3)):
       self.pending.pop(key)
       return 'SIDE_ENTRY_L' if y0 > 0 else 'SIDE_ENTRY_R'
     return ''

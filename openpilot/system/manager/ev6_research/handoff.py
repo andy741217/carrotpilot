@@ -10,10 +10,35 @@ MS = 1_000_000
 class Handoff:
   def __init__(self):
     self.entry = SideEntry()
+    self.entry.short_motion = True
     self.bcw = {}
     self.runs = {s: deque(maxlen=5) for s in "LR"}
     self.last_run = {}
+    self.groups = {s: {} for s in "LR"}
+    self.history = {s: deque(maxlen=48) for s in "LR"}
     self.events = deque(maxlen=16)
+
+  def record_scan(self, t, side, group, scan):
+    # Pool complete cycles only. The minimum can change reflectors between sectors.
+    if not 2 <= group <= 6:
+      return
+    groups = self.groups[side]
+    groups[group] = t, min(((v, group*7+j) for j, (v, code, _) in enumerate(scan)
+                            if 100 <= v < 8000 and code != 13), default=(8000, -1))
+    if len(groups) == 5 and t - min(u for u, _ in groups.values()) <= 25 * MS:
+      raw, slot = min(pair for _, pair in groups.values())
+      self.history[side].append((t, slot, raw))
+      groups.clear()
+
+  def sweep(self, side, start, end):
+    rows = [(t, slot, raw) for t, slot, raw in self.history[side] if start <= t <= end]
+    trace = [(round((t-end)/MS), slot, raw) for t, slot, raw in rows]
+    # Diagnostic only. Never interpolate a vehicle through a missing cycle.
+    if len(rows) < 5 or rows[0][0]-start > 65*MS or end-rows[-1][0] > 65*MS:
+      return trace, False
+    continuous = all(0 < b-a <= 85*MS and abs(j-i) <= 7 and abs(y-x) <= 100
+                     for (a, i, x), (b, j, y) in zip(rows, rows[1:]))
+    return trace, continuous and all(0 <= j and x <= 1000 for _, j, x in rows) and rows[-1][1]-rows[0][1] >= 10
 
   def sector(self, t, side, scan):
     # A short continuous return in the same or neighboring bins, with fresh BCW.
@@ -49,15 +74,19 @@ class Handoff:
           self.runs[side].clear()
     elif bus == 1 and address in CORNERS and len(data) == 32:
       for row in decode(bus, address, data):
-        marker = self.entry.observe(t, row)
+        # Local association only. Preserve the DBC ID in the exported event.
+        offset = (row["slot"] - 1) * 16
+        key = (int.from_bytes(data[offset+5:offset+7], "little") >> 4) & 255
+        marker = self.entry.observe(t, dict(row, object_id=key))
         if not marker:
           continue
         side = marker[-1]
-        e = dict(t=t, side=side, object_id=row["object_id"], entry_x=row["x_m"],
+        e = dict(t=t, side=side, id8=key, object_id=row["object_id"], entry_x=row["x_m"],
                  entry_y=row["y_m"], vx=row["vx_mps"], prior_ms=None, echo_ms=None)
         run = self.last_run.pop(side, None)
         self.runs[side].clear()
         if run and 0 <= t - run[0] <= 2000 * MS:
+          e["sweep"], e["sweep_ok"] = self.sweep(side, run[0], t)
           e.update(prior_ms=round((t-run[0])/MS), range_m=run[1]/100, slot=run[2])
         self.events.append(e)
     elif bus == 128 and address == 0x1ea and len(data) == 32:

@@ -36,3 +36,26 @@ class TestHandoff(unittest.TestCase):
         h.bcw["L"] = t
         h.sector(t, "L", [(raw if i % 2 else 300, 4, 1)])
       self.assertFalse(h.last_run)
+
+  def test_sweep_requires_complete_cycles(self):
+    h = Handoff()
+    for i in range(6):
+      for g in range(2, 7):
+        scan = [(8000, 13, 1)] * 7
+        slot = 20 + i*3
+        if g == slot // 7:
+          scan[slot % 7] = (200+i*20, 4, 1)
+        h.record_scan(i*50*MS, "R", g, scan)
+    self.assertTrue(h.sweep("R", 0, 250*MS)[1])
+    self.assertFalse(h.sweep("L", 0, 250*MS)[1])
+    self.assertFalse(h.sweep("R", 0, 400*MS)[1])
+    del h.history["R"][2]
+    self.assertFalse(h.sweep("R", 0, 250*MS)[1])
+
+  def test_simultaneous_low_seven_bits(self):
+    h = Handoff()
+    for i, x in enumerate((69, 70, 72)):
+      for key, pos in ((242, x), (114, 1131)):
+        bits = (35 << 24) | (key << 44) | (pos << 64) | (1976 << 78) | (2030 << 91)
+        h.observe(i*30*MS, 1, 0x180, bits.to_bytes(32, "little"))
+    self.assertEqual([(e["object_id"], e["id8"]) for e in h.events], [(114, 242)])

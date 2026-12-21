@@ -41,6 +41,7 @@ class RadarInterface:
       if frame.src != 1 or a not in SIDES or len(frame.dat) != 32:
         continue
       scan = scan_v2(frame.dat)
+      self.handoff.record_scan(t, SIDES[a], a - (BASES[0] if SIDES[a] == "L" else BASES[1]), scan)
       if a in NEAR:
         self.handoff.sector(t, NEAR[a], scan)
       # Legacy XY overlaps the second V2 record. Do not treat these as independent detections.

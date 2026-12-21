@@ -18,7 +18,7 @@ def export(events, stream):
             rows[key] = e
     except (TypeError, ValueError, KeyError, AttributeError):
       continue
-  fields = "t side object_id entry_x entry_y vx prior_ms range_m slot echo_ms front_m".split()
+  fields = "t side object_id entry_x entry_y vx prior_ms range_m slot echo_ms front_m id8 sweep_ok sweep".split()
   writer = csv.DictWriter(stream, fields, extrasaction="ignore")
   writer.writeheader()
   for key in sorted(rows):
