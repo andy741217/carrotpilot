@@ -526,6 +526,285 @@ class CornerClusterSmoother:
     return tuple(out)
 
 
+
+SIDE_LANE_STATES = ("none", "approaching", "passing", "alongside", "falling_behind", "leaving")
+
+
+class SideLaneTracker:
+  """One fused adjacent-lane track per side (L/R) with driving state.
+
+  Rear-scan (0x270/0x288) and corner-radar measurements of the same
+  vehicle are associated per side and fused into a single trajectory
+  (x, y, vx, vy, bounded ~3 s history, short prediction) instead of two
+  sources displaying independently. The driving state describes the
+  vehicle relative to ego: approaching (rear, closing), passing
+  (alongside, moving forward), alongside (pacing beside ego),
+  falling_behind (ego overtaking it, sliding rearward), leaving
+  (exiting the display range), none. Transitions use enter/exit
+  hysteresis plus a dwell time so the state does not flap.
+
+  Association: a corner object on the same side within the gating
+  distance of the rear-scan point is the same vehicle; fusion weights
+  corner XY/vRel above scan (corner object centre is better calibrated,
+  scan fills the rear blind zone). Without a scan point, the nearest
+  adjacent-lane corner object becomes the side track (overtaken
+  vehicle); other corner objects stay ordinary points. One fused point
+  per side feeds the OEM cluster; radarTracks injection uses the fused
+  point (single trackId 2000/2001) only when a real scan measurement
+  contributes -- the BCW nominal point and corner-only tracks are never
+  injected (nominal is display fiction, corner objects are already in
+  radarTracks). Display only; never raises on malformed points.
+  """
+
+  GATE_DX_M = 4.0         # association gate vs rear-scan point
+  GATE_DY_M = 2.5
+  LANE_Y_MAX = 4.5        # adjacent-lane lateral for corner-only tracks
+  X_MIN, X_MAX = -25.5, 15.0
+  MIN_ABS_X = 0.4
+  VX_MIN, VX_MAX = -15.0, 15.0
+  VY_MAX = 3.0
+  K_POS = 0.6
+  CORRECTION_MPS = 8.0    # measurement correction rate cap (blend)
+  SNAP_M = 7.0
+  HOLD_S = 0.3
+  MOVING_HOLD_S = 1.0
+  HISTORY_S = 3.0
+  STATE_DWELL_S = 0.2
+  W_CORNER, W_SCAN = 1.0, 0.6
+
+  def __init__(self):
+    self._tracks = {}  # side -> state dict
+
+  def clear(self):
+    self._tracks.clear()
+
+  @staticmethod
+  def _valid(point, sources):
+    try:
+      source = str(point.radarSource)
+      x, y = float(point.dRel), float(point.yRel)
+      vx = float(getattr(point, "vRel", 0.0) or 0.0)
+      vy = float(getattr(point, "yvRel", 0.0) or 0.0)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+      return None
+    if (source not in sources or not getattr(point, "measured", False)
+        or not all(math.isfinite(v) for v in (x, y, vx, vy))
+        or not 1.4 <= abs(y) <= 6.3):
+      return None
+    return SimpleNamespace(source=source, x=x, y=y, vx=vx, vy=vy,
+                           nominal=bool(getattr(point, "nominal", False)),
+                           raw=point)
+
+  def _predict(self, tr, t):
+    dt = max(0.0, t - tr["t_state"])
+    if dt == 0:
+      return tr["x"], tr["y"]
+    decay = 2.0 * (1.0 - math.exp(-dt / 2.0))
+    return tr["x"] + tr["vx"] * decay, tr["y"] + tr["vy"] * decay
+
+  def _hold_limit(self, tr, t):
+    x, _ = self._predict(tr, t)
+    if abs(tr["vx"]) > 0.5 and self.X_MIN <= x <= self.X_MAX:
+      return self.MOVING_HOLD_S
+    return self.HOLD_S
+
+  def _desired_state(self, tr):
+    x, vx, cur = tr["x"], tr["vx"], tr["state"]
+    # Hysteresis: exit thresholds are looser than enter thresholds.
+    closing = vx > (0.3 if cur in ("approaching", "passing") else 0.5)
+    falling = vx < (-0.3 if cur == "falling_behind" else -0.5)
+    if (x < -12.0 and falling) or (x > 12.0 and closing):
+      return "leaving"
+    if falling and x <= 6.0:
+      return "falling_behind"
+    if closing:
+      if x < -2.5:
+        return "approaching"
+      if x <= 3.5:
+        return "passing"
+      return "leaving"  # passed ego and pulling away front
+    if abs(x) <= 3.5:
+      return "alongside"
+    return cur if cur != "none" else ("approaching" if x < 0 else "alongside")
+
+  def _update_state(self, tr, t):
+    desired = self._desired_state(tr)
+    if desired == tr["state"]:
+      tr["pending_state"], tr["pending_since"] = None, None
+      return
+    if tr["state"] == "none":
+      tr["state"] = desired
+      tr["pending_state"], tr["pending_since"] = None, None
+      return
+    if tr["pending_state"] != desired:
+      tr["pending_state"], tr["pending_since"] = desired, t
+    elif t - tr["pending_since"] >= self.STATE_DWELL_S:
+      tr["state"] = desired
+      tr["pending_state"], tr["pending_since"] = None, None
+
+  def _new_track(self, side, meas, t):
+    x = sum(m.x * m.w for m in meas) / sum(m.w for m in meas)
+    y = sum(m.y * m.w for m in meas) / sum(m.w for m in meas)
+    vx = sum(m.vx * m.w for m in meas) / sum(m.w for m in meas)
+    vy = sum(m.vy * m.w for m in meas) / sum(m.w for m in meas)
+    tr = dict(side=side, sign=1 if x > 0 else -1, x=x, y=y,
+              vx=max(self.VX_MIN, min(vx, self.VX_MAX)),
+              vy=max(-self.VY_MAX, min(vy, self.VY_MAX)),
+              state="none", pending_state=None, pending_since=None,
+              nominal=all(m.nominal for m in meas),
+              sources=tuple(sorted({m.source for m in meas})),
+              scan=any(m.source == "rearScan" and not m.nominal for m in meas),
+              born=t, t_meas=t, t_state=t, history=[(t, x, y)])
+    self._tracks[side] = tr
+    self._update_state(tr, t)
+    return tr
+
+  def _measure(self, tr, meas, t):
+    dt = t - tr["t_state"]
+    tr["x"], tr["y"] = self._predict(tr, t)
+    tr["t_state"] = tr["t_meas"] = t
+    wsum = sum(m.w for m in meas)
+    mx = sum(m.x * m.w for m in meas) / wsum
+    my = sum(m.y * m.w for m in meas) / wsum
+    mvx = sum(m.vx * m.w for m in meas) / wsum
+    mvy = sum(m.vy * m.w for m in meas) / wsum
+    innovation = mx - tr["x"]
+    cap = max(0.05, self.CORRECTION_MPS * max(dt, 0.0))
+    tr["x"] += max(-cap, min(self.K_POS * innovation, cap))
+    tr["y"] += 0.5 * (my - tr["y"])
+    tr["vx"] += 0.5 * (max(self.VX_MIN, min(mvx, self.VX_MAX)) - tr["vx"])
+    if dt > 0.01:
+      dvx = 0.03 / max(dt, 0.04) * innovation
+      tr["vx"] += max(-0.2, min(dvx, 0.2))
+    tr["vx"] = max(self.VX_MIN, min(tr["vx"], self.VX_MAX))
+    tr["vy"] = max(-self.VY_MAX, min(tr["vy"] + 0.5 * (mvy - tr["vy"]), self.VY_MAX))
+    tr["nominal"] = all(m.nominal for m in meas)
+    tr["sources"] = tuple(sorted({m.source for m in meas}))
+    tr["scan"] = any(m.source == "rearScan" and not m.nominal for m in meas)
+    # Quadrant hysteresis: switch only clearly across, like the smoothers.
+    if tr["sign"] < 0 and tr["x"] >= 0.5 and tr["vx"] > 0:
+      tr["sign"] = 1
+    elif tr["sign"] > 0 and tr["x"] <= -0.5 and tr["vx"] < 0:
+      tr["sign"] = -1
+    if not tr["history"] or t - tr["history"][-1][0] >= 0.04:
+      tr["history"].append((t, tr["x"], tr["y"]))
+    tr["history"] = [h for h in tr["history"] if t - h[0] <= self.HISTORY_S]
+    self._update_state(tr, t)
+
+  def update(self, rear_points, corner_points, t):
+    """Fuse one card loop of smoothed rear + corner points at time t.
+
+    Returns (cluster_points, radar_points, consumed_corner_ids):
+    one fused point per side for the OEM cluster, fused points safe for
+    radarTracks injection (real scan contributing, never nominal), and
+    id()s of corner points absorbed into a fused track (caller drops
+    them from the ordinary point list to avoid double display).
+    """
+    rear = {}
+    for point in rear_points or ():
+      m = self._valid(point, ("rearScan",))
+      if m is not None and self.X_MIN <= m.x <= self.X_MAX:
+        rear["L" if m.y > 0 else "R"] = m
+    corners = {"L": [], "R": []}
+    for point in corner_points or ():
+      m = self._valid(point, CORNER_SOURCES)
+      if m is not None:
+        corners["L" if m.y > 0 else "R"].append(m)
+
+    cluster, radar, consumed = [], [], set()
+    for side in ("L", "R"):
+      scan = rear.get(side)
+      candidates = [m for m in corners[side] if self.X_MIN <= m.x <= self.X_MAX]
+      chosen = None
+      if scan is not None and not scan.nominal:
+        near = [m for m in candidates
+                if abs(m.x - scan.x) <= self.GATE_DX_M and abs(m.y - scan.y) <= self.GATE_DY_M]
+        if near:
+          chosen = min(near, key=lambda m: (m.x - scan.x) ** 2 + (m.y - scan.y) ** 2)
+      elif scan is None:
+        lane = [m for m in candidates if abs(m.y) <= self.LANE_Y_MAX]
+        if lane:
+          chosen = min(lane, key=lambda m: abs(m.x))
+      meas = []
+      if scan is not None:
+        scan.w = self.W_SCAN
+        meas.append(scan)
+      if chosen is not None:
+        chosen.w = self.W_CORNER
+        meas.append(chosen)
+        consumed.add(id(chosen.raw))
+
+      tr = self._tracks.get(side)
+      if meas:
+        mx = sum(m.x * m.w for m in meas) / sum(m.w for m in meas)
+        expired = tr is not None and t - tr["t_meas"] > self._hold_limit(tr, t)
+        jump = (tr is not None and not expired
+                and abs(mx - self._predict(tr, t)[0]) > self.SNAP_M
+                and not all(m.nominal for m in meas) and not tr["nominal"])
+        # Tracked vehicle well front and gone, BCW now refers to a vehicle
+        # behind again: restart from the nominal entry instead of blending
+        # the fused track slowly back through the ego car.
+        nominal_restart = (tr is not None and not expired and all(m.nominal for m in meas)
+                           and self._predict(tr, t)[0] > 3.0)
+        jump = jump or nominal_restart
+        if tr is None or expired or jump:
+          tr = self._new_track(side, meas, t)
+        else:
+          self._measure(tr, meas, t)
+      elif tr is not None and t - tr["t_meas"] > self._hold_limit(tr, t):
+        del self._tracks[side]
+        tr = None
+      if tr is None:
+        continue
+      point = self._point(tr, t)
+      if point is not None:
+        cluster.append(point)
+        if tr["scan"] and not tr["nominal"]:
+          radar.append(point)
+    return tuple(cluster), tuple(radar), consumed
+
+  def _point(self, tr, t):
+    x, y = self._predict(tr, t)
+    if tr["sign"] < 0 and x >= 0.5 and tr["vx"] > 0:
+      tr["sign"] = 1
+    elif tr["sign"] > 0 and x <= -0.5 and tr["vx"] < 0:
+      tr["sign"] = -1
+    x = max(x, self.MIN_ABS_X) if tr["sign"] > 0 else min(x, -self.MIN_ABS_X)
+    x = max(self.X_MIN, min(x, self.X_MAX))
+    y = math.copysign(min(abs(y), 6.3), y)
+    if abs(y) < 1.4:
+      return None
+    source = "rearScan" if "rearScan" in tr["sources"] else tr["sources"][0]
+    return SimpleNamespace(measured=True, trackId=2000 if tr["side"] == "L" else 2001,
+                           radarSource=source, dRel=x, yRel=y,
+                           vRel=tr["vx"], yvRel=tr["vy"], nominal=tr["nominal"],
+                           side_lane_state=tr["state"])
+
+  def snapshot(self, t):
+    """Debug/C4 view: per-side state, XY, velocity, history, prediction."""
+    out = {}
+    for side in ("L", "R"):
+      tr = self._tracks.get(side)
+      if tr is None or t - tr["t_meas"] > self._hold_limit(tr, t):
+        out[side] = dict(state="none")
+        continue
+      x, y = self._predict(tr, t)
+      prediction = []
+      for horizon in (0.5, 1.0):
+        decay = 2.0 * (1.0 - math.exp(-horizon / 2.0))
+        prediction.append((round(x + tr["vx"] * decay, 2), round(y + tr["vy"] * decay, 2)))
+      out[side] = dict(state=tr["state"], x=round(x, 2), y=round(y, 2),
+                       vx=round(tr["vx"], 2), vy=round(tr["vy"], 2),
+                       age_s=round(t - tr["born"], 2),
+                       meas_age_s=round(t - tr["t_meas"], 3),
+                       sources=list(tr["sources"]), nominal=tr["nominal"],
+                       quality=0.0 if tr["nominal"] else (1.0 if len(tr["sources"]) > 1 else 0.6),
+                       history=[(round(h[0] - t, 2), round(h[1], 2), round(h[2], 2))
+                                for h in tr["history"]],
+                       prediction=prediction)
+    return out
+
+
 def read_rear_cluster(payload, smoother=None, t=0.0):
   """Cluster points from one EV6_XY_V1 payload; () on any malformed input.
 

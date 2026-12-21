@@ -23,7 +23,7 @@ from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
-from openpilot.system.manager.ev6_research.radar_interface import CornerClusterSmoother, RearClusterSmoother, read_rear_cluster, rear_radar_track_points
+from openpilot.system.manager.ev6_research.radar_interface import CornerClusterSmoother, RearClusterSmoother, SideLaneTracker, read_rear_cluster
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 
 REPLAY = "REPLAY" in os.environ
@@ -76,6 +76,7 @@ class Car:
     self.ev6_rear_cluster_points = (0.0, ())  # (monotonic stamp, BCW-confirmed rear-scan points)
     self.ev6_rear_cluster_smoother = RearClusterSmoother()
     self.ev6_corner_cluster_smoother = CornerClusterSmoother()
+    self.ev6_side_lane_tracker = SideLaneTracker()
     self.ev6_other_radar_points = ()
     self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks'] + ['carParamsSP', 'carStateSP'])
 
@@ -212,6 +213,9 @@ class Car:
       try:
         if RD.errors.canError:
           corner_smoother.clear()
+          tracker = getattr(self, "ev6_side_lane_tracker", None)
+          if tracker is not None:
+            tracker.clear()
           self.ev6_other_radar_points = ()
         else:
           now = time.monotonic()
@@ -245,24 +249,42 @@ class Car:
       self.ev6_rear_cluster_points = (now, rear_points)
       corner_smoother = getattr(self, "ev6_corner_cluster_smoother", None)
       corner_points = corner_smoother.output(now) if corner_smoother is not None else ()
-      points = getattr(self, "ev6_other_radar_points", ()) + corner_points + rear_points
+      # Fuse rear-scan + corner measurements into one adjacent-lane track
+      # per side (trajectory + driving state: approaching / passing /
+      # alongside / falling_behind / leaving). The fused point replaces
+      # the separate rear + absorbed corner points for the OEM cluster;
+      # other corner objects remain ordinary points.
+      tracker = getattr(self, "ev6_side_lane_tracker", None)
+      if tracker is None:
+        tracker = self.ev6_side_lane_tracker = SideLaneTracker()
+      try:
+        fused_points, fused_radar_points, consumed = tracker.update(rear_points, corner_points, now)
+        self.ev6_side_lane_tracks = tracker.snapshot(now)
+        self.CI.CS.ev6_side_lane_tracks = self.ev6_side_lane_tracks
+      except Exception:
+        tracker.clear()
+        fused_points, fused_radar_points, consumed = rear_points, (), set()
+      remaining_corner = tuple(p for p in corner_points if id(p) not in consumed)
+      points = getattr(self, "ev6_other_radar_points", ()) + remaining_corner + fused_points
       self.CI.CS.ev6_cluster_radar_snapshot = (now, points)
 
-      # Publish real rear-scan tracks (never the BCW nominal point) in
-      # radarTracks so the C4 UI shows the approaching rear vehicle.
-      # radard ignores dRel < 0 points, so rear tracks cannot become a
-      # lead; a passing vehicle entering the front quadrant is an
-      # adjacent-lane point like the existing corner objects.
+      # Publish the fused side-lane track (only when a real rear-scan
+      # measurement contributes; never the BCW nominal point, never a
+      # corner-only track already in radarTracks) so the C4 UI shows one
+      # continuous adjacent-lane trajectory. radard ignores dRel < 0
+      # points, so rear tracks cannot become a lead; a passing vehicle
+      # entering the front quadrant is an adjacent-lane point like the
+      # existing corner objects.
       if RD is not None and not RD.errors.canError:
         try:
           injected = []
-          for point in rear_radar_track_points(rear_points):
+          for point in fused_radar_points:
             pt = structs.RadarData.RadarPoint()
             pt.trackId = point.trackId
             pt.dRel = point.dRel
             pt.yRel = point.yRel
             pt.vRel = point.vRel
-            pt.yvRel = 0.0
+            pt.yvRel = getattr(point, "yvRel", 0.0)
             pt.measured = True
             pt.radarSource = "rearScan"
             injected.append(pt)

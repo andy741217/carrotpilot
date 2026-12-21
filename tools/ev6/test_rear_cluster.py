@@ -4,7 +4,8 @@ import unittest
 from types import SimpleNamespace
 
 from openpilot.system.manager.ev6_research.radar_interface import (
-  CornerClusterSmoother, RearClusterSmoother, read_display, read_rear_cluster, rear_cluster_points,
+  CornerClusterSmoother, RearClusterSmoother, SideLaneTracker, read_display, read_rear_cluster,
+  rear_cluster_points,
   rear_radar_track_points)
 
 
@@ -360,6 +361,148 @@ class TestRearRadarTrackPoints(unittest.TestCase):
            SimpleNamespace(nominal=True, dRel=-4.0, yRel=3.0, vRel=1.0)]
     self.assertEqual(rear_radar_track_points(bad), ())
     self.assertEqual(rear_radar_track_points(None), ())
+
+
+
+def rear_pt(x, y=-3.3, vx=0.0, nominal=False, track_id=2001):
+  return SimpleNamespace(measured=True, trackId=track_id, radarSource="rearScan",
+                         dRel=x, yRel=y, vRel=vx, yvRel=0.0, nominal=nominal)
+
+
+class TestSideLaneTracker(unittest.TestCase):
+  def run_seq(self, tracker, frames, dt=0.04):
+    """frames: list of (rear_tuple, corner_tuple); returns last outputs."""
+    out = None
+    for i, (rear, corners) in enumerate(frames):
+      out = tracker.update(rear, corners, dt * i)
+    return out
+
+  def test_passing_vehicle_state_progression(self):
+    # Right vehicle approaches from behind, passes, pulls away front:
+    # approaching -> passing -> leaving, one continuous fused track.
+    tracker = SideLaneTracker()
+    states = []
+    xs = []
+    for i in range(150):  # x: -10 -> +11.9 at vx=+3.65 m/s
+      x = -10.0 + 0.146 * i
+      cluster, radar, _ = tracker.update((rear_pt(x, vx=3.65),), (), 0.04 * i)
+      self.assertEqual(len(cluster), 1)
+      states.append(cluster[0].side_lane_state)
+      xs.append(cluster[0].dRel)
+    self.assertEqual(states[0], "approaching")
+    self.assertIn("passing", states)
+    self.assertEqual(states[-1], "leaving")
+    order = [s for j, s in enumerate(states) if j == 0 or s != states[j - 1]]
+    self.assertEqual(order, ["approaching", "passing", "leaving"], order)
+    self.assertTrue(all(b >= a - 0.75 for a, b in zip(xs, xs[1:])), xs)  # slot mirror only
+    snap = tracker.snapshot(0.04 * 149)["R"]
+    self.assertEqual(snap["state"], "leaving")
+    self.assertGreater(len(snap["history"]), 10)
+    self.assertGreater(snap["prediction"][1][0], snap["x"])  # heading front
+
+  def test_overtaken_vehicle_falling_behind(self):
+    # Corner-only right vehicle ego overtakes: alongside -> falling_behind,
+    # slides into rear quadrant as one track, never injected to radarTracks
+    # (corner object already there).
+    tracker = SideLaneTracker()
+    states = []
+    for i in range(145):  # x: 3 -> -14.3 at vx=-3 m/s
+      x = 3.0 - 0.12 * i
+      cluster, radar, consumed = tracker.update((), (corner(x=x, vx=-3.0),), 0.04 * i)
+      self.assertEqual(len(cluster), 1)
+      self.assertEqual(radar, ())
+      self.assertEqual(len(consumed), 1)
+      states.append(cluster[0].side_lane_state)
+    self.assertIn("falling_behind", states)
+    self.assertEqual(states[-1], "leaving")
+    snap = tracker.snapshot(0.04 * 144)["R"]
+    self.assertLess(snap["x"], -10)
+    self.assertLess(snap["prediction"][1][0], snap["x"])  # heading rear
+
+  def test_alongside_pacing_no_flap(self):
+    tracker = SideLaneTracker()
+    states = set()
+    for i in range(75):  # pacing beside ego, vx jitter around 0
+      vx = 0.4 if i % 2 else -0.4
+      cluster, _, _ = tracker.update((rear_pt(0.8, vx=vx),), (), 0.04 * i)
+      states.add(cluster[0].side_lane_state)
+    self.assertEqual(states, {"alongside"})
+
+  def test_fusion_same_vehicle_single_point(self):
+    # Scan + corner see the same right vehicle near each other: one fused
+    # cluster point, corner consumed, fused point published to radarTracks.
+    tracker = SideLaneTracker()
+    for i in range(30):
+      x = -3.0 + 0.08 * i
+      c = corner(x=x + 0.6, y=-3.1, vx=2.0)
+      cluster, radar, consumed = tracker.update((rear_pt(x, vx=2.0),), (c,), 0.04 * i)
+    self.assertEqual(len(cluster), 1)
+    self.assertEqual(cluster[0].trackId, 2001)
+    self.assertEqual(len(radar), 1)
+    self.assertEqual(consumed, {id(c)})
+    snap = tracker.snapshot(0.04 * 29)["R"]
+    self.assertEqual(snap["sources"], ["corner180", "rearScan"])
+    self.assertEqual(snap["quality"], 1.0)
+    # Fused x sits between scan and corner measurements.
+    self.assertTrue(-3.0 + 0.08 * 29 - 0.3 <= cluster[0].dRel <= -3.0 + 0.08 * 29 + 0.9)
+
+  def test_separate_vehicles_not_fused(self):
+    # Corner object far from the scan vehicle (different car ahead):
+    # not absorbed; side track follows the scan vehicle.
+    tracker = SideLaneTracker()
+    c = corner(x=12.0, y=-3.3, vx=0.0)
+    cluster, radar, consumed = tracker.update((rear_pt(-4.0, vx=2.0),), (c,), 0.0)
+    self.assertEqual(consumed, set())
+    self.assertEqual(len(cluster), 1)
+    self.assertLess(cluster[0].dRel, 0)
+    self.assertEqual(len(radar), 1)
+
+  def test_nominal_display_only_never_radar(self):
+    tracker = SideLaneTracker()
+    for i in range(25):  # nominal entry driving in from -9 m
+      cluster, radar, _ = tracker.update(
+        (rear_pt(-9.0 + 0.1 * i, vx=1.0, nominal=True),), (), 0.04 * i)
+      self.assertEqual(len(cluster), 1)
+      self.assertEqual(radar, ())
+    snap = tracker.snapshot(0.04 * 24)["R"]
+    self.assertTrue(snap["nominal"])
+    self.assertEqual(snap["quality"], 0.0)
+    self.assertEqual(snap["state"], "approaching")
+
+  def test_expiry_and_history_bounds(self):
+    tracker = SideLaneTracker()
+    for i in range(100):  # pacing rear vehicle, vx ~0: short hold only
+      tracker.update((rear_pt(-4.0, vx=0.0),), (), 0.04 * i)
+    snap = tracker.snapshot(0.04 * 99)["R"]
+    self.assertTrue(all(h[0] >= -3.01 for h in snap["history"]))
+    cluster, radar, _ = tracker.update((), (), 0.04 * 99 + 0.2)
+    self.assertEqual(len(cluster), 1)  # dropout hold
+    cluster, radar, _ = tracker.update((), (), 0.04 * 99 + 0.35)
+    self.assertEqual(cluster, ())
+    self.assertEqual(tracker.snapshot(0.04 * 99 + 0.35)["R"], {"state": "none"})
+
+  def test_both_sides_independent(self):
+    tracker = SideLaneTracker()
+    for i in range(60):
+      left = rear_pt(-6.0 + 0.12 * i, y=3.3, vx=3.0, track_id=2000)   # passing left
+      right = corner(x=4.0 - 0.12 * i, y=-3.3, vx=-3.0)               # overtaken right
+      cluster, radar, _ = tracker.update((left,), (right,), 0.04 * i)
+    by_id = {p.trackId: p for p in cluster}
+    self.assertEqual(set(by_id), {2000, 2001})
+    self.assertIn(by_id[2000].side_lane_state, ("approaching", "passing"))
+    self.assertEqual(by_id[2001].side_lane_state, "falling_behind")
+    self.assertEqual([p.trackId for p in radar], [2000])  # only scan side injected
+
+  def test_malformed_ignored(self):
+    tracker = SideLaneTracker()
+    bad_rear = [None, "junk", rear_pt(float("nan")), rear_pt(-4.0, y=0.5)]
+    bad_corner = [None, corner(y=-1.0), corner(source="frontRadar")]
+    cluster, radar, consumed = tracker.update(bad_rear, bad_corner, 0.0)
+    self.assertEqual((cluster, radar, consumed), ((), (), set()))
+    cluster, _, _ = tracker.update((rear_pt(-4.0, vx=2.0),), (), 0.04)
+    self.assertEqual(len(cluster), 1)
+    tracker.clear()
+    self.assertEqual(tracker.snapshot(0.08)["R"], {"state": "none"})
 
 
 if __name__ == "__main__":
