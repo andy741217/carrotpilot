@@ -1,5 +1,6 @@
 """EV6 display-only radar pages. Coordinates are relative to the front bumper."""
 import math
+from openpilot.system.manager.ev6_research.radar_interface import BASES, TTL, read_points
 from collections import deque
 
 from openpilot.system.manager.ev6_research.decoder import CORNERS, SideEntry, decode
@@ -101,9 +102,12 @@ class SpasMonitor:
     return tuple(sum(addr in self.probe_seen and 0 <= now_ns - self.probe_seen[addr] < 250_000_000
                      for addr in group) for group in self.groups) + (recent,) + self.activity(now_ns) + self.test_points(now_ns)
 
+  def observe_xy(self, payload):
+    self.xy_test = read_points(payload)
+
   def test_points(self, now_ns):
-    return tuple(value if 0 <= now_ns - t < 250_000_000 else None
-                 for t, value in (self.xy_test.get(a, (0, None)) for a in (0x270, 0x288)))
+    return tuple(tuple(point for a, (t, point) in sorted(self.xy_test.items())
+                       if base <= a < base + 8 and 0 <= now_ns - t < TTL) for base in BASES)
 
   def observe(self, event):
     if event.valid:
@@ -111,13 +115,6 @@ class SpasMonitor:
         address = frame.address
         if address in self.sector_ids and frame.src == 1 and len(frame.dat) == 32:
           data = frame.dat
-          if address in (0x270, 0x288):
-            # EV6 241/279 first-slot hypothesis only. See ev6_rear_xy.dbc.
-            word = int.from_bytes(data[8:11], "little")
-            distance = (word & 2047) / 10
-            lateral = (((word >> 11 & 4095) ^ 2048) - 2048) / 20
-            point = (distance, lateral) if 0 < distance <= 60 and abs(lateral) <= 25 else None
-            self.xy_test[address] = event.logMonoTime, point
           hits = sum(int.from_bytes(data[i:i+2], "little") < 500 for i in self.offsets)
           self.sectors[self.sector_ids[address]].append((event.logMonoTime, address, hits))
         if address in CORNERS and frame.src == 1:

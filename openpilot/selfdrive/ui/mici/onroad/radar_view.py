@@ -193,15 +193,16 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line):
     start = origin + 48
     line((x + 7, start), (x + w - 7, start))
     line((cx, start), (cx, bottom - 14))
-    for side, point, color in ((-1, samples[6], rl.Color(211, 150, 255, 255)), (1, samples[7], BLUE)):
+    for side, group, color in ((-1, samples[6], rl.Color(211, 150, 255, 255)), (1, samples[7], BLUE)):
       label = "--"
-      if point is not None:
-        d, lat = point
+      for d, lat in group:
         px = cx + side * round(6 + abs(lat) / 25 * (w / 2 - 20))
         py = start + 5 + round(d / 60 * (inset - 21))
         for dx in (-4, 4):
           for dy in (-4, 4):
             line((px + dx, py), (px, py + dy), color)
+      if group:
+        d, lat = min(group)
         label = f"{d:.1f}/{lat:+.1f}"
       text(label, x + 5 if side < 0 else cx + 18, bottom - 13, color, 10)
     text("TEST", cx - 15, bottom - 13, AMBER, 11)

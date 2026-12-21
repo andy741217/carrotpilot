@@ -141,14 +141,21 @@ class TestSpasMonitor(unittest.TestCase):
     self.assertEqual(monitor.samples(1_700_000_000)[4:6], ("--", "--"))
 
   def test_xy_experiment(self):
+    import json
+    from openpilot.system.manager.ev6_research.radar_interface import RadarInterface
+    radar = RadarInterface()
     monitor = pages.SpasMonitor()
-    def send(a, raw, bus=1):
-      frame = Obj(address=a, src=bus, dat=(raw << 64).to_bytes(32, "little"))
-      monitor.observe(Obj(valid=True, logMonoTime=100, can=[frame]))
-    send(0x270, 135 | (4095 << 11))
-    send(0x288, 600 | (70 << 11))
-    send(0x270, 0, 0)
-    self.assertEqual(monitor.samples(101)[6:], ((13.5, -0.05), (60, 3.5)))
-    send(0x288, 1856 | (419 << 11))
-    self.assertIsNone(monitor.samples(101)[7])
-    self.assertEqual(monitor.samples(250000100)[6:], (None, None))
+    def frame(a, raw, bus=1):
+      return Obj(address=a, src=bus, dat=(raw << 64).to_bytes(32, "little"))
+    packet = Obj(valid=True, logMonoTime=100, can=[frame(0x270, 135 | (4095 << 11)), frame(0x28f, 600 | (70 << 11)),
+                                                 frame(0x270, 0, 0), frame(0x277, 1856)])
+    monitor.observe(packet)
+    self.assertEqual(monitor.samples(101)[6:], ((), ()))
+    monitor.observe_xy(radar.update(packet))
+    self.assertEqual(monitor.samples(101)[6:], (((13.5, -0.05),), ((60, 3.5),)))
+    self.assertEqual(monitor.samples(250000100)[6:], ((), ()))
+    packet.logMonoTime += 50_000_000
+    packet.can = [frame(0x270, 130)]
+    self.assertEqual(json.loads(radar.update(packet))["rows"][0]["dxdt"], -10)
+    monitor.observe_xy(b"unrelated")
+    self.assertEqual(monitor.test_points(packet.logMonoTime), ((), ()))

@@ -271,6 +271,7 @@ class AugmentedRoadView(CameraView):
     # Offroad shows the side panel in its disengaged state with text in the camera area
     if not ui_state.started:
       self._spas_socket = None
+      self._xy_socket = None
       self._pages = RadarPages()
       self._radar_rect = self._radar_press = None
       rl.draw_rectangle_rec(self.rect, rl.BLACK)
@@ -315,6 +316,10 @@ class AugmentedRoadView(CameraView):
       if self._spas_socket is None:
         self._spas_socket = messaging.sub_sock("can")
         self._spas = SpasMonitor()
+        self._xy_socket = messaging.sub_sock("customReservedRawData0", conflate=True)
+      xy_event = messaging.recv_one_or_none(self._xy_socket)
+      if xy_event is not None and xy_event.valid:
+        self._spas.observe_xy(xy_event.customReservedRawData0)
       # Bound UI work even when the CAN publisher is faster than the display.
       for _ in range(6):
         packet = messaging.recv_one_or_none(self._spas_socket)
@@ -324,6 +329,7 @@ class AugmentedRoadView(CameraView):
       spas_label = self._spas.label(time.monotonic_ns())
     else:
       self._spas_socket = None
+      self._xy_socket = None
     tracks = draw_radar(ui_state, self._radar_rect, page, self._pages.reverse, spas_label,
                         self._spas.samples(time.monotonic_ns()) if bev else None) if panel and not full else []
 
