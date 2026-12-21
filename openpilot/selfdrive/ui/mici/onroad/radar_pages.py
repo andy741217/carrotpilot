@@ -174,9 +174,22 @@ def side_speed(points, sign):
 class BevMap:
   """Local panel coordinates. Keep icons outside the header, labels and footer."""
   def __init__(self, w, h):
-    self.cx, self.cy = w // 2, (h + 10) // 2
-    self.sy = min((h - 56) / 190, (self.cx - 32) / 25)
-    self.sx = self.sy
+    self.cx = w // 2
+    self.sy = (h - 42) / 155
+    self.cy = 25 + round(95 * self.sy)
+    self.sx = (self.cx - 34) / 25
 
   def xy(self, d, lat):
     return self.cx - round(lat * self.sx), self.cy - round(d * self.sy)
+
+
+def passing_side(points, entry):
+  """Corroborate recent side entry with a measured, advancing corner track."""
+  if entry not in ("L", "R"):
+    return None
+  sign = 1 if entry == "L" else -1
+  for p in points:
+    if (str(p.radarSource) == "corner180" and p.measured and p.trackId >= 1000
+        and 0.2 < p.dRel <= 12 and 1.4 <= sign * p.yRel <= 4.5 and 0.5 < p.vRel <= 45):
+      return entry
+  return None

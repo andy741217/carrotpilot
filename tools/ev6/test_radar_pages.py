@@ -164,11 +164,11 @@ class TestSpasMonitor(unittest.TestCase):
     for h in range(215, 721):
       for w in (185, 196, 321):
         view = pages.BevMap(w, h)
-        self.assertEqual(view.sx, view.sy)
+        self.assertGreater(view.sx, 0)
         left, front = view.xy(95, 25)
-        right, rear = view.xy(-95, -25)
+        right, rear = view.xy(-60, -25)
         self.assertTrue(25 < left < view.cx < right < w - 25)
-        self.assertTrue(26 < front < view.cy < rear < h - 16)
+        self.assertTrue(24 <= front < view.cy < rear <= h - 16)
         self.assertGreater(view.xy(-10.4, -4.8)[1], view.cy)
 
   def test_bev_lines(self):
@@ -177,3 +177,13 @@ class TestSpasMonitor(unittest.TestCase):
     rows = list(pages.road_segments(model, 0, limit=95, bev=True))
     self.assertEqual([edge for edge, _, _ in rows], [True, False])
     self.assertEqual(rows[0][-1], (95, -1))
+
+  def test_passing_side(self):
+    for side, y in (("L", 3), ("R", -3)):
+      p = Obj(radarSource="corner180", measured=True, trackId=1001, dRel=2, yRel=y, vRel=3)
+      self.assertEqual(pages.passing_side([p], side), side)
+      self.assertIsNone(pages.passing_side([p], ""))
+      p.vRel = -1
+      self.assertIsNone(pages.passing_side([p], side))
+      p.vRel, p.measured = 3, False
+      self.assertIsNone(pages.passing_side([p], side))

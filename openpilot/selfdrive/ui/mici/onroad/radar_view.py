@@ -1,7 +1,7 @@
 import math
 import raylib_nb as rl
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
-from openpilot.selfdrive.ui.mici.onroad.radar_pages import BevMap, arc_points, lead_source, radar_rows, road_segments
+from openpilot.selfdrive.ui.mici.onroad.radar_pages import BevMap, arc_points, lead_source, passing_side, radar_rows, road_segments
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 
 COLORS = {"frontRadar": (255, 181, 44), "scc": (116, 178, 255), "corner180": (69, 245, 210),
@@ -151,18 +151,13 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line, model=
   text(status, x + 6, y + 4, rl.WHITE if online else AMBER, 13)
   if cs is not None and math.isfinite(cs.vEgo):
     text(f"{abs(cs.vEgo)*3.6:.0f} km/h", x + w - 60, y + 4, rl.WHITE, 12)
-  for d in range(-80, 81, 20):
+  for d in range(-60, 81, 20):
     if d:
       text(f"{d:+d} m", x + 3, xy(d, 0)[1] - 5, muted, 10)
   if model is not None:
     for edge, start, end in road_segments(model, RADAR_TO_CAMERA, limit=95, bev=True):
       line(xy(*start), xy(*end), rl.Color(154, 69, 57, 255) if edge else muted)
 
-  for side, active in ((-1, cs and cs.leftBlindspot), (1, cs and cs.rightBlindspot)):
-    box = rl.Rectangle(cx + side * 12 - 6, cy, 12, 14)
-    rl.draw_rectangle_rounded_lines_ex(box, 0.35, 4, 1, AMBER if active else GRID)
-    if active:
-      text("BCW", x + 4 if side < 0 else x + w - 27, cy, AMBER, 10)
   rl.draw_rectangle_rounded(rl.Rectangle(cx - 4, cy, 9, 12), 0.55, 4, rl.WHITE)
   rl.draw_rectangle(cx - 2, cy + 2, 5, 3, bg)
 
@@ -183,6 +178,9 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line, model=
   for sign, group, color in ((1, samples[6], purple), (-1, samples[7], red)):
     for distance, lateral in group:
       marker(*xy(-distance, sign * abs(lateral)), color)
+  passing = passing_side(points, samples[3]) if online else None
+  if passing:
+    text(passing + " PASS", x + 3 if passing == "L" else x + w - 43, cy - 5, BLUE, 11)
   for i in range(3):
     rl.draw_circle(cx + (i - 1) * 11, y + h - 9, 2, rl.WHITE if i == 2 else GRID)
   return tracks
