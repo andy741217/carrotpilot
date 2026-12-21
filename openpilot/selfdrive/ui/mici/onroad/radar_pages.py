@@ -101,7 +101,7 @@ class SpasMonitor:
   def samples(self, now_ns):
     recent = self.mark[1] if self.mark and 0 <= now_ns - self.mark[0] < 2_000_000_000 else ""
     return tuple(sum(addr in self.probe_seen and 0 <= now_ns - self.probe_seen[addr] < 250_000_000
-                     for addr in group) for group in self.groups) + (recent,) + self.activity(now_ns) + self.confirmed_sides(now_ns)
+                     for addr in group) for group in self.groups) + (recent,) + self.activity(now_ns) + self.rear_markers(now_ns)
 
   def observe_xy(self, payload):
     self.xy_test = read_points(payload)
@@ -110,12 +110,11 @@ class SpasMonitor:
     return tuple(tuple(point for a, (t, point) in sorted(self.xy_test.items())
                        if base <= a < base + 8 and 0 <= now_ns - t < TTL) for base in BASES)
 
-  def confirmed_sides(self, now_ns):
-    # BCW indicates a side, not a verified object location. Fail closed on a missed stream.
-    if self.bcw is None or not 0 <= now_ns - self.bcw[0] < 150_000_000:
-      return (), ()
-    left, right = self.test_points(now_ns)
-    return (left if self.bcw[1] else (), right if self.bcw[2] else ())
+  def rear_markers(self, now_ns):
+    # BCW changes the symbol on its side only. XY freshness controls visibility.
+    active = self.bcw[1:] if self.bcw and 0 <= now_ns - self.bcw[0] < 150_000_000 else (False, False)
+    return tuple(tuple((d, lat, active[i]) for d, lat in group)
+                 for i, group in enumerate(self.test_points(now_ns)))
 
   def observe(self, event):
     if event.valid:

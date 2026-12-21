@@ -143,6 +143,9 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line, model=
     u, v = view.xy(d, lat)
     return x + u, y + v
 
+  def radar_dot(px, py):
+    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 3, py - 3, 7, 7), 1.0, 5, 1, BLUE)
+
   def marker(px, py, color):
     rl.draw_rectangle_rounded(rl.Rectangle(px - 2, py - 3, 5, 7), 0.55, 4, color)
 
@@ -169,16 +172,19 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line, model=
     if str(p.radarSource).startswith("corner"):
       marker(px, py, rl.Color(255, 151, 13, 255) if p.yRel >= 0 else rl.Color(255, 202, 0, 255))
     else:
-      rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 3, py - 3, 7, 7), 1.0, 5, 1, BLUE)
+      radar_dot(px, py)
   if online and source and 0 <= lead.dRel <= 95 and abs(lead.yRel) <= 25:
     px, py = xy(lead.dRel, lead.yRel)
     rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 5, py - 5, 11, 11), 1.0, 5, 1, rl.Color(58, 201, 101, 255))
 
   # Display only. Preserve the existing X range gate and ID-based side hypothesis.
   for sign, group, color in ((1, samples[6], purple), (-1, samples[7], red)):
-    for distance, lateral in group:
+    for distance, lateral, bcw in group:
       px, py = xy(-distance, sign * abs(lateral))
-      rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 3, py - 4, 6, 8), 0.6, 4, 1, color)
+      if bcw:
+        rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 3, py - 4, 6, 8), 0.6, 4, 1, color)
+      else:
+        radar_dot(px, py)
   passing = passing_side(points, samples[3]) if online else None
   if passing:
     text(passing + " PASS", x + 3 if passing == "L" else x + w - 43, cy - 5, BLUE, 11)

@@ -188,19 +188,19 @@ class TestSpasMonitor(unittest.TestCase):
       p.vRel, p.measured = 3, False
       self.assertIsNone(pages.passing_side([p], side))
 
-  def test_same_side_bcw_gate(self):
+  def test_same_side_bcw_style(self):
     m = pages.SpasMonitor()
     m.xy_test = {0x270: (100, (12, 4)), 0x28d: (100, (10.4, 4.8))}
-    left, right = m.test_points(101)
+    dots = (((12, 4, False),), ((10.4, 4.8, False),))
     def bcw(l, r, bus=0, t=100):
       frame = Obj(address=0x1ba, src=bus, dat=bytes([0, 0, 0, l << 6, r]) + bytes(19))
       m.observe(Obj(valid=True, logMonoTime=t, can=[frame]))
     bcw(1, 1, 1)
-    self.assertEqual(m.samples(101)[6:], ((), ()))
+    self.assertEqual(m.samples(101)[6:], dots)
     for l, r in ((1, 0), (0, 1), (0, 0), (1, 1)):
       bcw(l, r)
-      self.assertEqual(m.samples(101)[6:], (left if l else (), right if r else ()))
-    self.assertEqual(m.samples(150000100)[6:], ((), ()))
+      self.assertEqual(m.samples(101)[6:], (((12, 4, bool(l)),), ((10.4, 4.8, bool(r)),)))
+    self.assertEqual(m.samples(150000100)[6:], dots)
     bcw(1, 1, t=250000100)
     self.assertEqual(m.samples(250000100)[6:], ((), ()))
     m.xy_test.clear()
