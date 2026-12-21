@@ -133,7 +133,9 @@ def rear_cluster_points(tracks, bcw_sides=None):
   """BCW-confirmed rear-scan tracks as OEM cluster quadrant candidate points.
 
   State bcw/follow tracks pass front (x up to 15 m, for LF/RF handoff as the
-  vehicle passes) and rear (x down to -25.5 m, LR/RR); lateral 1.4-6.3 m.
+  vehicle passes) and rear (x down to -25.5 m, LR/RR); lateral 1.4-9 m,
+  clamped to the 6.3 m field limit so a second-lane track still moves the
+  icon longitudinally instead of falling back to the nominal point.
   A side with fresh BCW but no usable track gets a nominal rear point so the
   cluster shows the vehicle for the whole BCW period, not only the last
   second before it reaches the side. Malformed input is skipped; this never
@@ -152,7 +154,7 @@ def rear_cluster_points(tracks, bcw_sides=None):
       if type(x) in (int, float) and type(y) in (int, float):
         x, y = float(x), float(y)
         if (math.isfinite(x) and math.isfinite(y) and -25.5 <= x <= 15.0
-            and 1.4 <= abs(y) <= 6.3 and (side == "L") == (y > 0)):
+            and 1.4 <= abs(y) <= 9.0 and (side == "L") == (y > 0)):
           point = _cluster_point(track_id, x, y)
     if point is None and bcw_sides.get(side) is True:
       point = _cluster_point(track_id, BCW_NOMINAL_X_M,

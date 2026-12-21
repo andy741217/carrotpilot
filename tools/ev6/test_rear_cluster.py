@@ -38,8 +38,16 @@ class TestRearClusterPoints(unittest.TestCase):
     self.assertEqual(rear_cluster_points(None), ())
     self.assertEqual(rear_cluster_points({}), ())
 
+  def test_over_lateral_track_clamped_not_nominal(self):
+    # Second-lane track beyond the 6.3 m field limit: keep its real x and
+    # clamp lateral to the edge instead of the fixed BCW nominal point.
+    points = rear_cluster_points({"R": track(x=-1.25, y=-6.5)}, {"R": True})
+    self.assertEqual([(p.dRel, p.yRel) for p in points], [(-1.75, -6.3)])
+    point = rear_cluster_points({"L": track(x=3.0, y=9.0)})[0]
+    self.assertEqual((point.dRel, point.yRel), (3.5, 6.3))
+
   def test_geometry_gates(self):
-    for row in (track(x=15.1), track(x=-25.6), track(y=1.3), track(y=6.4),
+    for row in (track(x=15.1), track(x=-25.6), track(y=1.3), track(y=9.1),
                 track(y=-3.6),  # left track with right-side lateral sign
                 track(x=float("nan")), track(y=float("inf")), track(x="-3.0"), track(x=True),
                 {"state": "bcw"}, "bcw"):
