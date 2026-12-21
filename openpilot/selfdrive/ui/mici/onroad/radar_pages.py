@@ -66,23 +66,22 @@ class SpasMonitor:
 
   def __init__(self):
     self.last_seen = {}
-    self.candidates = {}
+    self.probe_seen = {}
+
+  # Unidentified Bus 1 traffic. A fresh ID is not a detected object.
+  groups = (range(0x1b6, 0x1ba), (0x1fb,), range(0x2bb, 0x2bf))
+  probes = frozenset().union(*groups)
 
   def samples(self, now_ns):
-    def value(addr):
-      stamp, raw = self.candidates.get(addr, (-1, 2047))
-      if 0 <= now_ns - stamp < 250_000_000 and raw != 2047:
-        return f"{raw / 10:.1f}"
-      return "--"
-    return value(0x241), value(0x279)
+    return tuple(sum(addr in self.probe_seen and 0 <= now_ns - self.probe_seen[addr] < 250_000_000
+                     for addr in group) for group in self.groups)
 
   def observe(self, event):
     if event.valid:
       for frame in event.can:
         address = frame.address
-        if address in (0x241, 0x279) and frame.src == 1 and len(frame.dat) == 24:
-          data = frame.dat
-          self.candidates[address] = event.logMonoTime, data[8] | ((data[9] & 7) << 8)
+        if address in self.probes and frame.src == 1 and len(frame.dat) == 32:
+          self.probe_seen[address] = event.logMonoTime
         if address in self.sizes and frame.src < 128 and len(frame.dat) == self.sizes[address]:
           self.last_seen[address] = event.logMonoTime
 
@@ -119,3 +118,10 @@ def road_segments(model, camera_to_bumper):
           if lo < hi:
             yield is_path, (d + dx * lo, lat + dy * lo), (d + dx * hi, lat + dy * hi)
       previous = point
+
+
+# Side tracks near the bumper only. Never extrapolate past zero.
+def side_speed(points, sign):
+  side = [p for p in points if str(p.radarSource) == "corner180" and 0 <= p.dRel <= 0.2
+          and 1.4 <= sign * p.yRel <= 4.5 and math.isfinite(p.vRel)]
+  return f"{min(side, key=lambda p: abs(p.yRel)).vRel:+.1f}" if side else "--"

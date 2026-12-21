@@ -1,7 +1,7 @@
 import math
 import raylib_nb as rl
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
-from openpilot.selfdrive.ui.mici.onroad.radar_pages import arc_points, lead_source, radar_rows, road_segments
+from openpilot.selfdrive.ui.mici.onroad.radar_pages import arc_points, lead_source, radar_rows, road_segments, side_speed
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 
 COLORS = {"frontRadar": (255, 181, 44), "scc": (116, 178, 255), "corner180": (69, 245, 210),
@@ -137,7 +137,6 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line):
   top, bottom = y + 50, y + h - 57
   origin = bottom - 50
   sy, sx = (origin - top) / 60, (w - 48) / 18
-  mint = rl.Color(*COLORS["corner180"], 255)
   muted = rl.Color(158, 182, 205, 255)
   tracks = [(p, rl.Color(*COLORS.get(str(p.radarSource), (220, 220, 220)), 255)) for p in points]
 
@@ -188,11 +187,10 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line):
          rl.BLACK if active else muted, 12)
   text("REAR UNVERIFIED", cx - 61, origin + 31, AMBER, 13)
   line((x + 7, bottom), (x + w - 7, bottom))
-  text("FRONT", x + 8, bottom + 4, AMBER, 12)
-  text("CORNER", cx - 28, bottom + 4, mint, 12)
-  text("EST m", x + w - 50, bottom + 4, muted, 12)
-  text(f"241  {samples[0]}", x + 8, bottom + 23, BLUE, 14)
-  text(f"279  {samples[1]}", cx + 6, bottom + 23, BLUE, 14)
+  text(f"L {side_speed(points, 1)}", x + 7, bottom + 4, BLUE, 13)
+  text("Vx m/s", cx - 22, bottom + 4, muted, 12)
+  text(f"R {side_speed(points, -1)}", cx + 37, bottom + 4, BLUE, 13)
+  text(f"RX  1B6 {samples[0]}/4   1FB {samples[1]}/1   2BB {samples[2]}/4", x + 6, bottom + 24, muted, 11)
   for i in range(3):
     rl.draw_circle(cx + (i - 1) * 14, y + h - 7, 3, rl.WHITE if i == 2 else GRID)
   return tracks

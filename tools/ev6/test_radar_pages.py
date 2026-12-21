@@ -93,20 +93,31 @@ class TestSpasMonitor(unittest.TestCase):
     self.assertEqual(len(segments), 1)
     self.assertAlmostEqual(segments[0][2][1], 8.4)
 
-  def test_bev_candidate_freshness_and_bus(self):
+  def test_rear_research_rx_only(self):
     monitor = pages.SpasMonitor()
 
-    def rx(addr, raw, src=1, length=24, valid=True):
-      data = (raw << 64).to_bytes(length, "little")
-      frame = Obj(address=addr, src=src, dat=data)
+    def rx(addr, src=1, length=32, valid=True):
+      frame = Obj(address=addr, src=src, dat=bytes(length))
       monitor.observe(Obj(valid=valid, logMonoTime=100, can=[frame]))
 
-    rx(0x241, 449 | 0xf800)
-    rx(0x279, 451)
-    rx(0x241, 0, src=0)
-    rx(0x241, 0, length=32)
-    rx(0x279, 0, valid=False)
-    self.assertEqual(monitor.samples(101), ("44.9", "45.1"))
-    self.assertEqual(monitor.samples(250000100), ("--", "--"))
-    rx(0x279, 2047)
-    self.assertEqual(monitor.samples(102), ("44.9", "--"))
+    rx(0x241, length=24)
+    rx(0x279, length=24)
+    rx(0x1b6, src=0)
+    rx(0x1fb, length=24)
+    rx(0x2bb, valid=False)
+    self.assertEqual(monitor.samples(101), (0, 0, 0))
+    for addr in [0x1b6, 0x1b6, 0x1b9, 0x1fb, 0x2be]:
+      rx(addr)
+    self.assertEqual(monitor.samples(101), (2, 1, 1))
+    self.assertEqual(monitor.samples(99), (0, 0, 0))
+    self.assertEqual(monitor.samples(250000100), (0, 0, 0))
+
+  def test_side_speed_excludes_front_and_unverified_rear(self):
+    def point(y, v, x=0, source="corner180"):
+      return Obj(yRel=y, dRel=x, vRel=v, radarSource=source)
+    tracks = [point(2, 2, -1), point(2, 3, .3), point(2, 1, source="frontRadar"), point(-3, float("nan"))]
+    self.assertEqual(pages.side_speed(tracks, 1), "--")
+    self.assertEqual(pages.side_speed(tracks, -1), "--")
+    tracks.extend([point(3, 4), point(-3.7, -10.8, .2), point(4, 8)])
+    self.assertEqual(pages.side_speed(tracks, 1), "+4.0")
+    self.assertEqual(pages.side_speed(tracks, -1), "-10.8")
