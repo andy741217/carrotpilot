@@ -202,18 +202,50 @@ class TestSpasMonitor(unittest.TestCase):
 
   def test_same_side_bcw_style(self):
     m = pages.SpasMonitor()
-    m.xy_test = {0x270: (100, (12, 4)), 0x28d: (100, (10.4, 4.8))}
+    import json
+    for t in (100, 50_000_100, 100_000_100):
+      rows = [dict(id=a, t=t, x=x, y=y, shown=True) for a, x, y in ((0x270, 12, 4), (0x28d, 10.4, 4.8))]
+      m.observe_xy(json.dumps(dict(schema="EV6_XY_V1", rows=rows)))
     dots = (((12, 4, False),), ((10.4, 4.8, False),))
-    def bcw(l, r, bus=0, t=100):
+    def bcw(l, r, bus=0, t=100_000_100):
       frame = Obj(address=0x1ba, src=bus, dat=bytes([0, 0, 0, l << 6, r]) + bytes(19))
       m.observe(Obj(valid=True, logMonoTime=t, can=[frame]))
     bcw(1, 1, 1)
-    self.assertEqual(m.samples(101)[6:], dots)
+    self.assertEqual(m.samples(100_000_101)[6:], dots)
     for l, r in ((1, 0), (0, 1), (0, 0), (1, 1)):
       bcw(l, r)
-      self.assertEqual(m.samples(101)[6:], (((12, 4, bool(l)),), ((10.4, 4.8, bool(r)),)))
-    self.assertEqual(m.samples(150000100)[6:], dots)
-    bcw(1, 1, t=250000100)
-    self.assertEqual(m.samples(250000100)[6:], ((), ()))
-    m.xy_test.clear()
-    self.assertEqual(m.samples(250000101)[6:], ((), ()))
+      self.assertEqual(m.samples(100_000_101)[6:], (((12, 4, bool(l)),), ((10.4, 4.8, bool(r)),)))
+    self.assertEqual(m.samples(250000100)[6:], dots)
+    bcw(1, 1, t=350000100)
+    self.assertEqual(m.samples(350000100)[6:], ((), ()))
+    m.observe_xy(b"")
+    self.assertEqual(m.samples(350000101)[6:], ((), ()))
+
+  def test_rear_stability(self):
+    s = pages.RearSelector()
+    def frame(i, x, other):
+      t = i * 50_000_000
+      s.update({624: (t, (x, 3)), 625: (t, (other, 3))}, 624)
+      return s.markers(t, False)
+    self.assertEqual(frame(0, 10, 11), ())
+    self.assertEqual(frame(0, 10, 11), ())
+    self.assertEqual(frame(1, 10, 10), ())
+    self.assertEqual(frame(2, 10, 9), ((10, 3, False),))
+    self.assertEqual(frame(3, 10, 8), ((10, 3, False),))
+    self.assertEqual(frame(4, 10, 7), ((8, 3, False),))
+    self.assertEqual(frame(5, 35, 50), ())
+    self.assertEqual(frame(6, 35, 50), ())
+    self.assertEqual(frame(7, 35, 50), ((35, 3, False),))
+    self.assertEqual(s.markers(600_000_000, True), ())
+
+  def test_sector_only_requires_same_side_bcw(self):
+    m = pages.SpasMonitor()
+    for i in range(3):
+      raw = bytearray(32)
+      raw[8+4*i:10+4*i] = (250+i*20).to_bytes(2, "little")
+      m.observe(Obj(valid=True, logMonoTime=i*50_000_000, can=[Obj(address=0x28a, src=1, dat=raw)]))
+    m.bcw = (100_000_000, True, False)
+    self.assertEqual(m.rear_markers(100_000_000), ((), ()))
+    m.bcw = (100_000_000, False, True)
+    self.assertEqual(m.rear_markers(100_000_000), ((), ((None, None, True),)))
+    self.assertEqual(m.rear_markers(250_000_000), ((), ()))

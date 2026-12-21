@@ -171,6 +171,12 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line, model=
   for sign, group, color in ((1, samples[6], rl.Color(200, 125, 255, 255)),
                              (-1, samples[7], rl.Color(255, 77, 102, 255))):
     for distance, lateral, bcw in group:
+      if distance is None:
+        # Fixed edge indicator, outside the position plot. Never extrapolate XY.
+        left = x + 3 if sign > 0 else x + w - 26
+        rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(left, cy + 12, 23, 16), 0.4, 4, 1, color)
+        text("L" if sign > 0 else "R", left + 8, cy + 14, color, 11)
+        continue
       px, py = xy(-distance, sign * abs(lateral))
       if bcw:
         rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 4, py - 5, 8, 10), 0.5, 4, 2, color)

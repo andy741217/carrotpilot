@@ -1,6 +1,6 @@
 """EV6 display-only radar pages. Coordinates are relative to the front bumper."""
 import math
-from openpilot.system.manager.ev6_research.radar_interface import BASES, TTL, read_snapshot
+from openpilot.system.manager.ev6_research.radar_interface import BASES, TTL, read_snapshot, scan_v2
 
 from openpilot.system.manager.ev6_research.decoder import CORNERS, SideEntry, decode
 
@@ -63,6 +63,65 @@ def arc_points(angle, ratio, wheelbase, width):
   return paths
 
 
+class RearSelector:
+  """Display-only continuity per source slot. Slots are not vehicle IDs."""
+  def __init__(self):
+    self.runs = {}
+    self.selected = None
+    self.near = []
+
+  def sector(self, t, scan):
+    # Side evidence only. V2 bins 14..20 have no calibrated bearing.
+    choices = [(v, j) for j, (v, code, _) in enumerate(scan) if 100 <= v <= 630 and code != 13]
+    if self.near:
+      u, last, slot = self.near[-1]
+      if t == u:
+        return
+      adjacent = [(v, j) for v, j in choices if abs(v-last) <= 70 and abs(j-slot) <= 2]
+      if adjacent and 20_000_000 <= t-u <= 100_000_000:
+        self.near = self.near[-2:] + [(t, *min(adjacent, key=lambda p: abs(p[0]-last)))]
+        return
+    self.near = [(t, *min(choices))] if choices else []
+
+  def update(self, points, base):
+    for a in range(base, base + 8):
+      if a not in points:
+        self.runs.pop(a, None)
+        continue
+      t, (x, y) = points[a]
+      run = self.runs.get(a, [])
+      if run:
+        last, px, py = run[-1]
+        if t == last:
+          continue
+        dt = (t - last) / 1e9
+        if not 0 < dt <= .15 or abs(x-px) > .5 + 30*dt or abs(y-py) > .6 + 5*dt:
+          run = []
+      self.runs[a] = run[-2:] + [(t, x, y)]
+    if self.selected not in self.runs or len(self.runs[self.selected]) < 3:
+      self.selected = None
+
+  def markers(self, now, active):
+    choices = {}
+    for a, run in self.runs.items():
+      if len(run) != 3 or run[-1][0] - run[0][0] < 60_000_000 or not 0 <= now - run[-1][0] < TTL:
+        continue
+      # Three-frame median rejects a single outlier without inventing a new track.
+      x = sorted(r[1] for r in run)[1]
+      y = sorted(r[2] for r in run)[1]
+      choices[a] = (math.hypot(x, y), x, y)
+    if not choices:
+      self.selected = None
+      if active and len(self.near) == 3 and 0 <= now - self.near[-1][0] < 150_000_000:
+        return ((None, None, True),)
+      return ()
+    best = min(choices, key=lambda a: choices[a][0])
+    if self.selected not in choices or choices[best][0] + 1.5 < choices[self.selected][0]:
+      self.selected = best
+    _, x, y = choices[self.selected]
+    return ((x, y, active),)
+
+
 class SpasMonitor:
   """Read-only CAN presence check. RX does not imply usable parking information."""
   sizes = {0x165: 24, 0x16A: 32}
@@ -73,6 +132,7 @@ class SpasMonitor:
     self.entry = SideEntry()
     self.mark = None
     self.xy_test = {}
+    self.rear = [RearSelector() for _ in BASES]
     self.bcw = None
     self.scan_minima = {}
 
@@ -92,16 +152,17 @@ class SpasMonitor:
 
   def observe_xy(self, payload):
     self.xy_test, self.scan_minima = read_snapshot(payload)
+    for selector, base in zip(self.rear, BASES, strict=True):
+      selector.update(self.xy_test, base)
 
   def test_points(self, now_ns):
     return tuple(tuple(point for a, (t, point) in sorted(self.xy_test.items())
                        if base <= a < base + 8 and 0 <= now_ns - t < TTL) for base in BASES)
 
   def rear_markers(self, now_ns):
-    # BCW changes the symbol on its side only. XY freshness controls visibility.
+    # BCW changes the symbol on its side only. Only stable V2 plus BCW can supply a side-only marker.
     active = self.bcw[1:] if self.bcw and 0 <= now_ns - self.bcw[0] < 150_000_000 else (False, False)
-    return tuple(tuple((d, lat, active[i]) for d, lat in group)
-                 for i, group in enumerate(self.test_points(now_ns)))
+    return tuple(selector.markers(now_ns, active[i]) for i, selector in enumerate(self.rear))
 
   def observe(self, event):
     if event.valid:
@@ -112,6 +173,8 @@ class SpasMonitor:
           if len(frame.dat) == 24:
             flags = next(decode(0, address, frame.dat))
             self.bcw = event.logMonoTime, bool(flags["left"]), bool(flags["right"])
+        if address in (0x272, 0x28a) and frame.src == 1 and len(frame.dat) == 32:
+          self.rear[int(address == 0x28a)].sector(event.logMonoTime, scan_v2(frame.dat))
         if address in CORNERS and frame.src == 1:
           for row in decode(1, address, frame.dat):
             marker = self.entry.observe(event.logMonoTime, row)
