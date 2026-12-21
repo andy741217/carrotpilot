@@ -1,7 +1,13 @@
-"""Isolated EV6 display experiment. No car interface or radarTracks publisher."""
+"""Isolated EV6 display experiment. No car interface or radarTracks publisher.
+
+card.py may read the published rear_tracks and pass BCW-confirmed candidates
+(rear_cluster_points) to the OEM cluster LR/RR slots; nothing here sends CAN.
+"""
 import json
+import math
 import os
 import struct
+from types import SimpleNamespace
 from openpilot.system.manager.ev6_research.handoff import Handoff, NEAR
 from openpilot.system.manager.ev6_research.rear_track import TTL
 from openpilot.system.manager.ev6_research.sector_geometry import project_sector
@@ -96,6 +102,34 @@ def read_display(payload):
     return points, minima, tracks if isinstance(tracks, dict) or "rear_tracks" not in doc else {}
   except (TypeError, ValueError, KeyError, AttributeError, OverflowError, RecursionError):
     return {}, {}, {}
+
+
+def rear_cluster_points(tracks):
+  """BCW-confirmed rear-scan tracks as OEM cluster LR/RR candidate points.
+
+  Only state bcw/follow, rear of the scan origin, within the LR/RR field
+  ranges (distance <= 25.5 m, lateral 1.4-6.3 m). Malformed tracks are
+  skipped; this never raises on payload-shaped input.
+  """
+  points = []
+  if not isinstance(tracks, dict):
+    return ()
+  for side, track_id in (("L", 2000), ("R", 2001)):
+    row = tracks.get(side)
+    if not isinstance(row, dict) or row.get("state") not in ("bcw", "follow"):
+      continue
+    x, y = row.get("scan_x_est_m"), row.get("scan_y_est_m")
+    if type(x) not in (int, float) or type(y) not in (int, float):
+      continue
+    x, y = float(x), float(y)
+    if not math.isfinite(x) or not math.isfinite(y):
+      continue
+    if not -25.5 <= x < -0.2 or not 1.4 <= abs(y) <= 6.3:
+      continue
+    if (side == "L") != (y > 0):
+      continue
+    points.append(SimpleNamespace(measured=True, trackId=track_id, radarSource="rearScan", dRel=x, yRel=y))
+  return tuple(points)
 
 
 def read_snapshot(payload):

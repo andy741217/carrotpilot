@@ -23,6 +23,7 @@ from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
+from openpilot.system.manager.ev6_research.radar_interface import read_display, rear_cluster_points
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 
 REPLAY = "REPLAY" in os.environ
@@ -71,7 +72,8 @@ class Car:
 
   def __init__(self, CI=None, RI=None) -> None:
     self.can_sock = messaging.sub_sock('can', timeout=20)
-    self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents', 'modelV2'] + ['carControlSP', 'longitudinalPlanSP'])
+    self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents', 'modelV2', 'customReservedRawData0'] + ['carControlSP', 'longitudinalPlanSP'])
+    self.ev6_rear_cluster_points = (0.0, ())  # (monotonic stamp, BCW-confirmed rear-scan points)
     self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks'] + ['carParamsSP', 'carStateSP'])
 
     self.can_rcv_cum_timeout_counter = 0
@@ -198,9 +200,19 @@ class Car:
     RD: structs.RadarDataT | None = self.RI.update(can_list)
     if self.CP.carFingerprint == "KIA_EV6" and RD is not None:
       points = tuple(RD.points) if not RD.errors.canError else ()
+      stamp, rear_points = getattr(self, "ev6_rear_cluster_points", (0.0, ()))
+      if 0.0 <= time.monotonic() - stamp <= 0.35:
+        points += rear_points
       self.CI.CS.ev6_cluster_radar_snapshot = (time.monotonic(), points)
 
     self.sm.update(0)
+
+    if self.CP.carFingerprint == "KIA_EV6" and self.sm.updated['customReservedRawData0']:
+      try:
+        _, _, rear_tracks = read_display(self.sm['customReservedRawData0'])
+        self.ev6_rear_cluster_points = (time.monotonic(), rear_cluster_points(rear_tracks))
+      except Exception:
+        self.ev6_rear_cluster_points = (0.0, ())
 
     can_rcv_valid = len(can_strs) > 0
 
