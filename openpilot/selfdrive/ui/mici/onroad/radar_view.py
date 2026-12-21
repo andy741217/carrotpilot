@@ -177,7 +177,8 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line, model=
   # Display only. Preserve the existing X range gate and ID-based side hypothesis.
   for sign, group, color in ((1, samples[6], purple), (-1, samples[7], red)):
     for distance, lateral in group:
-      marker(*xy(-distance, sign * abs(lateral)), color)
+      px, py = xy(-distance, sign * abs(lateral))
+      rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 3, py - 4, 6, 8), 0.6, 4, 1, color)
   passing = passing_side(points, samples[3]) if online else None
   if passing:
     text(passing + " PASS", x + 3 if passing == "L" else x + w - 43, cy - 5, BLUE, 11)

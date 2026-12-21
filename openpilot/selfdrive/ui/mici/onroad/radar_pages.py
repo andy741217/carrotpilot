@@ -74,6 +74,7 @@ class SpasMonitor:
     self.entry = SideEntry()
     self.mark = None
     self.xy_test = {}
+    self.bcw = None
     self.sectors = [deque(maxlen=512), deque(maxlen=512)]
 
   # Unidentified Bus 1 traffic. A fresh ID is not a detected object.
@@ -100,7 +101,7 @@ class SpasMonitor:
   def samples(self, now_ns):
     recent = self.mark[1] if self.mark and 0 <= now_ns - self.mark[0] < 2_000_000_000 else ""
     return tuple(sum(addr in self.probe_seen and 0 <= now_ns - self.probe_seen[addr] < 250_000_000
-                     for addr in group) for group in self.groups) + (recent,) + self.activity(now_ns) + self.test_points(now_ns)
+                     for addr in group) for group in self.groups) + (recent,) + self.activity(now_ns) + self.confirmed_sides(now_ns)
 
   def observe_xy(self, payload):
     self.xy_test = read_points(payload)
@@ -109,10 +110,22 @@ class SpasMonitor:
     return tuple(tuple(point for a, (t, point) in sorted(self.xy_test.items())
                        if base <= a < base + 8 and 0 <= now_ns - t < TTL) for base in BASES)
 
+  def confirmed_sides(self, now_ns):
+    # BCW indicates a side, not a verified object location. Fail closed on a missed stream.
+    if self.bcw is None or not 0 <= now_ns - self.bcw[0] < 150_000_000:
+      return (), ()
+    left, right = self.test_points(now_ns)
+    return (left if self.bcw[1] else (), right if self.bcw[2] else ())
+
   def observe(self, event):
     if event.valid:
       for frame in event.can:
         address = frame.address
+        if address == 0x1ba and frame.src == 0:
+          self.bcw = None
+          if len(frame.dat) == 24:
+            flags = next(decode(0, address, frame.dat))
+            self.bcw = event.logMonoTime, bool(flags["left"]), bool(flags["right"])
         if address in self.sector_ids and frame.src == 1 and len(frame.dat) == 32:
           data = frame.dat
           hits = sum(int.from_bytes(data[i:i+2], "little") < 500 for i in self.offsets)
