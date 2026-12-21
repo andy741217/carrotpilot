@@ -167,12 +167,12 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line, model=
     px, py = xy(lead.dRel, lead.yRel)
     rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 6, py - 6, 13, 13), 0.4, 5, 1, rl.WHITE)
 
-  # Fixed side cues show estimated range only. No bearing or Cartesian projection.
+  # Left BCW cues have two discrete scan zones. Neither is a metric vehicle position.
   for sign, group, color in ((1, samples[6], rl.Color(200, 125, 255, 255)),
                              (-1, samples[7], rl.Color(255, 77, 102, 255))):
     for marker in group:
       if isinstance(marker, SectorCue):
-        px, py = cx - sign * (w // 4), cy + 19
+        px, py, label_dy = marker.layout(cx, cy, w, sign)
         if marker.state == "dot":
           dot(px, py, orange)
         else:
@@ -180,7 +180,7 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line, model=
           if marker.state == "follow":
             # Broken sides distinguish continuation after BCW release.
             rl.draw_rectangle(px-8, py-2, 16, 4, rl.Color(8, 24, 79, 255))
-        text(f"~{marker.range_m:.1f}m", px-17, py+11, color if marker.state != "dot" else orange, 12)
+        text(f"~{marker.range_m:.1f}m", px-17, py+label_dy, color if marker.state != "dot" else orange, 12)
         continue
       distance, lateral, bcw = marker
       if distance is None:

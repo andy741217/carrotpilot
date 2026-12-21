@@ -69,6 +69,12 @@ def arc_points(angle, ratio, wheelbase, width):
 class SectorCue(NamedTuple):
   range_m: float
   state: str
+  zone: str | None = None
+
+  def layout(self, cx, cy, width, sign):
+    # Two fixed indicator positions relative to the scan split, not metric vehicle XY.
+    high = sign == 1 and self.zone == "front" and self.state != "dot"
+    return cx - sign * (width // 4), cy - 16 if high else cy + 19, -23 if high else 11
 
 
 def sector_cue(row, now):
@@ -81,7 +87,12 @@ def sector_cue(row, now):
   stamp = row.get("bcw_t")
   if state == "bcw" and (type(stamp) is not int or not 0 <= now-stamp < BCW_TTL):
     state = "follow"
-  return (SectorCue(raw / 100, state),)
+  scan = row.get("scan_zone")
+  zone = None
+  if (state != "dot" and isinstance(scan, dict) and scan.get("t") == t
+      and scan.get("stable") in ("front", "rear")):
+    zone = scan["stable"]
+  return (SectorCue(raw / 100, state, zone),)
 
 
 class RearSelector:

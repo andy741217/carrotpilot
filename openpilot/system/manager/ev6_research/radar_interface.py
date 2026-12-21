@@ -69,6 +69,8 @@ class RadarInterface:
         xy = project_sector(side, row["slot"], row["sample_raw"])
         if xy is not None:
           row.update(scan_x_est_m=round(xy[0], 3), scan_y_est_m=round(xy[1], 3))
+        if side == "L":
+          row["scan_zone"] = self.handoff.left_zone.snapshot(t, row)
     return json.dumps(dict(schema=TAG, rows=rows, rear_tracks=tracks, echo_1ea=self.handoff.echo_counts,
                            handoff_v2=self.handoff.recent(t)), separators=(",", ":")).encode()
 

@@ -21,3 +21,19 @@ The independent pair_trace stores ten [sector, raw range] samples from complete 
 pair_ms is window end minus same-side entry in ms (within ±250 ms). The latest pending window before entry takes priority, otherwise the first qualifying window after entry is used. pair_bcw means same-side BCW was active sometime in the two seconds ending at window end. A blank means no associated window. Overlapping windows may describe the same movement. Echo timing alone cannot confirm a visible cluster icon.
 
 EV6_XY_V1.echo_1ea counts 32-byte 0x1EA transmit echoes on source 128 since monitor start or clock reset. total counts frames. lf72, rf96, lr160 and rr184 count nonzero three-bit fields at those little-endian offsets, including values other than 1. Rear bit locations agree with the Carrot companion DBC at opendbc 4c383ff. Their physical display effect has not been established. These cumulative counters include frames outside handoff events. Do not sum snapshots or interpret them as vehicle counts or display acknowledgements.
+
+## Replaying the left scan zone
+
+    python -m tools.ev6.left_review segment0/rlog.zst segment1/rlog.zst > comparisons.csv
+    python -m tools.ev6.left_review --zones segment0/rlog.zst segment1/rlog.zst > zones.csv
+
+Supply one drive in order. Both modes replay original CAN with the current tracker and V3 geometry, including logs without any research fields. The zone file records fresh BCW or follow samples before the C4 publication rate limit. Group by start, then compare observed and stable in time order. Ignore blank classifications when counting switches. The 250 ms switch delay and 250 ms sample expiry are independent.
+
+The comparisons file keeps one row per left front entry. The most recent track before entry must be younger than 250 ms and have already seen same-side BCW. Search back up to 600 ms within that track, starting no earlier than the first BCW observation. Use the latest scan with a quality-positive left front sample within 40 ms for the entry's front id8. dt_ms is front time minus scan time. The rear scan has no matching ID.
+
+- overlap marks a BCW or follow sample with front X above 0.2 m. This is only a timing match.
+- dot_only marks a sample after BCW follow ended. Keep it separate from active comparisons.
+- near_zero excludes front X at or below 0.2 m from differences. A small unsigned value cannot locate the origin.
+- unpaired means no comparison qualified.
+
+dx and dy are scan minus front in metres. dy_plus_091 tests adding 0.91 m to the left scan Y offline. None of these differences are corrections to live coordinates. They include differences in timing, reflection points and potentially object identity.

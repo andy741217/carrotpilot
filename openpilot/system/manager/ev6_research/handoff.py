@@ -2,6 +2,7 @@
 from collections import deque
 
 from openpilot.system.manager.ev6_research.decoder import CORNERS, SideEntry, decode
+from openpilot.system.manager.ev6_research.left_zone import LeftZone
 from openpilot.system.manager.ev6_research.rear_track import MS, SectorTrack, paired_returns
 
 NEAR = {0x272: "L", 0x28a: "R"}  # slots 14..20, provisional side-facing group
@@ -18,6 +19,7 @@ class Handoff:
     self.runs = {s: deque(maxlen=5) for s in "LR"}
     self.last_run = {}
     self.tracks = {s: SectorTrack() for s in "LR"}
+    self.left_zone = LeftZone()
     self.groups = {s: {} for s in "LR"}
     self.history = {s: deque(maxlen=48) for s in "LR"}
     self.echo_counts = dict(total=0, lf72=0, rf96=0, lr160=0, rr184=0)
@@ -50,6 +52,8 @@ class Handoff:
     chain = self.chains[side]
     pairs = paired_returns(samples)
     self.tracks[side].update(t, pairs, self.bcw.get(side))
+    if side == "L":
+      self.left_zone.observe(self.tracks[side].snapshot(t, self.bcw.get(side)))
     best = min(pairs, default=None)
     if best is None:
       chain.clear()
@@ -135,6 +139,8 @@ class Handoff:
         # Clear only the advanced side cue when a near-front entry is observed.
         if track.run and track.run[-1][2] >= 28 and 0 <= t-track.run[-1][0] < 150*MS:
           track.clear()
+          if side == "L":
+            self.left_zone.clear()
         self.events.append(e)
     elif bus == 128 and address == 0x1ea and len(data) == 32:
       # ECAN transmit echo only. Does not prove that the cluster displayed the target.
