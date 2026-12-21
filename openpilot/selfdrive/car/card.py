@@ -23,7 +23,7 @@ from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
-from openpilot.system.manager.ev6_research.radar_interface import read_rear_cluster
+from openpilot.system.manager.ev6_research.radar_interface import RearClusterFilter
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 
 REPLAY = "REPLAY" in os.environ
@@ -73,7 +73,7 @@ class Car:
   def __init__(self, CI=None, RI=None) -> None:
     self.can_sock = messaging.sub_sock('can', timeout=20)
     self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents', 'modelV2', 'customReservedRawData0'] + ['carControlSP', 'longitudinalPlanSP'])
-    self.ev6_rear_cluster_points = (0.0, ())  # (monotonic stamp, BCW-confirmed rear-scan points)
+    self.ev6_cluster_filter = RearClusterFilter()
     self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks'] + ['carParamsSP', 'carStateSP'])
 
     self.can_rcv_cum_timeout_counter = 0
@@ -198,20 +198,7 @@ class Car:
 
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)
-    if self.CP.carFingerprint == "KIA_EV6" and RD is not None:
-      points = tuple(RD.points) if not RD.errors.canError else ()
-      stamp, rear_points = getattr(self, "ev6_rear_cluster_points", (0.0, ()))
-      if 0.0 <= time.monotonic() - stamp <= 0.35:
-        points += rear_points
-      self.CI.CS.ev6_cluster_radar_snapshot = (time.monotonic(), points)
-
     self.sm.update(0)
-
-    if self.CP.carFingerprint == "KIA_EV6" and self.sm.updated['customReservedRawData0']:
-      try:
-        self.ev6_rear_cluster_points = (time.monotonic(), read_rear_cluster(self.sm['customReservedRawData0']))
-      except Exception:
-        self.ev6_rear_cluster_points = (0.0, ())
 
     can_rcv_valid = len(can_strs) > 0
 
@@ -221,6 +208,15 @@ class Car:
 
     if can_rcv_valid and REPLAY:
       self.can_log_mono_time = messaging.log_from_bytes(can_strs[0]).logMonoTime
+
+    if self.CP.carFingerprint == "KIA_EV6":
+      now_ns = getattr(self, "can_log_mono_time", 0) if REPLAY else time.monotonic_ns()
+      service = "customReservedRawData0"
+      if not CS.canValid or not self.sm.valid[service]:
+        self.ev6_cluster_filter.clear()
+      elif self.sm.updated[service]:
+        self.ev6_cluster_filter.observe(self.sm[service], now_ns)
+      self.CI.CS.ev6_cluster_radar_snapshot = self.ev6_cluster_filter.snapshot(RD, now_ns, time.monotonic())
 
     self.v_cruise_helper.update_speed_limit_assist(self.is_metric, self.sm['longitudinalPlanSP'])
     self.v_cruise_helper.update_v_cruise(CS, self.sm['carControl'].enabled, self.is_metric)

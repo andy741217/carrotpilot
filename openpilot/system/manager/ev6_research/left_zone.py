@@ -11,10 +11,11 @@ SWITCH_NS = 250 * MS
 MAX_STEP_NS = 85 * MS
 
 
-class LeftZone:
+class ScanZone:
   """Debounce a change of side of the scan origin, separately from track expiry."""
 
-  def __init__(self):
+  def __init__(self, side="L"):
+    self.side = side
     self.scans = deque()
     self.clear()
 
@@ -36,7 +37,7 @@ class LeftZone:
       return  # A repeated snapshot is not another detection.
     if self.last is not None and t-self.last > MAX_STEP_NS:
       self.pending_since = None
-    point = project_sector("L", row["slot"], row["sample_raw"])
+    point = project_sector(self.side, row["slot"], row["sample_raw"])
     if point is None:
       self.clear()
       return
@@ -66,3 +67,7 @@ class LeftZone:
       return None
     return dict(t=self.last, observed=self.raw, stable=self.stable, ready=self.ready,
                 pending_ms=None if self.pending_since is None else (self.last-self.pending_since)//MS)
+
+
+# Keep the original name for offline left-only consumers.
+LeftZone = ScanZone

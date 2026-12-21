@@ -1,7 +1,7 @@
 """Isolated EV6 display experiment. No car interface or radarTracks publisher.
 
-card.py may read the published rear_tracks and pass BCW-confirmed candidates
-(rear_cluster_points) to the OEM cluster LR/RR slots; nothing here sends CAN.
+RearClusterFilter screens the optional cluster candidates consumed by card.py.
+This module never sends CAN.
 """
 import json
 import math
@@ -9,6 +9,7 @@ import os
 import struct
 from types import SimpleNamespace
 from openpilot.system.manager.ev6_research.handoff import Handoff, NEAR
+from openpilot.system.manager.ev6_research.left_zone import ACQUIRE_NS
 from openpilot.system.manager.ev6_research.rear_track import TTL
 from openpilot.system.manager.ev6_research.sector_geometry import project_sector
 
@@ -75,8 +76,8 @@ class RadarInterface:
         xy = project_sector(side, row["slot"], row["sample_raw"])
         if xy is not None:
           row.update(scan_x_est_m=round(xy[0], 3), scan_y_est_m=round(xy[1], 3))
-        if side == "L":
-          row["scan_zone"] = self.handoff.left_zone.snapshot(t, row)
+        # Only the left scan_zone is consumed by the existing C4 display.
+        row["scan_zone" if side == "L" else "cluster_zone"] = self.handoff.zones[side].snapshot(t, row)
     bcw_sides = {side: stamp is not None and 0 <= t - stamp < 150_000_000
                  for side, stamp in ((side, self.handoff.bcw.get(side)) for side in ("L", "R"))}
     return json.dumps(dict(schema=TAG, rows=rows, rear_tracks=tracks, bcw_sides=bcw_sides,
@@ -110,69 +111,89 @@ def read_display(payload):
 # Provisional cluster calibration: scan reflections sit ~0.5 m closer to ego
 # than the corner-object centre the cluster icon is scaled for.
 CLUSTER_CAL_M = 0.5
-# BCW-only provisional position (scan origin frame, before calibration): the
-# OEM blind-spot warning confirms a vehicle rear-side seconds before the
-# scan tracker can seed (far flag=2 returns are intermittent bursts above
-# the seed raw cap), so show it at a nominal adjacent-lane rear position
-# until the scan track takes over.
-BCW_NOMINAL_X_M = -4.0
-BCW_NOMINAL_Y_M = 2.8
 
 
 def _cluster_point(track_id, x, y):
-  # Deadband around the origin: hold the rear slot until clearly side-front,
-  # so the icon does not flicker LR<->LF as x crosses zero.
-  if -0.2 <= x <= 0.2:
-    x = -0.2
   x = max(-25.5, min(x + (CLUSTER_CAL_M if x > 0 else -CLUSTER_CAL_M), 15.0))
   y = math.copysign(min(abs(y) + CLUSTER_CAL_M, 6.3), y)
   return SimpleNamespace(measured=True, trackId=track_id, radarSource="rearScan", dRel=x, yRel=y)
 
 
-def rear_cluster_points(tracks, bcw_sides=None):
-  """BCW-confirmed rear-scan tracks as OEM cluster quadrant candidate points.
+def _screen_track(row, side, track_id, now_ns, previous):
+  """Only accept fresh positions from a confirmed run, never a BCW-only position."""
+  if not isinstance(row, dict) or row.get("state") not in ("bcw", "follow"):
+    return None
+  zone = row.get("scan_zone" if side == "L" else "cluster_zone")
+  t, start = row.get("t"), row.get("start")
+  if (not isinstance(zone, dict) or zone.get("ready") is not True or type(t) is not int
+      or type(start) is not int or start < 0 or t-start < ACQUIRE_NS or not 0 <= now_ns-t < TTL
+      or zone.get("t") != t or zone.get("stable") not in ("front", "rear")):
+    return None
 
-  State bcw/follow tracks pass front (x up to 15 m, for LF/RF handoff as the
-  vehicle passes) and rear (x down to -25.5 m, LR/RR); lateral 1.4-9 m,
-  clamped to the 6.3 m field limit so a second-lane track still moves the
-  icon longitudinally instead of falling back to the nominal point.
-  A side with fresh BCW but no usable track gets a nominal rear point so the
-  cluster shows the vehicle for the whole BCW period, not only the last
-  second before it reaches the side. Malformed input is skipped; this never
-  raises on payload-shaped input.
-  """
-  if not isinstance(tracks, dict):
-    tracks = {}
-  if not isinstance(bcw_sides, dict):
-    bcw_sides = {}
-  points = []
-  for side, track_id in (("L", 2000), ("R", 2001)):
-    row = tracks.get(side)
-    point = None
-    if isinstance(row, dict) and row.get("state") in ("bcw", "follow"):
-      x, y = row.get("scan_x_est_m"), row.get("scan_y_est_m")
-      if type(x) in (int, float) and type(y) in (int, float):
-        x, y = float(x), float(y)
-        if (math.isfinite(x) and math.isfinite(y) and -25.5 <= x <= 15.0
-            and 1.4 <= abs(y) <= 9.0 and (side == "L") == (y > 0)):
-          point = _cluster_point(track_id, x, y)
-    if point is None and bcw_sides.get(side) is True:
-      point = _cluster_point(track_id, BCW_NOMINAL_X_M,
-                             BCW_NOMINAL_Y_M if side == "L" else -BCW_NOMINAL_Y_M)
-    if point is not None:
-      points.append(point)
-  return tuple(points)
+  x, y = row.get("scan_x_est_m"), row.get("scan_y_est_m")
+  if (type(x) not in (float, int) or type(y) not in (float, int) or not -25.5 <= x <= 15.0
+      or not 1.4 <= abs(y) <= 9.0 or (side == "L") != (y > 0)):
+    return None
+  if previous is not None and (start < previous.run or t < previous.sample_ns):
+    return None
+  # During a transition never move the current observation to the other side
+  # of zero. A previous observation may survive only to its own original TTL.
+  stable = zone["stable"]
+  if abs(x) <= 0.2 or (x > 0) != (stable == "front"):
+    if (previous is not None and previous.run == start
+        and now_ns-previous.sample_ns < TTL and (previous.dRel > 0) == (stable == "front")):
+      return previous
+    return None
+  point = _cluster_point(track_id, x, y)
+  point.sample_ns, point.run = t, start
+  return point
 
 
-def read_rear_cluster(payload):
-  """Cluster points from one EV6_XY_V1 payload; () on any malformed input."""
-  try:
-    doc = json.loads(payload)
-    if not isinstance(doc, dict) or doc.get("schema") != TAG:
-      return ()
-    return rear_cluster_points(doc.get("rear_tracks"), doc.get("bcw_sides"))
-  except (TypeError, ValueError, KeyError, AttributeError, OverflowError, RecursionError):
-    return ()
+class RearClusterFilter:
+  """Filter only the optional EV6 overlay. Keep original measurement times across refreshes."""
+
+  def __init__(self):
+    self.candidates = {}
+    self.selected = ()
+    self.native = ()
+    self.stamp = 0.0
+
+  def clear(self):
+    self.candidates.clear()
+    self.selected = ()
+
+  def observe(self, payload, now_ns):
+    try:
+      doc = json.loads(payload)
+      tracks = doc.get("rear_tracks") if isinstance(doc, dict) and doc.get("schema") == TAG else None
+      if not isinstance(tracks, dict):
+        self.clear()
+        return
+      valid = {}
+      for side, key in (("L", 2000), ("R", 2001)):
+        point = _screen_track(tracks.get(side), side, key, now_ns, self.candidates.get(key))
+        if point is not None:
+          valid[key] = point
+      self.candidates = valid
+    except (TypeError, ValueError, KeyError, AttributeError, OverflowError, RecursionError):
+      self.clear()
+
+  def snapshot(self, radar, now_ns, monotonic_s):
+    """Withdraw stale additions even if no new radar packet has arrived."""
+    self.candidates = {k: p for k, p in self.candidates.items() if 0 <= now_ns-p.sample_ns < TTL}
+    if radar is not None:
+      self.stamp = monotonic_s
+      if radar.errors.canError:
+        self.native = ()
+        self.clear()
+      else:
+        self.native = tuple(radar.points)
+        self.selected = tuple(self.candidates.values())
+    else:
+      # No new native snapshot. Only withdrawals are allowed between packets.
+      self.selected = tuple(p for p in self.selected if 0 <= now_ns-p.sample_ns < TTL
+                            and p.trackId in self.candidates and self.candidates[p.trackId].run == p.run)
+    return self.stamp, self.native + self.selected
 
 
 def read_snapshot(payload):
