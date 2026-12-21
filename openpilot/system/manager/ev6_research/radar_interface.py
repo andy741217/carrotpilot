@@ -1,12 +1,21 @@
 """Isolated EV6 display experiment. No car interface or radarTracks publisher."""
 import json
 import os
+import struct
 
 SERVICE = "customReservedRawData0"
 TAG = "EV6_XY_V1"
 BASES = (0x270, 0x288)
 SIDES = {base + i: side for base, side in zip(BASES, ("L", "R")) for i in range(8)}
 TTL = 250_000_000
+
+
+# Same seven little-endian records as ev6_scan_v2.dbc. Byte 7 is not a sample.
+OFFSETS = (3, 8, 12, 16, 20, 24, 28)
+
+
+def scan_v2(data):
+  return [struct.unpack_from("<HBB", data, offset) for offset in OFFSETS]
 
 
 class RadarInterface:
@@ -26,7 +35,10 @@ class RadarInterface:
       a = frame.address
       if frame.src != 1 or a not in SIDES or len(frame.dat) != 32:
         continue
-      word = int.from_bytes(frame.dat[8:11], "little")
+      scan = scan_v2(frame.dat)
+      # Legacy XY overlaps the second V2 record. Do not treat these as independent detections.
+      raw, code, _ = scan[1]
+      word = raw | (code << 16)
       x = (word & 2047) / 10
       y = (((word >> 11 & 4095) ^ 2048) - 2048) / 20
       shown = 0 < x <= 60 and abs(y) <= 25
@@ -35,7 +47,7 @@ class RadarInterface:
       rate = None
       if shown and prev and prev["shown"] and 20_000_000 <= t - prev["t"] <= 150_000_000:
         rate = round((x - prev["x"]) * 1e9 / (t - prev["t"]), 2)
-      self.rows[a] = dict(id=a, side=SIDES[a], t=t, x=x, y=y, dxdt=rate, shown=shown)
+      self.rows[a] = dict(id=a, side=SIDES[a], t=t, x=x, y=y, dxdt=rate, shown=shown, scan_v2=scan)
       changed = True
     if not changed or (self.last is not None and t - self.last < 40_000_000):
       return None
@@ -44,16 +56,30 @@ class RadarInterface:
     return json.dumps(dict(schema=TAG, rows=rows), separators=(",", ":")).encode()
 
 
-def read_points(payload):
+def read_snapshot(payload):
+  points, minima = {}, {}
   try:
     doc = json.loads(payload)
     if doc["schema"] != TAG:
-      return {}
-    return {r["id"]: (int(r["t"]), (float(r["x"]), float(r["y"])))
-            for r in doc["rows"] if r["id"] in SIDES and r["shown"]
-            and 0 < float(r["x"]) <= 60 and abs(float(r["y"])) <= 25}
-  except (TypeError, ValueError, KeyError, OverflowError, RecursionError):
-    return {}
+      return {}, {}
+    for row in doc["rows"]:
+      a, t = row["id"], int(row["t"])
+      if a not in SIDES:
+        continue
+      if row["shown"] and 0 < float(row["x"]) <= 60 and abs(float(row["y"])) <= 25:
+        points[a] = t, (float(row["x"]), float(row["y"]))
+      scan = row.get("scan_v2", [])
+      if len(scan) == 7:
+        values = [raw for raw, code, flag in scan if type(raw) is int and 0 < raw < 8000 and code != 13]
+        if values:
+          minima[a] = t, min(values) / 100
+    return points, minima
+  except (TypeError, ValueError, KeyError, AttributeError, OverflowError, RecursionError):
+    return {}, {}
+
+
+def read_points(payload):
+  return read_snapshot(payload)[0]
 
 
 def main():

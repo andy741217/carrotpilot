@@ -131,14 +131,26 @@ class TestSpasMonitor(unittest.TestCase):
     self.assertEqual(monitor.samples(60_000_000)[3], "R")
     self.assertEqual(monitor.samples(2_060_000_000)[3], "")
 
-  def test_experimental_activity(self):
+  def test_combined_scan(self):
+    import json
+    from openpilot.system.manager.ev6_research.radar_interface import RadarInterface
     monitor = pages.SpasMonitor()
-    for i in range(30):
-      frames = [Obj(address=a, src=1, dat=bytes([0 if a < 0x288 else 255])*32) for a in monitor.sector_ids]
-      frames.extend([Obj(address=0x270, src=0, dat=bytes(32)), Obj(address=0x270, src=1, dat=b"")])
-      monitor.observe(Obj(valid=True, logMonoTime=i*50_000_000, can=frames))
-    self.assertEqual(monitor.samples(1_490_000_000)[4:6], ("100%", "0%"))
-    self.assertEqual(monitor.samples(1_700_000_000)[4:6], ("--", "--"))
+    data = bytearray(32)
+    data[8:12] = bytes.fromhex("68000301")
+    data[12:16] = bytes.fromhex("401f0d01")
+    data[28:32] = bytes.fromhex("57000602")
+    event = Obj(valid=True, logMonoTime=100, can=[Obj(address=0x28d, src=1, dat=data)])
+    payload = RadarInterface().update(event)
+    row = json.loads(payload)["rows"][0]
+    self.assertEqual(row["scan_v2"][1], [104, 3, 1])
+    monitor.observe_xy(payload)
+    self.assertEqual(monitor.samples(101)[4:6], (None, .87))
+    self.assertEqual(monitor.test_points(101)[1], ((10.4, 4.8),))
+    self.assertEqual(monitor.ranges(250000100), (None, None))
+    del row["scan_v2"]
+    monitor.observe_xy(json.dumps(dict(schema="EV6_XY_V1", rows=[row])))
+    self.assertEqual(monitor.ranges(101), (None, None))
+    self.assertEqual(monitor.test_points(101)[1], ((10.4, 4.8),))
 
   def test_xy_experiment(self):
     import json

@@ -1,7 +1,6 @@
 """EV6 display-only radar pages. Coordinates are relative to the front bumper."""
 import math
-from openpilot.system.manager.ev6_research.radar_interface import BASES, TTL, read_points
-from collections import deque
+from openpilot.system.manager.ev6_research.radar_interface import BASES, TTL, read_snapshot
 
 from openpilot.system.manager.ev6_research.decoder import CORNERS, SideEntry, decode
 
@@ -75,36 +74,24 @@ class SpasMonitor:
     self.mark = None
     self.xy_test = {}
     self.bcw = None
-    self.sectors = [deque(maxlen=512), deque(maxlen=512)]
+    self.scan_minima = {}
 
   # Unidentified Bus 1 traffic. A fresh ID is not a detected object.
   groups = (range(0x1b6, 0x1ba), (0x1fb,), range(0x2bb, 0x2bf))
   probes = frozenset().union(*groups)
 
-  # Mirror ev6_sectors.dbc. No range calibration or object identity implied.
-  sector_ids = {base + i: side for side, base in enumerate((0x270, 0x288)) for i in range(8)}
-  offsets = (3, 8, 12, 16, 20, 24, 28)
-
-  def activity(self, now_ns):
-    result = []
-    for queue in self.sectors:
-      while queue and queue[0][0] < now_ns - 1_500_000_000:
-        queue.popleft()
-      fresh = {addr for t, addr, _ in queue if 0 <= now_ns - t < 250_000_000}
-      if len(fresh) == 8 and len(queue) >= 216 and queue[-1][0] <= now_ns:
-        rate = sum(n for _, _, n in queue) / (7 * len(queue))
-        result.append(f"{rate:.0%}")
-      else:
-        result.append("--")
-    return tuple(result)
+  def ranges(self, now_ns):
+    # Each side pools 56 sectors, not necessarily rear-facing or linked to a V1 dot.
+    return tuple(min((v for a, (t, v) in self.scan_minima.items()
+                      if base <= a < base + 8 and 0 <= now_ns - t < TTL), default=None) for base in BASES)
 
   def samples(self, now_ns):
     recent = self.mark[1] if self.mark and 0 <= now_ns - self.mark[0] < 2_000_000_000 else ""
     return tuple(sum(addr in self.probe_seen and 0 <= now_ns - self.probe_seen[addr] < 250_000_000
-                     for addr in group) for group in self.groups) + (recent,) + self.activity(now_ns) + self.rear_markers(now_ns)
+                     for addr in group) for group in self.groups) + (recent,) + self.ranges(now_ns) + self.rear_markers(now_ns)
 
   def observe_xy(self, payload):
-    self.xy_test = read_points(payload)
+    self.xy_test, self.scan_minima = read_snapshot(payload)
 
   def test_points(self, now_ns):
     return tuple(tuple(point for a, (t, point) in sorted(self.xy_test.items())
@@ -125,10 +112,6 @@ class SpasMonitor:
           if len(frame.dat) == 24:
             flags = next(decode(0, address, frame.dat))
             self.bcw = event.logMonoTime, bool(flags["left"]), bool(flags["right"])
-        if address in self.sector_ids and frame.src == 1 and len(frame.dat) == 32:
-          data = frame.dat
-          hits = sum(int.from_bytes(data[i:i+2], "little") < 500 for i in self.offsets)
-          self.sectors[self.sector_ids[address]].append((event.logMonoTime, address, hits))
         if address in CORNERS and frame.src == 1:
           for row in decode(1, address, frame.dat):
             marker = self.entry.observe(event.logMonoTime, row)

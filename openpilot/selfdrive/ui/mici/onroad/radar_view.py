@@ -181,6 +181,8 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line, model=
   passing = passing_side(points, samples[3]) if online else None
   if passing:
     text(passing + " PASS", x + 3 if passing == "L" else x + w - 43, cy - 5, BLUE, 11)
-  for i in range(3):
-    rl.draw_circle(cx + (i - 1) * 11, y + h - 9, 2, rl.WHITE if i == 2 else GRID)
+  for label, value, left in (("L", samples[4], x + 4), ("R", samples[5], x + w - 59)):
+    distance = f"{value:.2f}m" if value is not None else "--"
+    text(f"{label} {distance}", left, y + h - 13, BLUE, 10)
+  text("V2 MIN", cx - 17, y + h - 13, BLUE, 10)
   return tracks
