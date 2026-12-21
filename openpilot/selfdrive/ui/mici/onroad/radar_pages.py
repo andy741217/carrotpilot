@@ -66,11 +66,23 @@ class SpasMonitor:
 
   def __init__(self):
     self.last_seen = {}
+    self.candidates = {}
+
+  def samples(self, now_ns):
+    def value(addr):
+      stamp, raw = self.candidates.get(addr, (-1, 2047))
+      if 0 <= now_ns - stamp < 250_000_000 and raw != 2047:
+        return f"{raw / 10:.1f}"
+      return "--"
+    return value(0x241), value(0x279)
 
   def observe(self, event):
     if event.valid:
       for frame in event.can:
         address = frame.address
+        if address in (0x241, 0x279) and frame.src == 1 and len(frame.dat) == 24:
+          data = frame.dat
+          self.candidates[address] = event.logMonoTime, data[8] | ((data[9] & 7) << 8)
         if address in self.sizes and frame.src < 128 and len(frame.dat) == self.sizes[address]:
           self.last_seen[address] = event.logMonoTime
 

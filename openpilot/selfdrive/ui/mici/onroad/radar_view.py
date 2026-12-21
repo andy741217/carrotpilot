@@ -15,7 +15,7 @@ def fresh(state, name):
   return state.sm.alive[name] and state.sm.valid[name] and state.received_since_started(name)
 
 
-def draw_radar(state, rect, page, reverse, spas_label=None):
+def draw_radar(state, rect, page, reverse, spas_label=None, samples=None):
   sm = state.sm
   cs = sm["carState"] if fresh(state, "carState") else None
   radar = sm["radarTracks"] if fresh(state, "radarTracks") else None
@@ -35,6 +35,9 @@ def draw_radar(state, rect, page, reverse, spas_label=None):
 
   def line(a, b, color=GRID):
     rl.draw_line_ex(rl.Vector2(*a), rl.Vector2(*b), 1, color)
+
+  if samples is not None and w >= 185 and h >= 215:
+    return draw_bev(rect, cs, points, radar is not None, lead, source, samples, text, line)
 
   # EV6 nominal body dimensions in metres. The longitudinal reference is the front bumper.
   length, width = 4.695, 1.89
@@ -122,6 +125,74 @@ def draw_radar(state, rect, page, reverse, spas_label=None):
     text(f"RAD {len(points)}", x + w - 80, y + 5)
   else:
     text(f"RAD {len(points)}", x + 7, y + h - 16, BLUE, 13)
-  for i in range(2):
-    rl.draw_circle(cx + (2 * i - 1) * 7, y + h - 6, 3, rl.WHITE if i == page else GRID)
+  for i in range(3):
+    rl.draw_circle(cx + (i - 1) * 14, y + h - 6, 3, rl.WHITE if i == page else GRID)
+  return tracks
+
+
+def draw_bev(rect, cs, points, online, lead, source, samples, text, line):
+  """Display only. Longitudinal zero is the front bumper, Y positive to the left."""
+  x, y, w, h = map(int, (rect.x, rect.y, rect.width, rect.height))
+  cx = x + w // 2
+  top, bottom = y + 50, y + h - 57
+  origin = bottom - 50
+  sy, sx = (origin - top) / 60, (w - 48) / 18
+  mint = rl.Color(*COLORS["corner180"], 255)
+  muted = rl.Color(158, 182, 205, 255)
+  tracks = [(p, rl.Color(*COLORS.get(str(p.radarSource), (220, 220, 220)), 255)) for p in points]
+
+  def xy(d, lat):
+    return round(cx - lat * sx), round(origin - d * sy)
+
+  def inside(d, lat):
+    return 0 <= d <= 60 and abs(lat) <= 7.5
+
+  speed = f"{abs(cs.vEgo)*3.6:.0f}" if cs is not None and math.isfinite(cs.vEgo) else "--"
+  text(f"{speed} km/h", x + 7, y + 4, size=17)
+  if cs is not None and 0 < cs.vCruiseCluster < 255:
+    text(f"MAX {cs.vCruiseCluster:.0f}", x + 7, y + 24, BLUE, 13)
+  text(source or "NO LEAD", x + w - 78, y + 4, muted, 14)
+  if source:
+    text(f"{lead.dRel:.0f} m", x + w - 78, y + 23, rl.WHITE, 14)
+  line((x + 7, top - 8), (x + w - 7, top - 8))
+  # Reference grid only, no inferred lane boundaries or off-scale dots.
+  for lateral in (-7, -3.5, 0, 3.5, 7):
+    col = xy(0, lateral)[0]
+    line((col, top), (col, origin))
+  for dist in (60, 40, 20, 0):
+    row = xy(dist, 0)[1]
+    line((x + 24, row), (x + w - 24, row))
+    text(str(dist), x + 4, row - 6, muted, 12)
+
+  for point, color in tracks:
+    if not inside(point.dRel, point.yRel):
+      continue
+    px, py = xy(point.dRel, point.yRel)
+    if str(point.radarSource).startswith("corner"):
+      rl.draw_rectangle_rounded(rl.Rectangle(px - 3, py - 5, 7, 10), 0.55, 4, color)
+    else:
+      rl.draw_circle(px, py, 4, color)
+  if source and online and inside(lead.dRel, lead.yRel):
+    px, py = xy(lead.dRel, lead.yRel)
+    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 8, py - 8, 16, 16), 0.5, 5, 2, rl.WHITE)
+  if not online:
+    text("RADAR OFF", cx - 44, top + 10, AMBER, 16)
+
+  # Symbolic vehicle and factory blind-spot indicators, no synthetic rear positions.
+  rl.draw_rectangle_rounded(rl.Rectangle(cx - 8, origin + 3, 16, 24), 0.5, 5, rl.WHITE)
+  rl.draw_rectangle(cx - 5, origin + 8, 10, 6, GRID)
+  for label, side, active in (("L", -1, cs and cs.leftBlindspot), ("R", 1, cs and cs.rightBlindspot)):
+    left = cx + side * 51 - 29
+    rl.draw_rectangle_rounded(rl.Rectangle(left, origin + 6, 58, 18), 0.5, 4, AMBER if active else GRID)
+    text(label + (" BCW" if cs is not None else " --"), left + 7, origin + 8,
+         rl.BLACK if active else muted, 12)
+  text("REAR UNVERIFIED", cx - 61, origin + 31, AMBER, 13)
+  line((x + 7, bottom), (x + w - 7, bottom))
+  text("FRONT", x + 8, bottom + 4, AMBER, 12)
+  text("CORNER", cx - 28, bottom + 4, mint, 12)
+  text("EST m", x + w - 50, bottom + 4, muted, 12)
+  text(f"241  {samples[0]}", x + 8, bottom + 23, BLUE, 14)
+  text(f"279  {samples[1]}", cx + 6, bottom + 23, BLUE, 14)
+  for i in range(3):
+    rl.draw_circle(cx + (i - 1) * 14, y + h - 7, 3, rl.WHITE if i == 2 else GRID)
   return tracks

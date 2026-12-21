@@ -199,6 +199,7 @@ class AugmentedRoadView(CameraView):
     # Bookmark icon with swipe gesture
     self._bookmark_icon = BookmarkIcon(bookmark_callback)
     self._pages = RadarPages()
+    self._bev = True
     self._spas_socket = None
     self._radar_rect = None
     self._radar_press = None
@@ -255,7 +256,10 @@ class AugmentedRoadView(CameraView):
       self._radar_press = None
       dx, dy = mouse_pos.x - x, mouse_pos.y - y
       if self._radar_rect and abs(dx) > max(35, abs(dy)):
-        self._pages.move(1 if dx < 0 else -1)
+        if self._pages.selected == 0 and not self._pages.automatic:
+          self._bev = not self._bev
+        else:
+          self._pages.move(1 if dx < 0 else -1)
       elif self._radar_rect and abs(dx) < 12 and abs(dy) < 12:
         self._pages.move(1)
       return
@@ -306,7 +310,8 @@ class AugmentedRoadView(CameraView):
     self._content_rect = rl.Rectangle(self.rect.x + side_panel, self.rect.y,
                                       self.rect.width - (PANEL_WIDTH if show_navigation else side_panel), self.rect.height)
     spas_label = None
-    if panel and page == 1:
+    bev = panel and page == 0 and self._bev
+    if panel and (page == 1 or bev):
       if self._spas_socket is None:
         self._spas_socket = messaging.sub_sock("can")
         self._spas = SpasMonitor()
@@ -319,7 +324,8 @@ class AugmentedRoadView(CameraView):
       spas_label = self._spas.label(time.monotonic_ns())
     else:
       self._spas_socket = None
-    tracks = draw_radar(ui_state, self._radar_rect, page, self._pages.reverse, spas_label) if panel and not full else []
+    tracks = draw_radar(ui_state, self._radar_rect, page, self._pages.reverse, spas_label,
+                        self._spas.samples(time.monotonic_ns()) if bev else None) if panel and not full else []
 
     # Enable scissor mode to clip all rendering within content rectangle boundaries
     # This creates a rendering viewport that prevents graphics from drawing outside the border

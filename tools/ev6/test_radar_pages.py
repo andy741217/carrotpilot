@@ -92,3 +92,21 @@ class TestSpasMonitor(unittest.TestCase):
     segments = list(pages.road_segments(model, 0))
     self.assertEqual(len(segments), 1)
     self.assertAlmostEqual(segments[0][2][1], 8.4)
+
+  def test_bev_candidate_freshness_and_bus(self):
+    monitor = pages.SpasMonitor()
+
+    def rx(addr, raw, src=1, length=24, valid=True):
+      data = (raw << 64).to_bytes(length, "little")
+      frame = Obj(address=addr, src=src, dat=data)
+      monitor.observe(Obj(valid=valid, logMonoTime=100, can=[frame]))
+
+    rx(0x241, 449 | 0xf800)
+    rx(0x279, 451)
+    rx(0x241, 0, src=0)
+    rx(0x241, 0, length=32)
+    rx(0x279, 0, valid=False)
+    self.assertEqual(monitor.samples(101), ("44.9", "45.1"))
+    self.assertEqual(monitor.samples(250000100), ("--", "--"))
+    rx(0x279, 2047)
+    self.assertEqual(monitor.samples(102), ("44.9", "--"))
