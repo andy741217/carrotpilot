@@ -74,8 +74,9 @@ class TestRearClusterPoints(unittest.TestCase):
       self.assertEqual(read_rear_cluster(bad), ())
 
 
-def point(track_id=2001, x=-2.0, y=-3.3):
-  return SimpleNamespace(measured=True, trackId=track_id, radarSource="rearScan", dRel=x, yRel=y)
+def point(track_id=2001, x=-2.0, y=-3.3, nominal=False):
+  return SimpleNamespace(measured=True, trackId=track_id, radarSource="rearScan", dRel=x, yRel=y,
+                         nominal=nominal)
 
 
 class TestRearClusterSmoother(unittest.TestCase):
@@ -88,31 +89,37 @@ class TestRearClusterSmoother(unittest.TestCase):
     smoother = RearClusterSmoother()
     out = self.feed(smoother, [-1.5, -0.7, 0.71, -0.7, 0.8, -0.75, 0.71, -1.2])
     self.assertTrue(all(x < 0 for x in out), out)
-    self.assertTrue(all(x <= -0.7 for x in out), out)  # outside opendbc deadband
+    self.assertTrue(all(x <= -0.4 for x in out), out)  # outside opendbc deadband
 
   def test_switch_after_sustained_crossing(self):
     smoother = RearClusterSmoother()
-    out = self.feed(smoother, [-2.0, -1.2, 1.2, 1.6, 2.0, 2.4])
-    self.assertTrue(all(x < 0 for x in out[:4]), out)   # held rear while pending
-    self.assertGreater(out[4], 0)                        # 3rd clear frame switches
-    self.assertGreater(out[5], out[4])
+    out = self.feed(smoother, [-2.0, -1.2, 1.2, 1.6, 2.0, 2.4, 2.8, 3.2])
+    self.assertTrue(all(x < 0 for x in out[:6]), out)   # held rear while pending/blending
+    self.assertGreater(out[6], 0)                        # switches once filtered x crosses
+    self.assertTrue(all(b > a for a, b in zip(out[6:], out[7:])), out)
 
   def test_low_pass_convergence(self):
     smoother = RearClusterSmoother()
-    out = self.feed(smoother, [-4.5, -3.5, -3.5, -3.5, -3.5])
+    out = self.feed(smoother, [-4.5, -3.5, -3.5, -3.5, -3.5, -3.5])
     self.assertEqual(out[0], -4.5)
-    self.assertEqual(out[1], -4.0)                       # alpha 0.5 step
+    self.assertAlmostEqual(out[1], -4.05)                # capped correction step
     self.assertTrue(all(b > a for a, b in zip(out[1:], out[2:])), out)
-    self.assertAlmostEqual(out[-1], -3.5625)
+    self.assertAlmostEqual(out[-1], -3.5, delta=0.05)
 
-  def test_large_jump_snaps(self):
-    # Nominal point -> acquired track far away: no smoothing lag.
+  def test_nominal_to_track_blends_not_snaps(self):
+    # Nominal point -> acquired track: glide forward over ~0.5 s, no snap.
     smoother = RearClusterSmoother()
-    out = self.feed(smoother, [-4.5, -0.71])
-    self.assertEqual(out[1], -0.71)
-    # Jump across quadrants also snaps sign immediately.
-    out = self.feed(smoother, [3.5], t0=0.08)
-    self.assertEqual(out[0], 3.5)
+    for i in range(3):
+      smoother.update((point(x=-4.5, nominal=True),), 0.04 * i)
+    out = [smoother.update((point(x=-0.71),), 0.12 + 0.04 * i)[0].dRel for i in range(20)]
+    steps = [b - a for a, b in zip(out, out[1:])]
+    self.assertTrue(all(0 < s <= 0.6 for s in steps[:6]), out)  # continuous forward glide
+    self.assertAlmostEqual(out[-1], -0.71, delta=0.12)  # alpha-beta steady-state offset
+
+  def test_genuinely_new_track_jump_snaps(self):
+    smoother = RearClusterSmoother()
+    out = self.feed(smoother, [-12.0, 3.5])
+    self.assertEqual(out[1], 3.5)
 
   def test_dropout_hold_and_expiry(self):
     smoother = RearClusterSmoother()
@@ -128,11 +135,67 @@ class TestRearClusterSmoother(unittest.TestCase):
     smoother = RearClusterSmoother()
     smoother.update((point(2000, -2.0, 3.3), point(2001, -2.0, -3.3)), 0.0)
     # Right side crosses clearly; left side keeps jittering at the boundary.
-    for i, (lx, rx) in enumerate([(0.71, 1.2), (-0.7, 1.6), (0.71, 2.0)]):
+    for i, (lx, rx) in enumerate([(0.71, 1.2), (-0.7, 1.6), (0.71, 2.0),
+                                  (-0.7, 2.4), (0.71, 2.8), (-0.7, 3.2)]):
       out = smoother.update((point(2000, lx, 3.3), point(2001, rx, -3.3)), 0.04 * (i + 1))
     by_id = {p.trackId: p.dRel for p in out}
     self.assertLess(by_id[2000], 0)
     self.assertGreater(by_id[2001], 0)
+
+  def test_velocity_estimation_and_extrapolation(self):
+    # Vehicle closing at 2 m/s: vx estimate converges and output() between
+    # payload frames advances monotonically (continuous forward motion).
+    smoother = RearClusterSmoother()
+    out = self.feed(smoother, [-4.5 + 0.08 * i for i in range(40)])
+    self.assertTrue(all(b > a for a, b in zip(out, out[1:])), out)
+    self.assertAlmostEqual(smoother._state[2001]["vx"], 2.0, delta=0.3)
+    t_last = 0.04 * 39
+    extrap = [smoother.output(t_last + 0.05 * i)[0].dRel for i in range(5)]
+    self.assertTrue(all(b > a for a, b in zip(extrap, extrap[1:])), extrap)
+    self.assertAlmostEqual(extrap[-1] - extrap[0], 2.0 * 0.2, delta=0.1)
+
+  def test_nominal_point_drifts_forward_and_caps(self):
+    smoother = RearClusterSmoother()
+    out = [smoother.update((point(x=-4.5, nominal=True),), 0.04 * i)[0].dRel
+           for i in range(150)]  # 6 s of BCW with no track
+    self.assertTrue(all(b >= a for a, b in zip(out, out[1:])), out)
+    self.assertGreater(out[25], -4.5)                    # drifting, not fixed
+    self.assertAlmostEqual(out[-1], RearClusterSmoother.NOMINAL_CAP_X, delta=0.01)
+
+  def test_track_lost_to_nominal_keeps_position(self):
+    # Track near the side, then BCW-only nominal measurements: the icon
+    # must not snap back to the fixed nominal rear position.
+    smoother = RearClusterSmoother()
+    self.feed(smoother, [-2.5 + 0.08 * i for i in range(15)])
+    out = [smoother.update((point(x=-4.5, nominal=True),), 0.6 + 0.04 * i)[0].dRel
+           for i in range(10)]
+    self.assertTrue(all(x > -2.0 for x in out), out)
+
+  def test_far_front_track_lost_restarts_nominal(self):
+    # Second-lane vehicle tracked well front, then BCW-only nominal: the
+    # icon restarts at the nominal rear point instead of freezing front.
+    smoother = RearClusterSmoother()
+    self.feed(smoother, [6.0 + 0.08 * i for i in range(10)])
+    out = smoother.update((point(x=-4.5, nominal=True),), 0.4)[0].dRel
+    self.assertEqual(out, -4.5)
+
+  def test_front_hold_extrapolates_then_expires(self):
+    # Passing vehicle, measurements stop alongside: extrapolated hold
+    # bridges up to 1.0 s toward corner takeover, then the icon drops.
+    smoother = RearClusterSmoother()
+    self.feed(smoother, [-2.5 + 0.08 * i for i in range(40)])  # ends x ~0.6, vx ~2
+    t_last = 0.04 * 39
+    held = smoother.output(t_last + 0.9)
+    self.assertEqual(len(held), 1)
+    self.assertGreater(held[0].dRel, 0.6)                # kept moving forward
+    self.assertEqual(smoother.output(t_last + 1.05), ())
+
+  def test_slow_rear_dropout_hold_stays_short(self):
+    # Pacing vehicle behind (vx ~0): only the 0.3 s dropout hold applies.
+    smoother = RearClusterSmoother()
+    self.feed(smoother, [-4.5] * 10)
+    self.assertEqual(len(smoother.output(0.36 + 0.25)), 1)
+    self.assertEqual(smoother.output(0.36 + 0.35), ())
 
   def test_read_rear_cluster_with_smoother(self):
     smoother = RearClusterSmoother()
@@ -140,8 +203,10 @@ class TestRearClusterSmoother(unittest.TestCase):
                               rear_tracks={"R": track("dot", -4.0, -3.6)})).encode()
     points = read_rear_cluster(payload, smoother, 0.0)
     self.assertEqual([(p.trackId, p.dRel, p.yRel) for p in points], [(2001, -4.5, -3.3)])
-    # Malformed payload still returns () and does not raise.
+    # Malformed payload still returns () and does not raise; it also clears
+    # the smoother so no stale nominal icon keeps drifting.
     self.assertEqual(read_rear_cluster(b"not json", smoother, 0.04), ())
+    self.assertEqual(smoother.output(0.08), ())
 
 
 if __name__ == "__main__":

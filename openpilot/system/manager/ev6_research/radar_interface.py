@@ -119,14 +119,15 @@ BCW_NOMINAL_X_M = -4.0
 BCW_NOMINAL_Y_M = 2.8
 
 
-def _cluster_point(track_id, x, y):
+def _cluster_point(track_id, x, y, nominal=False):
   # Deadband around the origin: hold the rear slot until clearly side-front,
   # so the icon does not flicker LR<->LF as x crosses zero.
   if -0.2 <= x <= 0.2:
     x = -0.2
   x = max(-25.5, min(x + (CLUSTER_CAL_M if x > 0 else -CLUSTER_CAL_M), 15.0))
   y = math.copysign(min(abs(y) + CLUSTER_CAL_M, 6.3), y)
-  return SimpleNamespace(measured=True, trackId=track_id, radarSource="rearScan", dRel=x, yRel=y)
+  return SimpleNamespace(measured=True, trackId=track_id, radarSource="rearScan", dRel=x, yRel=y,
+                         nominal=nominal)
 
 
 def rear_cluster_points(tracks, bcw_sides=None):
@@ -158,98 +159,187 @@ def rear_cluster_points(tracks, bcw_sides=None):
           point = _cluster_point(track_id, x, y)
     if point is None and bcw_sides.get(side) is True:
       point = _cluster_point(track_id, BCW_NOMINAL_X_M,
-                             BCW_NOMINAL_Y_M if side == "L" else -BCW_NOMINAL_Y_M)
+                             BCW_NOMINAL_Y_M if side == "L" else -BCW_NOMINAL_Y_M, nominal=True)
     if point is not None:
       points.append(point)
   return tuple(points)
 
 
 class RearClusterSmoother:
-  """Stateful smoothing for rearScan cluster points (calibrated dRel/yRel).
+  """Continuous-motion smoothing for rearScan cluster points (calibrated dRel/yRel).
 
-  The scan reflection point jitters around the rear/front quadrant boundary
-  as a vehicle passes the ego car's side, which flickers the OEM cluster
-  icon LR<->LF for a frame. Per side this holds the current quadrant until
-  the point is clearly across the boundary (|dRel| >= 1.1 m, i.e. raw scan
-  x beyond ~0.6 m) for 3 consecutive payload frames, low-passes x/y so the
-  icon glides instead of jumping, and holds the last point through dropouts
-  up to 0.3 s. Large jumps (>3 m, e.g. nominal point -> acquired track)
-  snap immediately so real acquisition is not lagged.
+  The OEM cluster icon should glide forward like the factory display, not
+  pop in at a fixed rear position and jump. Per side this runs an
+  alpha-beta filter: relative velocity vx is estimated from the scan
+  track's x progression, the output position is extrapolated by vx*dt
+  between payload frames (card calls output() every loop), and each new
+  measurement corrects the prediction gently with a per-frame correction
+  cap, so nominal -> track acquisition blends over ~0.5 s instead of
+  snapping. The BCW nominal point drifts forward slowly until the track
+  takes over. Quadrant hysteresis (clearly across |dRel| >= 1.1 m for 2
+  consecutive payload frames, and the filtered position past the deadband)
+  keeps the LR<->LF handoff from flickering; a velocity-driven crossing
+  switches once clearly across. Dropouts hold the extrapolated point for
+  0.3 s, or up to 1.0 s while a passing vehicle (vx > 0.5 m/s, predicted
+  x within the front cap) bridges follow expiry to corner takeover.
   """
 
-  SWITCH_M = 1.1        # calibrated |dRel| that counts as clearly across
-  SWITCH_FRAMES = 3     # consecutive clear frames before quadrant switch
-  ALPHA = 0.5           # low-pass weight per payload frame
-  SNAP_M = 3.0          # jump distance that resets instead of smoothing
-  HOLD_S = 0.3          # dropout hold window
-  MIN_ABS_X = 0.7       # calibrated deadband edge; opendbc gate is |x| >= 0.3
+  SWITCH_M = 1.1          # calibrated |dRel| that counts as clearly across
+  SWITCH_FRAMES = 2       # consecutive clear frames before quadrant switch
+  K_POS = 0.45            # position correction weight per measurement
+  K_VEL = 0.03            # velocity correction weight (beta / dt scaled)
+  MAX_CORRECTION_M = 0.45  # per-frame correction cap: blend, never snap
+  SNAP_M = 7.0            # genuinely new track jump that resets instead
+  HOLD_S = 0.3            # dropout hold window
+  FRONT_HOLD_S = 1.0      # extrapolated hold bridging to corner takeover
+  MIN_ABS_X = 0.4         # just outside the opendbc |x| >= 0.3 gate
+  VX_MIN, VX_MAX = -10.0, 15.0
+  NOMINAL_DRIFT_MPS = 0.8  # nominal point forward drift before track acquires
+  NOMINAL_CAP_X = -1.2     # nominal drift stops before the side position
+  NOMINAL_FRONT_CAP_X = 1.5  # nominal mode never extrapolates far front
 
   def __init__(self):
-    self._state = {}  # trackId -> dict(sign, pending, x, y, t, out_x, out_y)
+    self._state = {}  # trackId -> dict(sign, pending, x, y, vx, nominal, t_meas, t_state)
+
+  def clear(self):
+    self._state.clear()
 
   def _reset(self, track_id, point, t):
-    sign = 1 if point.dRel > 0 else -1
-    state = dict(sign=sign, pending=0, x=float(point.dRel), y=float(point.yRel), t=t)
+    nominal = bool(getattr(point, "nominal", False))
+    state = dict(sign=1 if point.dRel > 0 else -1, pending=0,
+                 x=float(point.dRel), y=float(point.yRel),
+                 vx=self.NOMINAL_DRIFT_MPS if nominal else 0.0,
+                 nominal=nominal,
+                 nominal_cap=self.NOMINAL_CAP_X if nominal else self.NOMINAL_FRONT_CAP_X,
+                 nominal_since=t if nominal else None,
+                 t_meas=t, t_state=t)
     self._state[track_id] = state
     return state
 
-  def _output(self, track_id, state):
-    x = state["x"]
-    # Keep the icon in the held quadrant and outside the opendbc deadband.
-    if state["sign"] > 0:
-      x = max(x, self.MIN_ABS_X)
-    else:
-      x = min(x, -self.MIN_ABS_X)
-    x = max(-25.5, min(x, 15.0))
-    y = math.copysign(min(abs(state["y"]), 6.3), state["y"])
-    state["out_x"], state["out_y"] = x, y
-    return SimpleNamespace(measured=True, trackId=track_id, radarSource="rearScan", dRel=x, yRel=y)
+  def _predict_x(self, state, t):
+    dt = max(0.0, t - state["t_state"])
+    if state["nominal"]:
+      cap = state["nominal_cap"]
+      if state["x"] < cap:
+        rate = self.NOMINAL_DRIFT_MPS if cap == self.NOMINAL_CAP_X else min(state["vx"], self.NOMINAL_DRIFT_MPS)
+        return min(state["x"] + rate * dt, cap)
+      return state["x"]
+    # Slight velocity decay while extrapolating without measurements.
+    tau = 2.0
+    return state["x"] + state["vx"] * tau * (1.0 - math.exp(-dt / tau)) if dt > 0 else state["x"]
+
+  def _advance(self, state, t):
+    state["x"] = self._predict_x(state, t)
+    state["t_state"] = t
+
+  def _hold_limit(self, state, t):
+    if (not state["nominal"] and state["vx"] > 0.5
+        and -3.0 < self._predict_x(state, t) <= 15.0):
+      return self.FRONT_HOLD_S
+    return self.HOLD_S
+
+  def _measure(self, state, point, t):
+    dt = t - state["t_state"]
+    self._advance(state, t)
+    state["y"] += 0.5 * (point.yRel - state["y"])
+    state["t_meas"] = t
+    if getattr(point, "nominal", False):
+      if not state["nominal"]:
+        if state["x"] > 3.0:
+          # Tracked vehicle already well front and gone; BCW now refers to
+          # a vehicle behind again. Restart from the nominal point.
+          self._reset(point.trackId, point, t)
+          return
+        # Track lost but BCW still on: keep the current position and let
+        # velocity decay toward the nominal drift instead of snapping back.
+        state["nominal"] = True
+        state["nominal_cap"] = self.NOMINAL_FRONT_CAP_X
+        state["nominal_since"] = t
+        state["vx"] = max(self.NOMINAL_DRIFT_MPS, state["vx"] * 0.7)
+      elif (state["nominal_cap"] == self.NOMINAL_FRONT_CAP_X
+            and state["x"] > self.NOMINAL_FRONT_CAP_X
+            and t - state["nominal_since"] > 1.5):
+        # Front position held on BCW alone too long: it is a different
+        # vehicle behind now, restart from the nominal point.
+        self._reset(point.trackId, point, t)
+      return
+    was_nominal = state["nominal"]
+    state["nominal"] = False
+    innovation = point.dRel - state["x"]
+    correction = max(-self.MAX_CORRECTION_M,
+                     min(self.K_POS * innovation, self.MAX_CORRECTION_M))
+    state["x"] += correction
+    if dt > 0.01:
+      dvx = self.K_VEL / max(dt, 0.04) * innovation
+      state["vx"] = max(self.VX_MIN, min(state["vx"] + max(-0.35, min(dvx, 0.35)), self.VX_MAX))
+    if was_nominal and state["vx"] < self.NOMINAL_DRIFT_MPS:
+      state["vx"] = self.NOMINAL_DRIFT_MPS
+    # Quadrant hysteresis on measurements: clearly across for 3 frames and
+    # the filtered position across zero before the slot switches.
+    clear_opposite = (point.dRel > 0) != (state["sign"] > 0) and abs(point.dRel) >= self.SWITCH_M
+    state["pending"] = state["pending"] + 1 if clear_opposite else 0
+    if (state["pending"] >= self.SWITCH_FRAMES and (state["x"] > 0) != (state["sign"] > 0)
+        and abs(state["x"]) >= self.MIN_ABS_X):
+      state["sign"] = -state["sign"]
+      state["pending"] = 0
 
   def update(self, points, t):
-    """Smoothed points for one payload frame at monotonic time t (seconds)."""
-    out = []
-    seen = set()
+    """Feed one payload frame of measurements at monotonic time t (seconds)."""
     for point in points:
-      track_id = point.trackId
-      seen.add(track_id)
-      state = self._state.get(track_id)
-      if (state is None or t - state["t"] > self.HOLD_S
-          or math.hypot(point.dRel - state["x"], point.yRel - state["y"]) > self.SNAP_M):
-        state = self._reset(track_id, point, t)
+      state = self._state.get(point.trackId)
+      expired = state is not None and t - state["t_meas"] > self._hold_limit(state, t)
+      jump = (state is not None and not expired
+              and abs(point.dRel - self._predict_x(state, t)) > self.SNAP_M
+              and not getattr(point, "nominal", False) and not state["nominal"])
+      if state is None or expired or jump:
+        self._reset(point.trackId, point, t)
       else:
-        clear_opposite = (point.dRel > 0) != (state["sign"] > 0) and abs(point.dRel) >= self.SWITCH_M
-        state["pending"] = state["pending"] + 1 if clear_opposite else 0
-        if state["pending"] >= self.SWITCH_FRAMES:
-          state["sign"] = -state["sign"]
-          state["pending"] = 0
-        state["x"] += self.ALPHA * (point.dRel - state["x"])
-        state["y"] += self.ALPHA * (point.yRel - state["y"])
-        state["t"] = t
-      out.append(self._output(track_id, state))
-    # Dropout hold: keep sending the last point briefly, then drop the side.
-    for track_id in sorted(set(self._state) - seen):
+        self._measure(state, point, t)
+    return self.output(t)
+
+  def output(self, t):
+    """Extrapolated points at time t; call every card loop for continuity."""
+    out = []
+    for track_id in sorted(self._state):
       state = self._state[track_id]
-      if t - state["t"] <= self.HOLD_S:
-        out.append(SimpleNamespace(measured=True, trackId=track_id, radarSource="rearScan",
-                                   dRel=state["out_x"], yRel=state["out_y"]))
-      else:
-        del self._state[track_id]
-    out.sort(key=lambda p: p.trackId)
+      if t - state["t_meas"] > self._hold_limit(state, t):
+        continue
+      x = self._predict_x(state, t)
+      # Velocity-driven crossing is monotonic: switch just past the
+      # deadband so the icon does not jump from the rear clamp to a far
+      # front position when the slot finally switches.
+      if state["sign"] < 0 and x >= 0.5 and state["vx"] > 0:
+        state["sign"], state["pending"] = 1, 0
+      elif state["sign"] > 0 and x <= -0.5 and state["vx"] < 0:
+        state["sign"], state["pending"] = -1, 0
+      x = max(x, self.MIN_ABS_X) if state["sign"] > 0 else min(x, -self.MIN_ABS_X)
+      x = max(-25.5, min(x, 15.0))
+      y = math.copysign(min(abs(state["y"]), 6.3), state["y"])
+      out.append(SimpleNamespace(measured=True, trackId=track_id, radarSource="rearScan",
+                                 dRel=x, yRel=y, nominal=state["nominal"]))
+    # Drop expired sides so a returning point starts fresh.
+    for track_id in [tid for tid, s in self._state.items()
+                     if t - s["t_meas"] > self._hold_limit(s, t)]:
+      del self._state[track_id]
     return tuple(out)
 
 
 def read_rear_cluster(payload, smoother=None, t=0.0):
   """Cluster points from one EV6_XY_V1 payload; () on any malformed input.
 
-  With a RearClusterSmoother and monotonic time t, points are smoothed
-  across payload frames (quadrant hysteresis, low-pass, dropout hold).
+  With a RearClusterSmoother and monotonic time t, points get continuous-
+  motion smoothing across payload frames (velocity extrapolation, nominal
+  drift, blend, quadrant hysteresis, dropout hold). Malformed payloads
+  clear the smoother so no stale icon is extrapolated.
   """
   try:
     doc = json.loads(payload)
     if not isinstance(doc, dict) or doc.get("schema") != TAG:
-      return ()
+      raise ValueError("bad payload")
     points = rear_cluster_points(doc.get("rear_tracks"), doc.get("bcw_sides"))
   except (TypeError, ValueError, KeyError, AttributeError, OverflowError, RecursionError):
+    if smoother is not None:
+      smoother.clear()
     return ()
   return smoother.update(points, t) if smoother is not None else points
 

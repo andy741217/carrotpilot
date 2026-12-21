@@ -219,6 +219,14 @@ class Car:
         self.ev6_rear_cluster_points = (0.0, ())
         self.ev6_rear_cluster_smoother = RearClusterSmoother()
 
+    # Extrapolate the rear-scan icon every loop so it glides forward
+    # continuously between payload frames instead of jumping stepwise.
+    if self.CP.carFingerprint == "KIA_EV6":
+      smoother = getattr(self, "ev6_rear_cluster_smoother", None)
+      if smoother is not None:
+        now = time.monotonic()
+        self.ev6_rear_cluster_points = (now, smoother.output(now))
+
     can_rcv_valid = len(can_strs) > 0
 
     # Check for CAN timeout
