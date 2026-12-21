@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace
 
 from openpilot.system.manager.ev6_research.radar_interface import (
-  RearClusterSmoother, read_display, read_rear_cluster, rear_cluster_points)
+  CornerClusterSmoother, RearClusterSmoother, read_display, read_rear_cluster, rear_cluster_points)
 
 
 def track(state="bcw", x=-3.0, y=3.6, **extra):
@@ -26,10 +26,11 @@ class TestRearClusterPoints(unittest.TestCase):
     self.assertEqual(rear_cluster_points({"L": track(x=0.21)})[0].dRel, 0.71)
 
   def test_bcw_nominal_until_track_acquires(self):
-    # Fresh BCW with no usable track: nominal rear point, both sides.
+    # Fresh BCW with no usable track: nominal entry far behind, both sides,
+    # so the icon drives forward gradually instead of appearing alongside.
     points = rear_cluster_points({"L": track("dot"), "R": None}, {"L": True, "R": True})
     self.assertEqual([(p.trackId, p.dRel, p.yRel) for p in points],
-                     [(2000, -4.5, 3.3), (2001, -4.5, -3.3)])
+                     [(2000, -9.0, 3.3), (2001, -9.0, -3.3)])
     # A usable track wins over the nominal point; stale BCW gives nothing.
     points = rear_cluster_points({"L": track(x=-1.75, y=2.76)}, {"L": True})
     self.assertEqual([(p.dRel, p.yRel) for p in points], [(-2.25, 3.26)])
@@ -156,11 +157,24 @@ class TestRearClusterSmoother(unittest.TestCase):
 
   def test_nominal_point_drifts_forward_and_caps(self):
     smoother = RearClusterSmoother()
-    out = [smoother.update((point(x=-4.5, nominal=True),), 0.04 * i)[0].dRel
-           for i in range(150)]  # 6 s of BCW with no track
+    out = [smoother.update((point(x=-9.0, nominal=True),), 0.04 * i)[0].dRel
+           for i in range(200)]  # 8 s of BCW with no track
     self.assertTrue(all(b >= a for a, b in zip(out, out[1:])), out)
-    self.assertGreater(out[25], -4.5)                    # drifting, not fixed
+    self.assertGreater(out[25], -9.0)                    # driving in, not fixed
+    # Accelerating entry: later steps are larger than early steps.
+    self.assertGreater(out[100] - out[75], out[25] - out[0])
     self.assertAlmostEqual(out[-1], RearClusterSmoother.NOMINAL_CAP_X, delta=0.01)
+
+  def test_nominal_entry_timing_matches_rlog_pass(self):
+    # rlog_2: BCW on, adjacent-lane track acquired 5.14 s later at
+    # calibrated x=-2.25. The nominal icon should be near the side by
+    # then, having driven in from far behind the whole time.
+    smoother = RearClusterSmoother()
+    out = [smoother.update((point(x=-9.0, nominal=True),), 0.04 * i)[0].dRel
+           for i in range(129)]  # ~5.14 s
+    self.assertEqual(out[0], -9.0)
+    self.assertTrue(all(b > a for a, b in zip(out, out[1:])), out)
+    self.assertAlmostEqual(out[-1], -2.25, delta=0.75)
 
   def test_track_lost_to_nominal_keeps_position(self):
     # Track near the side, then BCW-only nominal measurements: the icon
@@ -202,11 +216,126 @@ class TestRearClusterSmoother(unittest.TestCase):
     payload = json.dumps(dict(schema="EV6_XY_V1", rows=[], bcw_sides={"R": True},
                               rear_tracks={"R": track("dot", -4.0, -3.6)})).encode()
     points = read_rear_cluster(payload, smoother, 0.0)
-    self.assertEqual([(p.trackId, p.dRel, p.yRel) for p in points], [(2001, -4.5, -3.3)])
+    self.assertEqual([(p.trackId, p.dRel, p.yRel) for p in points], [(2001, -9.0, -3.3)])
     # Malformed payload still returns () and does not raise; it also clears
     # the smoother so no stale nominal icon keeps drifting.
     self.assertEqual(read_rear_cluster(b"not json", smoother, 0.04), ())
     self.assertEqual(smoother.output(0.08), ())
+
+
+def corner(track_id=2407, x=5.0, y=-3.3, vx=0.0, vy=0.0, source="corner180"):
+  return SimpleNamespace(measured=True, trackId=track_id, radarSource=source,
+                         dRel=x, yRel=y, vRel=vx, yvRel=vy)
+
+
+class TestCornerClusterSmoother(unittest.TestCase):
+  def test_overtaken_vehicle_slides_backward_through_quadrants(self):
+    # Ego overtakes a right-side vehicle: relative vx=-3 m/s, measured XY
+    # moves front -> side -> rear; output must glide backward continuously
+    # and keep displaying in the rear quadrant, not vanish alongside.
+    smoother = CornerClusterSmoother()
+    out = []
+    for i in range(100):  # 4 s at 25 Hz, x: 5 -> -7
+      x = 5.0 - 0.12 * i
+      pts = smoother.update((corner(x=x, vx=-3.0),), 0.04 * i)
+      self.assertEqual(len(pts), 1)
+      out.append(pts[0].dRel)
+    self.assertTrue(all(b <= a for a, b in zip(out, out[1:])), out)
+    self.assertGreater(out[0], 0)
+    self.assertLess(out[-1], -5.0)                       # rear quadrant, still shown
+    steps = [abs(b - a) for a, b in zip(out, out[1:])]
+    # Only the front/rear slot mirror at the ego centre steps ~0.7 m;
+    # every other frame glides by the relative-motion increment.
+    self.assertLess(max(steps), 0.8, out)
+    self.assertLess(sorted(steps)[-2], 0.35, out)
+
+  def test_passing_vehicle_slides_forward_continuously(self):
+    smoother = CornerClusterSmoother()
+    out = []
+    for i in range(75):  # x: -6 -> 3 at vx=+3 m/s
+      pts = smoother.update((corner(x=-6.0 + 0.12 * i, vx=3.0),), 0.04 * i)
+      out.append(pts[0].dRel)
+    self.assertTrue(all(b >= a for a, b in zip(out, out[1:])), out)
+    self.assertLess(out[0], 0)
+    self.assertGreater(out[-1], 0)
+    # Extrapolation between measurement frames keeps gliding forward.
+    extrap = [smoother.output(0.04 * 74 + 0.05 * i)[0].dRel for i in range(4)]
+    self.assertTrue(all(b > a for a, b in zip(extrap, extrap[1:])), extrap)
+
+  def test_gradual_appearance_near_ego(self):
+    # First seen alongside moving forward: icon starts behind the measured
+    # spot and drives into place instead of popping in beside ego.
+    smoother = CornerClusterSmoother()
+    first = smoother.update((corner(x=0.5, vx=2.0),), 0.0)[0]
+    self.assertLess(first.dRel, -1.0)
+    out = [smoother.update((corner(x=0.5 + 0.08 * i, vx=2.0),), 0.04 * i)[0].dRel
+           for i in range(1, 40)]
+    self.assertTrue(all(b >= a for a, b in zip(out, out[1:])), out)
+    self.assertAlmostEqual(out[-1], 0.5 + 0.08 * 39, delta=0.6)
+    # Overtaken vehicle first seen alongside: starts ahead, slides back.
+    smoother = CornerClusterSmoother()
+    first = smoother.update((corner(x=-0.5, vx=-2.0),), 0.0)[0]
+    self.assertGreater(first.dRel, 1.0)
+    # First seen far away: no offset, it is already entering gradually.
+    smoother = CornerClusterSmoother()
+    first = smoother.update((corner(x=20.0, vx=-2.0),), 0.0)[0]
+    self.assertEqual(first.dRel, 20.0)
+
+  def test_measurement_loss_extrapolates_then_expires(self):
+    # Overtaken vehicle measurement drops alongside: extrapolated hold
+    # keeps it sliding backward up to 1.0 s, then it expires.
+    smoother = CornerClusterSmoother()
+    for i in range(25):
+      smoother.update((corner(x=3.0 - 0.12 * i, vx=-3.0),), 0.04 * i)
+    t_last = 0.04 * 24
+    held = smoother.output(t_last + 0.8)
+    self.assertEqual(len(held), 1)
+    self.assertLess(held[0].dRel, 0)                     # slid into rear quadrant
+    self.assertEqual(smoother.output(t_last + 1.05), ())
+    # Slow pacing vehicle: only the short hold applies.
+    smoother = CornerClusterSmoother()
+    smoother.update((corner(x=5.0, vx=0.0),), 0.0)
+    self.assertEqual(len(smoother.output(0.25)), 1)
+    self.assertEqual(smoother.output(0.35), ())
+
+  def test_velocity_from_vrel_and_xy_derivative(self):
+    # vRel carried on the point seeds vx immediately.
+    smoother = CornerClusterSmoother()
+    smoother.update((corner(x=10.0, vx=-4.0),), 0.0)
+    self.assertAlmostEqual(smoother._state[("corner180", 2407)]["vx"], -4.0)
+    # Without vRel, vx is derived from XY progression.
+    smoother = CornerClusterSmoother()
+    for i in range(40):
+      p = corner(x=8.0 - 0.08 * i, vx=0.0)
+      del p.vRel
+      smoother.update((p,), 0.04 * i)
+    self.assertAlmostEqual(smoother._state[("corner180", 2407)]["vx"], -2.0, delta=0.4)
+
+  def test_malformed_and_gated_points_ignored(self):
+    smoother = CornerClusterSmoother()
+    bad = [corner(track_id=999),                         # trackId gate
+           corner(y=-1.0),                               # lateral gate
+           corner(x=float("nan")),
+           corner(source="frontRadar"),
+           SimpleNamespace(measured=True, trackId=2407, radarSource="corner180"),
+           None, "junk"]
+    self.assertEqual(smoother.update(bad, 0.0), ())
+    self.assertEqual(smoother.update(None, 0.0), ())
+    # A valid point afterwards still works; clear() drops all state.
+    self.assertEqual(len(smoother.update((corner(),), 0.04)), 1)
+    smoother.clear()
+    self.assertEqual(smoother.output(0.08), ())
+
+  def test_per_object_independence(self):
+    # Left overtaken vehicle slides back while right passing vehicle
+    # slides forward; neither disturbs the other.
+    smoother = CornerClusterSmoother()
+    for i in range(75):
+      pts = smoother.update((corner(2401, 4.0 - 0.08 * i, 3.3, -2.0),
+                             corner(2402, -4.0 + 0.08 * i, -3.3, 2.0)), 0.04 * i)
+    by_id = {p.trackId: p.dRel for p in pts}
+    self.assertLess(by_id[2401], 0)
+    self.assertGreater(by_id[2402], 0)
 
 
 if __name__ == "__main__":

@@ -110,12 +110,15 @@ def read_display(payload):
 # Provisional cluster calibration: scan reflections sit ~0.5 m closer to ego
 # than the corner-object centre the cluster icon is scaled for.
 CLUSTER_CAL_M = 0.5
-# BCW-only provisional position (scan origin frame, before calibration): the
+# BCW-only provisional entry (scan origin frame, before calibration): the
 # OEM blind-spot warning confirms a vehicle rear-side seconds before the
 # scan tracker can seed (far flag=2 returns are intermittent bursts above
-# the seed raw cap), so show it at a nominal adjacent-lane rear position
-# until the scan track takes over.
-BCW_NOMINAL_X_M = -4.0
+# the seed raw cap). The icon enters far behind (calibrated -9.0 m) and
+# drives forward continuously with increasing speed (see
+# RearClusterSmoother nominal motion), blending into the scan track's
+# XY + relative velocity when acquired, so it reads as a vehicle
+# approaching from behind instead of one placed beside the ego car.
+BCW_NOMINAL_X_M = -8.5
 BCW_NOMINAL_Y_M = 2.8
 
 
@@ -175,8 +178,9 @@ class RearClusterSmoother:
   between payload frames (card calls output() every loop), and each new
   measurement corrects the prediction gently with a per-frame correction
   cap, so nominal -> track acquisition blends over ~0.5 s instead of
-  snapping. The BCW nominal point drifts forward slowly until the track
-  takes over. Quadrant hysteresis (clearly across |dRel| >= 1.1 m for 2
+  snapping. The BCW nominal point enters far behind (calibrated -9.0 m)
+  and drives forward with gentle acceleration until the track takes over.
+  Quadrant hysteresis (clearly across |dRel| >= 1.1 m for 2
   consecutive payload frames, and the filtered position past the deadband)
   keeps the LR<->LF handoff from flickering; a velocity-driven crossing
   switches once clearly across. Dropouts hold the extrapolated point for
@@ -194,8 +198,10 @@ class RearClusterSmoother:
   FRONT_HOLD_S = 1.0      # extrapolated hold bridging to corner takeover
   MIN_ABS_X = 0.4         # just outside the opendbc |x| >= 0.3 gate
   VX_MIN, VX_MAX = -10.0, 15.0
-  NOMINAL_DRIFT_MPS = 0.8  # nominal point forward drift before track acquires
-  NOMINAL_CAP_X = -1.2     # nominal drift stops before the side position
+  NOMINAL_ENTRY_VX = 0.6   # nominal entry speed from far behind (m/s)
+  NOMINAL_ACCEL = 0.32     # nominal forward acceleration (m/s^2)
+  NOMINAL_VX_MAX = 2.6     # nominal speed cap before track acquires
+  NOMINAL_CAP_X = -1.2     # nominal drive stops before the side position
   NOMINAL_FRONT_CAP_X = 1.5  # nominal mode never extrapolates far front
 
   def __init__(self):
@@ -208,7 +214,7 @@ class RearClusterSmoother:
     nominal = bool(getattr(point, "nominal", False))
     state = dict(sign=1 if point.dRel > 0 else -1, pending=0,
                  x=float(point.dRel), y=float(point.yRel),
-                 vx=self.NOMINAL_DRIFT_MPS if nominal else 0.0,
+                 vx=self.NOMINAL_ENTRY_VX if nominal else 0.0,
                  nominal=nominal,
                  nominal_cap=self.NOMINAL_CAP_X if nominal else self.NOMINAL_FRONT_CAP_X,
                  nominal_since=t if nominal else None,
@@ -220,16 +226,29 @@ class RearClusterSmoother:
     dt = max(0.0, t - state["t_state"])
     if state["nominal"]:
       cap = state["nominal_cap"]
-      if state["x"] < cap:
-        rate = self.NOMINAL_DRIFT_MPS if cap == self.NOMINAL_CAP_X else min(state["vx"], self.NOMINAL_DRIFT_MPS)
-        return min(state["x"] + rate * dt, cap)
-      return state["x"]
+      if state["x"] >= cap or dt == 0:
+        return state["x"]
+      if cap != self.NOMINAL_CAP_X:
+        # Track lost near the side: creep forward at the decayed speed.
+        return min(state["x"] + min(state["vx"], 0.8) * dt, cap)
+      # Gradual entry: accelerate from the entry speed toward the cap,
+      # like a vehicle closing in from far behind.
+      v0, a, vmax = state["vx"], self.NOMINAL_ACCEL, self.NOMINAL_VX_MAX
+      t_accel = max(0.0, (vmax - v0) / a)
+      if dt <= t_accel:
+        dist = v0 * dt + 0.5 * a * dt * dt
+      else:
+        dist = v0 * t_accel + 0.5 * a * t_accel * t_accel + vmax * (dt - t_accel)
+      return min(state["x"] + dist, cap)
     # Slight velocity decay while extrapolating without measurements.
     tau = 2.0
     return state["x"] + state["vx"] * tau * (1.0 - math.exp(-dt / tau)) if dt > 0 else state["x"]
 
   def _advance(self, state, t):
+    dt = max(0.0, t - state["t_state"])
     state["x"] = self._predict_x(state, t)
+    if state["nominal"] and state["nominal_cap"] == self.NOMINAL_CAP_X and state["x"] < self.NOMINAL_CAP_X:
+      state["vx"] = min(state["vx"] + self.NOMINAL_ACCEL * dt, self.NOMINAL_VX_MAX)
     state["t_state"] = t
 
   def _hold_limit(self, state, t):
@@ -255,7 +274,7 @@ class RearClusterSmoother:
         state["nominal"] = True
         state["nominal_cap"] = self.NOMINAL_FRONT_CAP_X
         state["nominal_since"] = t
-        state["vx"] = max(self.NOMINAL_DRIFT_MPS, state["vx"] * 0.7)
+        state["vx"] = max(self.NOMINAL_ENTRY_VX, state["vx"] * 0.7)
       elif (state["nominal_cap"] == self.NOMINAL_FRONT_CAP_X
             and state["x"] > self.NOMINAL_FRONT_CAP_X
             and t - state["nominal_since"] > 1.5):
@@ -272,8 +291,8 @@ class RearClusterSmoother:
     if dt > 0.01:
       dvx = self.K_VEL / max(dt, 0.04) * innovation
       state["vx"] = max(self.VX_MIN, min(state["vx"] + max(-0.35, min(dvx, 0.35)), self.VX_MAX))
-    if was_nominal and state["vx"] < self.NOMINAL_DRIFT_MPS:
-      state["vx"] = self.NOMINAL_DRIFT_MPS
+    if was_nominal and state["vx"] < self.NOMINAL_ENTRY_VX:
+      state["vx"] = self.NOMINAL_ENTRY_VX
     # Quadrant hysteresis on measurements: clearly across for 3 frames and
     # the filtered position across zero before the slot switches.
     clear_opposite = (point.dRel > 0) != (state["sign"] > 0) and abs(point.dRel) >= self.SWITCH_M
@@ -321,6 +340,171 @@ class RearClusterSmoother:
     for track_id in [tid for tid, s in self._state.items()
                      if t - s["t_meas"] > self._hold_limit(s, t)]:
       del self._state[track_id]
+    return tuple(out)
+
+
+CORNER_SOURCES = ("corner180", "corner235", "corner430")
+
+
+class CornerClusterSmoother:
+  """Continuous-motion smoothing for corner-radar cluster points.
+
+  Same XY + relative-velocity model as RearClusterSmoother, per corner
+  object (source, trackId): position is extrapolated by vx*dt every card
+  loop, so a vehicle passing ego glides forward and a vehicle ego
+  overtakes glides smoothly backward through the side into the rear
+  quadrant instead of vanishing alongside. vx comes from the radar
+  point's vRel when present (DBC relative speed), blended with the
+  alpha-beta estimate from XY progression; vy likewise from yvRel.
+  A newly seen object near the ego car enters gradually: offset a few
+  metres opposite its motion (behind for a passing vehicle, ahead for
+  an overtaken one) and blend into the measured XY over ~0.5-1.0 s
+  rather than popping in at its final spot. Measurement loss holds the
+  extrapolated point briefly (1.0 s while moving through the display
+  range, else 0.3 s), then expires. Display only; never raises on
+  malformed points.
+  """
+
+  SWITCH_M = 1.1
+  SWITCH_FRAMES = 2
+  K_POS = 0.5
+  K_VEL = 0.03
+  MAX_CORRECTION_MPS = 6.0   # measurement correction rate cap (blend)
+  SNAP_M = 7.0
+  HOLD_S = 0.3
+  MOVING_HOLD_S = 1.0
+  MIN_ABS_X = 0.31  # just outside the opendbc corner |x| > 0.2 gate
+  VX_MIN, VX_MAX = -15.0, 15.0
+  VY_MAX = 3.0
+  ENTRY_OFFSET_M = 2.0       # gradual-entry offset opposite the motion
+  ENTRY_NEAR_M = 3.5         # only offset when first seen alongside
+  X_MIN, X_MAX = -25.5, 60.0
+
+  def __init__(self):
+    self._state = {}  # (source, trackId) -> dict(sign, pending, x, y, vx, vy, t_meas, t_state)
+
+  def clear(self):
+    self._state.clear()
+
+  @staticmethod
+  def _finite(value, limit):
+    try:
+      value = float(value)
+    except (TypeError, ValueError):
+      return None
+    return value if math.isfinite(value) and abs(value) <= limit else None
+
+  def _valid(self, point):
+    try:
+      source = str(point.radarSource)
+      track_id = int(point.trackId)
+      x, y = float(point.dRel), float(point.yRel)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+      return None
+    if (source not in CORNER_SOURCES or track_id < 1000 or not getattr(point, "measured", False)
+        or not math.isfinite(x) or not math.isfinite(y)
+        or not self.X_MIN <= x <= self.X_MAX or not 1.4 <= abs(y) <= 6.3):
+      return None
+    vx = self._finite(getattr(point, "vRel", None), 20.0)
+    vy = self._finite(getattr(point, "yvRel", None), 5.0)
+    return source, track_id, x, y, vx, vy
+
+  def _reset(self, key, x, y, vx, vy, t):
+    # Gradual appearance: start offset opposite the direction of travel
+    # so the icon drives into place instead of popping in alongside.
+    start_x = x
+    if vx is not None and abs(x) <= self.ENTRY_NEAR_M and abs(vx) > 0.5:
+      start_x = x - math.copysign(self.ENTRY_OFFSET_M, vx)
+    state = dict(sign=1 if start_x > 0 else -1, pending=0,
+                 x=start_x, y=y,
+                 vx=max(self.VX_MIN, min(vx, self.VX_MAX)) if vx is not None else 0.0,
+                 vy=max(-self.VY_MAX, min(vy, self.VY_MAX)) if vy is not None else 0.0,
+                 t_meas=t, t_state=t)
+    self._state[key] = state
+    return state
+
+  def _predict(self, state, t):
+    dt = max(0.0, t - state["t_state"])
+    if dt == 0:
+      return state["x"], state["y"]
+    tau = 2.0
+    decay = tau * (1.0 - math.exp(-dt / tau))
+    return state["x"] + state["vx"] * decay, state["y"] + state["vy"] * decay
+
+  def _hold_limit(self, state, t):
+    x, _ = self._predict(state, t)
+    if abs(state["vx"]) > 0.5 and self.X_MIN <= x <= 15.0:
+      return self.MOVING_HOLD_S
+    return self.HOLD_S
+
+  def _measure(self, state, x, y, vx, vy, t):
+    dt = t - state["t_state"]
+    state["x"], state["y"] = self._predict(state, t)
+    state["t_state"] = t
+    state["t_meas"] = t
+    innovation = x - state["x"]
+    cap = max(0.02, self.MAX_CORRECTION_MPS * max(dt, 0.0))
+    state["x"] += max(-cap, min(self.K_POS * innovation, cap))
+    state["y"] += 0.5 * (y - state["y"])
+    if vx is not None:
+      state["vx"] += 0.5 * (max(self.VX_MIN, min(vx, self.VX_MAX)) - state["vx"])
+    elif dt > 0.01:
+      dvx = self.K_VEL / max(dt, 0.04) * innovation
+      state["vx"] += max(-0.35, min(dvx, 0.35))
+    state["vx"] = max(self.VX_MIN, min(state["vx"], self.VX_MAX))
+    if vy is not None:
+      state["vy"] += 0.5 * (max(-self.VY_MAX, min(vy, self.VY_MAX)) - state["vy"])
+    clear_opposite = (x > 0) != (state["sign"] > 0) and abs(x) >= self.SWITCH_M
+    state["pending"] = state["pending"] + 1 if clear_opposite else 0
+    # Velocity-confirmed crossing switches on the first clear frame so
+    # the icon does not plateau at the deadband clamp while passing.
+    velocity_crossing = (state["pending"] >= 1 and abs(state["vx"]) > 0.5
+                         and (state["vx"] > 0) == (x > 0))
+    if ((state["pending"] >= self.SWITCH_FRAMES or velocity_crossing)
+        and (state["x"] > 0) != (state["sign"] > 0)
+        and abs(state["x"]) >= self.MIN_ABS_X):
+      state["sign"] = -state["sign"]
+      state["pending"] = 0
+
+  def update(self, points, t):
+    """Feed one radar frame of corner measurements at monotonic time t."""
+    for point in points or ():
+      valid = self._valid(point)
+      if valid is None:
+        continue
+      source, track_id, x, y, vx, vy = valid
+      key = (source, track_id)
+      state = self._state.get(key)
+      expired = state is not None and t - state["t_meas"] > self._hold_limit(state, t)
+      jump = (state is not None and not expired
+              and abs(x - self._predict(state, t)[0]) > self.SNAP_M)
+      if state is None or expired or jump:
+        self._reset(key, x, y, vx, vy, t)
+      else:
+        self._measure(state, x, y, vx, vy, t)
+    return self.output(t)
+
+  def output(self, t):
+    """Extrapolated corner points at time t; call every card loop."""
+    out = []
+    for key in sorted(self._state):
+      state = self._state[key]
+      if t - state["t_meas"] > self._hold_limit(state, t):
+        continue
+      x, y = self._predict(state, t)
+      if state["sign"] < 0 and x >= self.MIN_ABS_X and state["vx"] > 0.5:
+        state["sign"], state["pending"] = 1, 0
+      elif state["sign"] > 0 and x <= -self.MIN_ABS_X and state["vx"] < -0.5:
+        state["sign"], state["pending"] = -1, 0
+      x = max(x, self.MIN_ABS_X) if state["sign"] > 0 else min(x, -self.MIN_ABS_X)
+      x = max(self.X_MIN, min(x, self.X_MAX))
+      if not 1.4 <= abs(y) <= 6.3:
+        continue
+      source, track_id = key
+      out.append(SimpleNamespace(measured=True, trackId=track_id, radarSource=source,
+                                 dRel=x, yRel=y, vRel=state["vx"], yvRel=state["vy"]))
+    for key in [k for k, s in self._state.items() if t - s["t_meas"] > self._hold_limit(s, t)]:
+      del self._state[key]
     return tuple(out)
 
 

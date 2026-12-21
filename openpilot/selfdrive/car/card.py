@@ -23,7 +23,7 @@ from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
-from openpilot.system.manager.ev6_research.radar_interface import RearClusterSmoother, read_rear_cluster
+from openpilot.system.manager.ev6_research.radar_interface import CornerClusterSmoother, RearClusterSmoother, read_rear_cluster
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 
 REPLAY = "REPLAY" in os.environ
@@ -75,6 +75,8 @@ class Car:
     self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents', 'modelV2', 'customReservedRawData0'] + ['carControlSP', 'longitudinalPlanSP'])
     self.ev6_rear_cluster_points = (0.0, ())  # (monotonic stamp, BCW-confirmed rear-scan points)
     self.ev6_rear_cluster_smoother = RearClusterSmoother()
+    self.ev6_corner_cluster_smoother = CornerClusterSmoother()
+    self.ev6_other_radar_points = ()
     self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks'] + ['carParamsSP', 'carStateSP'])
 
     self.can_rcv_cum_timeout_counter = 0
@@ -200,11 +202,25 @@ class Car:
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)
     if self.CP.carFingerprint == "KIA_EV6" and RD is not None:
-      points = tuple(RD.points) if not RD.errors.canError else ()
-      stamp, rear_points = getattr(self, "ev6_rear_cluster_points", (0.0, ()))
-      if 0.0 <= time.monotonic() - stamp <= 0.35:
-        points += rear_points
-      self.CI.CS.ev6_cluster_radar_snapshot = (time.monotonic(), points)
+      # Corner objects get the same XY + relative-velocity continuous
+      # motion as the rear-scan icon: passing vehicles glide forward,
+      # overtaken vehicles glide backward through the side to the rear
+      # quadrant instead of vanishing alongside.
+      corner_smoother = getattr(self, "ev6_corner_cluster_smoother", None)
+      if corner_smoother is None:
+        corner_smoother = self.ev6_corner_cluster_smoother = CornerClusterSmoother()
+      try:
+        if RD.errors.canError:
+          corner_smoother.clear()
+          self.ev6_other_radar_points = ()
+        else:
+          now = time.monotonic()
+          corner_smoother.update(tuple(RD.points), now)
+          self.ev6_other_radar_points = tuple(
+            p for p in RD.points if str(p.radarSource) not in ("corner180", "corner235", "corner430"))
+      except Exception:
+        corner_smoother.clear()
+        self.ev6_other_radar_points = ()
 
     self.sm.update(0)
 
@@ -219,13 +235,18 @@ class Car:
         self.ev6_rear_cluster_points = (0.0, ())
         self.ev6_rear_cluster_smoother = RearClusterSmoother()
 
-    # Extrapolate the rear-scan icon every loop so it glides forward
-    # continuously between payload frames instead of jumping stepwise.
+    # Extrapolate every cluster icon by its relative velocity each loop
+    # so adjacent vehicles glide continuously (forward when passing ego,
+    # backward when ego overtakes them) instead of jumping stepwise.
     if self.CP.carFingerprint == "KIA_EV6":
+      now = time.monotonic()
       smoother = getattr(self, "ev6_rear_cluster_smoother", None)
-      if smoother is not None:
-        now = time.monotonic()
-        self.ev6_rear_cluster_points = (now, smoother.output(now))
+      rear_points = smoother.output(now) if smoother is not None else ()
+      self.ev6_rear_cluster_points = (now, rear_points)
+      corner_smoother = getattr(self, "ev6_corner_cluster_smoother", None)
+      corner_points = corner_smoother.output(now) if corner_smoother is not None else ()
+      points = getattr(self, "ev6_other_radar_points", ()) + corner_points + rear_points
+      self.CI.CS.ev6_cluster_radar_snapshot = (now, points)
 
     can_rcv_valid = len(can_strs) > 0
 
