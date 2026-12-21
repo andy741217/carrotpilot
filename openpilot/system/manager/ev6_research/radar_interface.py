@@ -234,7 +234,7 @@ class RearClusterSmoother:
       # Gradual entry: accelerate from the entry speed toward the cap,
       # like a vehicle closing in from far behind.
       v0, a, vmax = state["vx"], self.NOMINAL_ACCEL, self.NOMINAL_VX_MAX
-      t_accel = max(0.0, (vmax - v0) / a)
+      t_accel = max(0.0, (vmax - v0) / a) if a > 0 else float("inf")
       if dt <= t_accel:
         dist = v0 * dt + 0.5 * a * dt * dt
       else:
