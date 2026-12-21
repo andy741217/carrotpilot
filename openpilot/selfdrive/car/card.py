@@ -23,7 +23,10 @@ from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
-from openpilot.system.manager.ev6_research.radar_interface import CornerClusterSmoother, RearClusterSmoother, SideLaneTracker, read_rear_cluster
+from openpilot.system.manager.ev6_research.radar_interface import (
+  CornerClusterSmoother, RearClusterSmoother, SideLaneTracker, bcw_flags_from_frame,
+  nominal_cluster_points, parser_rear_cluster_points, read_rear_cluster,
+)
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 
 REPLAY = "REPLAY" in os.environ
@@ -200,9 +203,44 @@ class Car:
     CS, CS_SP = self.CI.update(can_list)
     CS_SP = convert_to_capnp(CS_SP)
 
+    # BCW flags straight from CAN for the nominal cluster entry, so the
+    # ev6_xy payload is no longer required for the cluster track.
+    if self.CP.carFingerprint == "KIA_EV6":
+      try:
+        now = time.monotonic()
+        stamps = getattr(self, "ev6_bcw_stamps", None)
+        if stamps is None:
+          stamps = self.ev6_bcw_stamps = {}
+        for _, frames in can_list:
+          for frame in frames:
+            flags = bcw_flags_from_frame(frame.src, frame.address, frame.dat)
+            if flags is not None:
+              for side, active in zip(("L", "R"), flags):
+                if active:
+                  stamps[side] = now
+                else:
+                  stamps.pop(side, None)
+      except Exception:
+        pass
+
     # Update radar tracks from CAN
     RD: structs.RadarDataT | None = self.RI.update(can_list)
     if self.CP.carFingerprint == "KIA_EV6" and RD is not None:
+      # Native opendbc rear-scan parser points (trackId 2000/2001,
+      # corner430 label) are the primary rear-track source; strip them
+      # from RD so the fused side-lane point is the single published
+      # track (no double injection). Payload path is fallback only.
+      try:
+        parser_points = parser_rear_cluster_points(tuple(RD.points))
+        if parser_points:
+          self.ev6_parser_rear_seen_t = time.monotonic()
+          RD.points = [p for p in RD.points
+                       if not (str(p.radarSource) == "corner430" and p.trackId in (2000, 2001))]
+          RD.displayPoints = [p for p in RD.displayPoints
+                              if not (str(p.radarSource) == "corner430" and p.trackId in (2000, 2001))]
+        self.ev6_parser_rear_points = parser_points
+      except Exception:
+        self.ev6_parser_rear_points = ()
       # Corner objects get the same XY + relative-velocity continuous
       # motion as the rear-scan icon: passing vehicles glide forward,
       # overtaken vehicles glide backward through the side to the rear
@@ -228,7 +266,11 @@ class Car:
 
     self.sm.update(0)
 
-    if self.CP.carFingerprint == "KIA_EV6" and self.sm.updated['customReservedRawData0']:
+    # Payload fallback only while the native parser has produced no rear
+    # track recently (old opendbc / parser absent). ev6_xy remains for
+    # debug/research boxes either way.
+    parser_fresh = time.monotonic() - getattr(self, "ev6_parser_rear_seen_t", 0.0) < 1.0
+    if self.CP.carFingerprint == "KIA_EV6" and not parser_fresh and self.sm.updated['customReservedRawData0']:
       try:
         now = time.monotonic()
         smoother = getattr(self, "ev6_rear_cluster_smoother", None)
@@ -245,7 +287,22 @@ class Car:
     if self.CP.carFingerprint == "KIA_EV6":
       now = time.monotonic()
       smoother = getattr(self, "ev6_rear_cluster_smoother", None)
-      rear_points = smoother.output(now) if smoother is not None else ()
+      if smoother is None:
+        smoother = self.ev6_rear_cluster_smoother = RearClusterSmoother()
+      # Parser measurements + BCW nominal entry (sides without a track).
+      # Nominal is display-only and never injected into radarTracks.
+      if RD is not None and not RD.errors.canError:
+        try:
+          parser_points = getattr(self, "ev6_parser_rear_points", ())
+          stamps = getattr(self, "ev6_bcw_stamps", {})
+          bcw_sides = {side: side in stamps and now - stamps[side] < 0.15 for side in ("L", "R")}
+          nominal = nominal_cluster_points(bcw_sides, {p.trackId for p in parser_points}) \
+            if parser_points or parser_fresh else ()
+          if parser_points or nominal:
+            smoother.update(parser_points + nominal, now)
+        except Exception:
+          pass
+      rear_points = smoother.output(now)
       self.ev6_rear_cluster_points = (now, rear_points)
       corner_smoother = getattr(self, "ev6_corner_cluster_smoother", None)
       corner_points = corner_smoother.output(now) if corner_smoother is not None else ()

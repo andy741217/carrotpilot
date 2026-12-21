@@ -825,6 +825,59 @@ def read_rear_cluster(payload, smoother=None, t=0.0):
   return smoother.update(points, t) if smoother is not None else points
 
 
+PARSER_REAR_TRACK_IDS = (2000, 2001)
+
+
+def parser_rear_cluster_points(points):
+  """Cluster points from native opendbc rear-scan parser points.
+
+  The parser (opendbc Hyundai RadarInterface, radartrack) publishes
+  BCW-confirmed rear-scan tracks in radarTracks with trackId 2000/2001
+  and the existing corner430 source label (no capnp schema change).
+  Convert scan-origin XY to calibrated cluster points with the same
+  gates as the payload path. Malformed points are skipped.
+  """
+  out = []
+  for point in points or ():
+    try:
+      if str(point.radarSource) != "corner430" or int(point.trackId) not in PARSER_REAR_TRACK_IDS:
+        continue
+      if not getattr(point, "measured", False):
+        continue
+      x, y = float(point.dRel), float(point.yRel)
+    except (AttributeError, TypeError, ValueError, OverflowError):
+      continue
+    side = "L" if point.trackId == 2000 else "R"
+    if (math.isfinite(x) and math.isfinite(y) and -25.5 <= x <= 15.0
+        and 1.4 <= abs(y) <= 9.0 and (side == "L") == (y > 0)):
+      out.append(_cluster_point(point.trackId, x, y))
+  return tuple(out)
+
+
+def nominal_cluster_points(bcw_sides, exclude_track_ids=()):
+  """BCW nominal entry points for sides without a real track point.
+
+  Display-only fiction for the OEM cluster gradual entry; never enters
+  radarTracks/radard (SideLaneTracker excludes nominal from injection).
+  """
+  if not isinstance(bcw_sides, dict):
+    return ()
+  out = []
+  for side, track_id in (("L", 2000), ("R", 2001)):
+    if bcw_sides.get(side) is True and track_id not in exclude_track_ids:
+      out.append(_cluster_point(track_id, BCW_NOMINAL_X_M,
+                                BCW_NOMINAL_Y_M if side == "L" else -BCW_NOMINAL_Y_M,
+                                nominal=True))
+  return tuple(out)
+
+
+def bcw_flags_from_frame(src, address, dat):
+  """(left, right) BCW flags from a 0x1BA frame, else None."""
+  if src == 0 and address == 0x1BA and dat is not None and len(dat) == 24:
+    return dat[3] >> 6 in (1, 2), dat[4] & 3 in (1, 2)
+  return None
+
+
 def read_snapshot(payload):
   return read_display(payload)[:2]
 

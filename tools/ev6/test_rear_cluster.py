@@ -4,7 +4,8 @@ import unittest
 from types import SimpleNamespace
 
 from openpilot.system.manager.ev6_research.radar_interface import (
-  CornerClusterSmoother, RearClusterSmoother, SideLaneTracker, read_display, read_rear_cluster,
+  CornerClusterSmoother, RearClusterSmoother, SideLaneTracker, bcw_flags_from_frame,
+  nominal_cluster_points, parser_rear_cluster_points, read_display, read_rear_cluster,
   rear_cluster_points,
   rear_radar_track_points)
 
@@ -503,6 +504,44 @@ class TestSideLaneTracker(unittest.TestCase):
     self.assertEqual(len(cluster), 1)
     tracker.clear()
     self.assertEqual(tracker.snapshot(0.08)["R"], {"state": "none"})
+
+
+
+class TestParserRearClusterPoints(unittest.TestCase):
+  """Native opendbc rear-scan parser points (radartrack staged switch)."""
+
+  def pt(self, track_id=2001, x=-3.0, y=-3.6, source="corner430", measured=True):
+    return SimpleNamespace(trackId=track_id, dRel=x, yRel=y, vRel=1.0,
+                           radarSource=source, measured=measured)
+
+  def test_parser_point_calibrated_like_payload(self):
+    points = parser_rear_cluster_points([self.pt()])
+    self.assertEqual([(p.trackId, p.dRel, p.yRel, p.nominal) for p in points],
+                     [(2001, -3.5, -4.1, False)])
+
+  def test_non_parser_points_ignored(self):
+    self.assertEqual(parser_rear_cluster_points([
+      self.pt(track_id=1500),                 # corner object id
+      self.pt(source="corner180"),            # wrong source label
+      self.pt(measured=False),
+      self.pt(y=3.6),                         # wrong side sign for R
+      self.pt(x=-30.0),                       # out of range
+      None, object(),
+    ]), ())
+
+  def test_nominal_excludes_tracked_side(self):
+    points = nominal_cluster_points({"L": True, "R": True}, exclude_track_ids={2001})
+    self.assertEqual([(p.trackId, p.nominal) for p in points], [(2000, True)])
+    self.assertLess(points[0].dRel, -8.0)  # gradual entry from far behind
+
+  def test_bcw_flags_from_frame(self):
+    dat = bytearray(24)
+    dat[3] |= 2 << 6
+    dat[4] |= 1
+    self.assertEqual(bcw_flags_from_frame(0, 0x1BA, bytes(dat)), (True, True))
+    self.assertEqual(bcw_flags_from_frame(0, 0x1BA, bytes(24)), (False, False))
+    self.assertIsNone(bcw_flags_from_frame(1, 0x1BA, bytes(dat)))
+    self.assertIsNone(bcw_flags_from_frame(0, 0x1BA, b"\x00"))
 
 
 if __name__ == "__main__":
