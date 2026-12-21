@@ -134,57 +134,50 @@ def draw_radar(state, rect, page, reverse, spas_label=None, samples=None):
 def draw_bev(rect, cs, points, online, lead, source, samples, text, line, model=None):
   x, y, w, h = map(int, (rect.x, rect.y, rect.width, rect.height))
   view = BevMap(w, h)
-  bg = rl.Color(25, 25, 30, 255)
-  muted = rl.Color(169, 169, 181, 255)
-  purple, red = rl.Color(194, 111, 235, 255), rl.Color(255, 77, 102, 255)
-  rl.draw_rectangle(x, y, w, h, bg)
+  rl.draw_rectangle(x, y, w, h, rl.Color(8, 24, 79, 255))
+  orange = rl.Color(*COLORS["frontRadar"], 255)
+  cyan = rl.Color(*COLORS["corner180"], 255)
 
   def xy(d, lat):
     u, v = view.xy(d, lat)
     return x + u, y + v
 
-  def radar_dot(px, py):
-    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 3, py - 3, 7, 7), 1.0, 5, 1, BLUE)
-
-  def marker(px, py, color):
-    rl.draw_rectangle_rounded(rl.Rectangle(px - 2, py - 3, 5, 7), 0.55, 4, color)
+  def dot(px, py, color):
+    rl.draw_circle(px, py, 4, color)
 
   cx, cy = xy(0, 0)
+  speed = f"{abs(cs.vEgo)*3.6:.0f}" if cs is not None and math.isfinite(cs.vEgo) else "--"
+  text(f"{speed} km/h", x + 6, y + 4, rl.WHITE, 16)
   status = (source or "NO LEAD") if online else "RADAR OFF"
-  text(status, x + 6, y + 4, rl.WHITE if online else AMBER, 13)
-  if cs is not None and math.isfinite(cs.vEgo):
-    text(f"{abs(cs.vEgo)*3.6:.0f} km/h", x + w - 60, y + 4, rl.WHITE, 12)
-  for d in range(-60, 81, 20):
-    if d:
-      text(f"{d:+d} m", x + 3, xy(d, 0)[1] - 5, muted, 10)
+  if online and source:
+    status = f"{'RAD' if source == 'RADAR' else source} {lead.dRel:.0f}m"
+  text(status, x + w - 93, y + 5, rl.WHITE if online else AMBER, 13)
   if model is not None:
-    for edge, start, end in road_segments(model, RADAR_TO_CAMERA, limit=95, bev=True):
-      line(xy(*start), xy(*end), rl.Color(154, 69, 57, 255) if edge else muted)
-
-  rl.draw_rectangle_rounded(rl.Rectangle(cx - 4, cy, 9, 12), 0.55, 4, rl.WHITE)
-  rl.draw_rectangle(cx - 2, cy + 2, 5, 3, bg)
+    for path, start, end in road_segments(model, RADAR_TO_CAMERA, limit=95):
+      a, b = xy(*start), xy(*end)
+      if a != b:
+        color = rl.Color(50, 232, 201, 240) if path else rl.Color(224, 234, 248, 205)
+        rl.draw_line_ex(rl.Vector2(*a), rl.Vector2(*b), 4 if path else 1.5, color)
 
   tracks = [(p, rl.Color(*COLORS.get(str(p.radarSource), (220, 220, 220)), 255)) for p in points]
   for p, _ in tracks:
-    if not (0 <= p.dRel <= 95 and abs(p.yRel) <= 25):
-      continue
-    px, py = xy(p.dRel, p.yRel)
-    if str(p.radarSource).startswith("corner"):
-      marker(px, py, rl.Color(255, 151, 13, 255) if p.yRel >= 0 else rl.Color(255, 202, 0, 255))
-    else:
-      radar_dot(px, py)
+    if 0 <= p.dRel <= 95 and abs(p.yRel) <= 25:
+      dot(*xy(p.dRel, p.yRel), cyan if str(p.radarSource).startswith("corner") else orange)
   if online and source and 0 <= lead.dRel <= 95 and abs(lead.yRel) <= 25:
     px, py = xy(lead.dRel, lead.yRel)
-    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 5, py - 5, 11, 11), 1.0, 5, 1, rl.Color(58, 201, 101, 255))
+    rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 6, py - 6, 13, 13), 0.4, 5, 1, rl.WHITE)
 
-  # Display only. Preserve the existing X range gate and ID-based side hypothesis.
-  for sign, group, color in ((1, samples[6], purple), (-1, samples[7], red)):
+  # Experimental rear rows remain display-only. BCW affects style, never position.
+  for sign, group, color in ((1, samples[6], rl.Color(200, 125, 255, 255)),
+                             (-1, samples[7], rl.Color(255, 77, 102, 255))):
     for distance, lateral, bcw in group:
       px, py = xy(-distance, sign * abs(lateral))
       if bcw:
-        rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 3, py - 4, 6, 8), 0.6, 4, 1, color)
+        rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 4, py - 5, 8, 10), 0.5, 4, 2, color)
       else:
-        radar_dot(px, py)
+        dot(px, py, orange)
+  rl.draw_rectangle_rounded(rl.Rectangle(cx - 5, cy, 11, 16), 0.45, 4, rl.WHITE)
+  rl.draw_rectangle(cx - 3, cy + 3, 7, 4, GRID)
   passing = passing_side(points, samples[3]) if online else None
   if passing:
     text(passing + " PASS", x + 3 if passing == "L" else x + w - 43, cy - 5, BLUE, 11)

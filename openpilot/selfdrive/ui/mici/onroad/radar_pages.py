@@ -189,10 +189,13 @@ class BevMap:
     self.cx = w // 2
     self.sy = (h - 42) / 155
     self.cy = 25 + round(95 * self.sy)
-    self.sx = (self.cx - 34) / 25
+    self.sx = (self.cx - 10) / 9
 
   def xy(self, d, lat):
-    return self.cx - round(lat * self.sx), self.cy - round(d * self.sy)
+    # Keep the central lanes wide, compress the periphery without stacking dots at the edge.
+    offset = min(abs(lat), 6) * self.sx
+    offset += max(0, abs(lat) - 6) * (self.cx - 10 - 6 * self.sx) / 19
+    return self.cx - round(math.copysign(offset, lat)), self.cy - round(d * self.sy)
 
 
 def passing_side(points, entry):

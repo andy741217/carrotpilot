@@ -167,7 +167,7 @@ class TestSpasMonitor(unittest.TestCase):
         self.assertGreater(view.sx, 0)
         left, front = view.xy(95, 25)
         right, rear = view.xy(-60, -25)
-        self.assertTrue(25 < left < view.cx < right < w - 25)
+        self.assertTrue(8 < left < view.cx < right < w - 8)
         self.assertTrue(24 <= front < view.cy < rear <= h - 16)
         self.assertGreater(view.xy(-10.4, -4.8)[1], view.cy)
 
