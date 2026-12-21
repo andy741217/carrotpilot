@@ -1,6 +1,8 @@
 """EV6 display-only radar pages. Coordinates are relative to the front bumper."""
 import math
 
+from openpilot.system.manager.ev6_research.decoder import CORNERS, SideEntry, decode
+
 
 class RadarPages:
   def __init__(self):
@@ -67,19 +69,27 @@ class SpasMonitor:
   def __init__(self):
     self.last_seen = {}
     self.probe_seen = {}
+    self.entry = SideEntry()
+    self.mark = None
 
   # Unidentified Bus 1 traffic. A fresh ID is not a detected object.
   groups = (range(0x1b6, 0x1ba), (0x1fb,), range(0x2bb, 0x2bf))
   probes = frozenset().union(*groups)
 
   def samples(self, now_ns):
+    recent = self.mark[1] if self.mark and 0 <= now_ns - self.mark[0] < 2_000_000_000 else ""
     return tuple(sum(addr in self.probe_seen and 0 <= now_ns - self.probe_seen[addr] < 250_000_000
-                     for addr in group) for group in self.groups)
+                     for addr in group) for group in self.groups) + (recent,)
 
   def observe(self, event):
     if event.valid:
       for frame in event.can:
         address = frame.address
+        if address in CORNERS and frame.src == 1:
+          for row in decode(1, address, frame.dat):
+            marker = self.entry.observe(event.logMonoTime, row)
+            if marker:
+              self.mark = event.logMonoTime, marker[-1]
         if address in self.probes and frame.src == 1 and len(frame.dat) == 32:
           self.probe_seen[address] = event.logMonoTime
         if address in self.sizes and frame.src < 128 and len(frame.dat) == self.sizes[address]:

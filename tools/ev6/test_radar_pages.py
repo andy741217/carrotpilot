@@ -105,12 +105,12 @@ class TestSpasMonitor(unittest.TestCase):
     rx(0x1b6, src=0)
     rx(0x1fb, length=24)
     rx(0x2bb, valid=False)
-    self.assertEqual(monitor.samples(101), (0, 0, 0))
+    self.assertEqual(monitor.samples(101), (0, 0, 0, ""))
     for addr in [0x1b6, 0x1b6, 0x1b9, 0x1fb, 0x2be]:
       rx(addr)
-    self.assertEqual(monitor.samples(101), (2, 1, 1))
-    self.assertEqual(monitor.samples(99), (0, 0, 0))
-    self.assertEqual(monitor.samples(250000100), (0, 0, 0))
+    self.assertEqual(monitor.samples(101), (2, 1, 1, ""))
+    self.assertEqual(monitor.samples(99), (0, 0, 0, ""))
+    self.assertEqual(monitor.samples(250000100), (0, 0, 0, ""))
 
   def test_side_speed_excludes_front_and_unverified_rear(self):
     def point(y, v, x=0, source="corner180"):
@@ -121,3 +121,12 @@ class TestSpasMonitor(unittest.TestCase):
     tracks.extend([point(3, 4), point(-3.7, -10.8, .2), point(4, 8)])
     self.assertEqual(pages.side_speed(tracks, 1), "+4.0")
     self.assertEqual(pages.side_speed(tracks, -1), "-10.8")
+
+  def test_entry_marker_and_expiry(self):
+    monitor = pages.SpasMonitor()
+    for i in range(3):
+      bits = (35 << 24) | (7 << 44) | (i*4 << 64) | (1978 << 78) | (2120 << 91)
+      frame = Obj(address=0x180, src=1, dat=bits.to_bytes(32, 'little'))
+      monitor.observe(Obj(valid=True, logMonoTime=i*30_000_000, can=[frame]))
+    self.assertEqual(monitor.samples(60_000_000)[3], "R")
+    self.assertEqual(monitor.samples(2_060_000_000)[3], "")

@@ -41,8 +41,39 @@ def decode(bus, addr, data):
     yield {}
 
 
+class SideEntry:
+  """Detect first near-side observation followed by forward motion, not a confirmed pass."""
+  def __init__(self):
+    self.previous = {}
+    self.pending = {}
+
+  def observe(self, t, row):
+    if not row.get('quality'):
+      return ''
+    key = row['object_id']
+    x, y, vx = row['x_m'], row.get('y_m', 0), row.get('vx_mps', 0)
+    prev = self.previous.get(key)
+    self.previous[key] = t, x, y
+    if prev is None or t - prev[0] > 250_000_000:
+      self.pending.pop(key, None)
+      if x <= 5 and 1.4 <= abs(y) <= 4.5 and 0.5 <= vx <= 45:
+        self.pending[key] = t, x, y
+      return ''
+    if key not in self.pending:
+      return ''
+    start, x0, y0 = self.pending[key]
+    if (t - start > 1_000_000_000 or abs(y-y0) > 1 or x < x0-.3 or not 0 < vx <= 45 or
+        abs(x-prev[1]) > 1 + 45 * max(0, t-prev[0])/1e9):
+      self.pending.pop(key)
+    elif t-start >= 50_000_000 and x-x0 >= .3:
+      self.pending.pop(key)
+      return 'SIDE_ENTRY_L' if y0 > 0 else 'SIDE_ENTRY_R'
+    return ''
+
+
 class Events:
   def __init__(self):
+    self.entry = SideEntry()
     self.last = {}
     self.bcw = None
 
@@ -57,6 +88,9 @@ class Events:
       x = row['x_m']
       old = self.last.get(key)
       self.last[key] = t, x
+      entry = self.entry.observe(t, row)
+      if entry:
+        return entry
       if old and 0 < t-old[0] < 200_000_000 and old[1] > .2 >= x:
         return 'NEAR_ZERO'
     return ''

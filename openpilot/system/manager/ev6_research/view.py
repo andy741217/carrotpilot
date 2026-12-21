@@ -5,6 +5,7 @@ import sys
 import time
 from pathlib import Path
 
+from approach import Approach
 from decoder import CORNERS, HEADER, Events, decode
 
 
@@ -18,11 +19,13 @@ def export(root):
         yield from csv.DictReader(stream)
   times = sorted(int(r['mono_ns']) for r in rows() if r['event'])
   # Only export a single boot per folder, since monotonic clocks reset.
-  with (root / 'windows.csv').open('w', newline='') as out:
+  with (root / 'windows.csv').open('w', newline='') as out, (root / 'approach.csv').open('w', newline='') as report:
+    approach = Approach(report)
     writer = csv.DictWriter(out, fieldnames=HEADER)
     writer.writeheader()
     from bisect import bisect_left
     for row in rows():
+      approach.observe(row)
       t = int(row['mono_ns'])
       i = bisect_left(times, t-5_000_000_000)
       if i < len(times) and times[i] <= t+5_000_000_000:
@@ -48,8 +51,9 @@ def live():
           key = frame.address, r.get('slot')
           if r.get('quality'):
             latest[key] = now, r
-            if tracker.update(event.logMonoTime, frame.address, r):
-              note = f"Last near-zero ID {r['object_id']}"
+            marker = tracker.update(event.logMonoTime, frame.address, r)
+            if marker:
+              note = f"Last {marker} ID {r['object_id']}"
           else:
             latest.pop(key, None)
     if now-last > .25:

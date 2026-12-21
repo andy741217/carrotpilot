@@ -190,7 +190,10 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line):
   text(f"L {side_speed(points, 1)}", x + 7, bottom + 4, BLUE, 13)
   text("Vx m/s", cx - 22, bottom + 4, muted, 12)
   text(f"R {side_speed(points, -1)}", cx + 37, bottom + 4, BLUE, 13)
-  text(f"RX  1B6 {samples[0]}/4   1FB {samples[1]}/1   2BB {samples[2]}/4", x + 6, bottom + 24, muted, 11)
+  if samples[3]:
+    text(f"SIDE ENTRY   {samples[3]}", cx - 48, bottom + 22, BLUE, 14)
+  else:
+    text(f"RX  1B6 {samples[0]}/4   1FB {samples[1]}/1   2BB {samples[2]}/4", x + 6, bottom + 24, muted, 11)
   for i in range(3):
     rl.draw_circle(cx + (i - 1) * 14, y + h - 7, 3, rl.WHITE if i == 2 else GRID)
   return tracks
