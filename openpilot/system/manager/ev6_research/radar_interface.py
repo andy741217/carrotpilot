@@ -3,12 +3,12 @@ import json
 import os
 import struct
 from openpilot.system.manager.ev6_research.handoff import Handoff, NEAR
+from openpilot.system.manager.ev6_research.rear_track import TTL
 
 SERVICE = "customReservedRawData0"
 TAG = "EV6_XY_V1"
 BASES = (0x270, 0x288)
 SIDES = {base + i: side for base, side in zip(BASES, ("L", "R")) for i in range(8)}
-TTL = 250_000_000
 
 
 # Same seven little-endian records as ev6_scan_v2.dbc. Byte 7 is not a sample.
@@ -61,16 +61,17 @@ class RadarInterface:
       return None
     self.last = t
     rows = [r for r in self.rows.values() if 0 <= t - r["t"] < TTL]
-    return json.dumps(dict(schema=TAG, rows=rows, echo_1ea=self.handoff.echo_counts,
+    tracks = {side: track.snapshot(t, self.handoff.bcw.get(side)) for side, track in self.handoff.tracks.items()}
+    return json.dumps(dict(schema=TAG, rows=rows, rear_tracks=tracks, echo_1ea=self.handoff.echo_counts,
                            handoff_v2=self.handoff.recent(t)), separators=(",", ":")).encode()
 
 
-def read_snapshot(payload):
+def read_display(payload):
   points, minima = {}, {}
   try:
     doc = json.loads(payload)
     if doc["schema"] != TAG:
-      return {}, {}
+      return {}, {}, {}
     for row in doc["rows"]:
       a, t = row["id"], int(row["t"])
       if a not in SIDES:
@@ -82,9 +83,14 @@ def read_snapshot(payload):
         values = [raw for raw, code, flag in scan if type(raw) is int and 0 < raw < 8000 and code != 13]
         if values:
           minima[a] = t, min(values) / 100
-    return points, minima
+    tracks = doc.get("rear_tracks")
+    return points, minima, tracks if isinstance(tracks, dict) or "rear_tracks" not in doc else {}
   except (TypeError, ValueError, KeyError, AttributeError, OverflowError, RecursionError):
-    return {}, {}
+    return {}, {}, {}
+
+
+def read_snapshot(payload):
+  return read_display(payload)[:2]
 
 
 def read_points(payload):

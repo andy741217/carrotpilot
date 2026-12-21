@@ -1,7 +1,7 @@
 import math
 import raylib_nb as rl
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
-from openpilot.selfdrive.ui.mici.onroad.radar_pages import BevMap, arc_points, lead_source, passing_side, radar_rows, road_segments
+from openpilot.selfdrive.ui.mici.onroad.radar_pages import BevMap, SectorCue, arc_points, lead_source, passing_side, radar_rows, road_segments
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 
 COLORS = {"frontRadar": (255, 181, 44), "scc": (116, 178, 255), "corner180": (69, 245, 210),
@@ -167,10 +167,22 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line, model=
     px, py = xy(lead.dRel, lead.yRel)
     rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px - 6, py - 6, 13, 13), 0.4, 5, 1, rl.WHITE)
 
-  # Experimental rear rows remain display-only. BCW affects style, never position.
+  # Fixed side cues show estimated range only. No bearing or Cartesian projection.
   for sign, group, color in ((1, samples[6], rl.Color(200, 125, 255, 255)),
                              (-1, samples[7], rl.Color(255, 77, 102, 255))):
-    for distance, lateral, bcw in group:
+    for marker in group:
+      if isinstance(marker, SectorCue):
+        px, py = cx - sign * (w // 4), cy + 19
+        if marker.state == "dot":
+          dot(px, py, orange)
+        else:
+          rl.draw_rectangle_rounded_lines_ex(rl.Rectangle(px-6, py-8, 12, 16), 0.45, 5, 2, color)
+          if marker.state == "follow":
+            # Broken sides distinguish continuation after BCW release.
+            rl.draw_rectangle(px-8, py-2, 16, 4, rl.Color(8, 24, 79, 255))
+        text(f"~{marker.range_m:.1f}m", px-17, py+11, color if marker.state != "dot" else orange, 12)
+        continue
+      distance, lateral, bcw = marker
       if distance is None:
         # Fixed edge indicator, outside the position plot. Never extrapolate XY.
         left = x + 3 if sign > 0 else x + w - 26
@@ -187,8 +199,4 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line, model=
   passing = passing_side(points, samples[3]) if online else None
   if passing:
     text(passing + " PASS", x + 3 if passing == "L" else x + w - 43, cy - 5, BLUE, 11)
-  for label, value, left in (("L", samples[4], x + 4), ("R", samples[5], x + w - 59)):
-    distance = f"{value:.2f}m" if value is not None else "--"
-    text(f"{label} {distance}", left, y + h - 13, BLUE, 10)
-  text("V2 MIN", cx - 17, y + h - 13, BLUE, 10)
   return tracks

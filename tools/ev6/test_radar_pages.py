@@ -240,6 +240,7 @@ class TestSpasMonitor(unittest.TestCase):
 
   def test_sector_only_requires_same_side_bcw(self):
     m = pages.SpasMonitor()
+    m.observe_xy(b'{"schema":"EV6_XY_V1","rows":[]}')  # Legacy snapshots only.
     for i in range(3):
       raw = bytearray(32)
       raw[8+4*i:10+4*i] = (250+i*20).to_bytes(2, "little")

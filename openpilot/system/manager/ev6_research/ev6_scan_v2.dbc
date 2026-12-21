@@ -375,3 +375,5 @@ BO_ 655 EXP_SCAN_28F: 32 UNKNOWN_EV6
  SG_ FLAG_55 : 248|8@1+ (1,0) [0|255] "" MONITOR
 
 CM_ "Hypothesis only. Exclude range raw 8000 (80 m) from plots. Unknown angles, codes and flags. Not object tracks.";
+CM_ "Bus 1. Slots 00..55 restart at each base. 0x270..277 provisional left, 0x288..28F provisional right. One range per sector, not X/Y.";
+CM_ "C4 tracker heuristic uses paired FLAG 2 returns in slots 14..48 excluding CODE 13. No flag or code is a confirmed object ID.";

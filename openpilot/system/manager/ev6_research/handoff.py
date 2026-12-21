@@ -2,9 +2,9 @@
 from collections import deque
 
 from openpilot.system.manager.ev6_research.decoder import CORNERS, SideEntry, decode
+from openpilot.system.manager.ev6_research.rear_track import MS, SectorTrack, paired_returns
 
 NEAR = {0x272: "L", 0x28a: "R"}  # slots 14..20, provisional side-facing group
-MS = 1_000_000
 
 
 class Handoff:
@@ -17,6 +17,7 @@ class Handoff:
     self.pending = {}
     self.runs = {s: deque(maxlen=5) for s in "LR"}
     self.last_run = {}
+    self.tracks = {s: SectorTrack() for s in "LR"}
     self.groups = {s: {} for s in "LR"}
     self.history = {s: deque(maxlen=48) for s in "LR"}
     self.echo_counts = dict(total=0, lf72=0, rf96=0, lr160=0, rr184=0)
@@ -47,10 +48,9 @@ class Handoff:
 
   def record_pairs(self, t, side, samples):
     chain = self.chains[side]
-    valid = {j: v for j, (v, code, flag) in enumerate(samples, 14)
-             if 100 <= v <= 1000 and code != 13 and flag == 2}
-    best = min(((v, j) for j, v in valid.items()
-                if any(k in valid and abs(valid[k]-v) <= 75 for k in (j-1, j+1))), default=None)
+    pairs = paired_returns(samples)
+    self.tracks[side].update(t, pairs, self.bcw.get(side))
+    best = min(pairs, default=None)
     if best is None:
       chain.clear()
       return
@@ -131,6 +131,10 @@ class Handoff:
           e.update(prior_ms=round((t-run[0])/MS), range_m=run[1]/100, slot=run[2])
         if side in self.pending:
           self.link_pair(e, self.pending.pop(side))
+        track = self.tracks[side]
+        # Clear only the advanced side cue when a near-front entry is observed.
+        if track.run and track.run[-1][2] >= 28 and 0 <= t-track.run[-1][0] < 150*MS:
+          track.clear()
         self.events.append(e)
     elif bus == 128 and address == 0x1ea and len(data) == 32:
       # ECAN transmit echo only. Does not prove that the cluster displayed the target.

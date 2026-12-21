@@ -1,6 +1,9 @@
 """EV6 display-only radar pages. Coordinates are relative to the front bumper."""
 import math
-from openpilot.system.manager.ev6_research.radar_interface import BASES, TTL, read_snapshot, scan_v2
+from typing import NamedTuple
+
+from openpilot.system.manager.ev6_research.radar_interface import BASES, read_display, scan_v2
+from openpilot.system.manager.ev6_research.rear_track import BCW_TTL, TTL
 
 from openpilot.system.manager.ev6_research.decoder import CORNERS, SideEntry, decode
 
@@ -61,6 +64,24 @@ def arc_points(angle, ratio, wheelbase, width):
       line.append((dx - side * math.sin(a), dy + side * math.cos(a)))
     paths.append(line)
   return paths
+
+
+class SectorCue(NamedTuple):
+  range_m: float
+  state: str
+
+
+def sector_cue(row, now):
+  if not isinstance(row, dict):
+    return ()
+  t, raw, state = row.get("t"), row.get("raw"), row.get("state")
+  if (type(t) is not int or not 0 <= now-t < TTL or type(raw) is not int or not 100 <= raw <= 1000
+      or state not in ("dot", "bcw", "follow")):
+    return ()
+  stamp = row.get("bcw_t")
+  if state == "bcw" and (type(stamp) is not int or not 0 <= now-stamp < BCW_TTL):
+    state = "follow"
+  return (SectorCue(raw / 100, state),)
 
 
 class RearSelector:
@@ -132,6 +153,7 @@ class SpasMonitor:
     self.entry = SideEntry()
     self.mark = None
     self.xy_test = {}
+    self.tracked = {}
     self.rear = [RearSelector() for _ in BASES]
     self.bcw = None
     self.scan_minima = {}
@@ -151,7 +173,9 @@ class SpasMonitor:
                      for addr in group) for group in self.groups) + (recent,) + self.ranges(now_ns) + self.rear_markers(now_ns)
 
   def observe_xy(self, payload):
-    self.xy_test, self.scan_minima = read_snapshot(payload)
+    self.xy_test, self.scan_minima, self.tracked = read_display(payload)
+    if self.tracked is not None:
+      return
     for selector, base in zip(self.rear, BASES, strict=True):
       selector.update(self.xy_test, base)
 
@@ -160,6 +184,10 @@ class SpasMonitor:
                        if base <= a < base + 8 and 0 <= now_ns - t < TTL) for base in BASES)
 
   def rear_markers(self, now_ns):
+    # The live tracker owns both sides, including explicitly empty results.
+    # Only legacy snapshots fall through to the old XY experiment.
+    if self.tracked is not None:
+      return tuple(sector_cue(self.tracked.get(side), now_ns) for side in "LR")
     # BCW changes the symbol on its side only. Only stable V2 plus BCW can supply a side-only marker.
     active = self.bcw[1:] if self.bcw and 0 <= now_ns - self.bcw[0] < 150_000_000 else (False, False)
     return tuple(selector.markers(now_ns, active[i]) for i, selector in enumerate(self.rear))
@@ -172,8 +200,8 @@ class SpasMonitor:
           self.bcw = None
           if len(frame.dat) == 24:
             flags = next(decode(0, address, frame.dat))
-            self.bcw = event.logMonoTime, bool(flags["left"]), bool(flags["right"])
-        if address in (0x272, 0x28a) and frame.src == 1 and len(frame.dat) == 32:
+            self.bcw = event.logMonoTime, flags["left"] in (1, 2), flags["right"] in (1, 2)
+        if self.tracked is None and address in (0x272, 0x28a) and frame.src == 1 and len(frame.dat) == 32:
           self.rear[int(address == 0x28a)].sector(event.logMonoTime, scan_v2(frame.dat))
         if address in CORNERS and frame.src == 1:
           for row in decode(1, address, frame.dat):
