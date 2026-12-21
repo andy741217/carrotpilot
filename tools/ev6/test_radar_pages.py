@@ -164,6 +164,7 @@ class TestSpasMonitor(unittest.TestCase):
     for h in range(215, 721):
       for w in (185, 196, 321):
         view = pages.BevMap(w, h)
+        self.assertEqual(view.sx, view.sy)
         left, front = view.xy(95, 25)
         right, rear = view.xy(-95, -25)
         self.assertTrue(25 < left < view.cx < right < w - 25)

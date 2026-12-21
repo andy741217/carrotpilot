@@ -175,8 +175,8 @@ class BevMap:
   """Local panel coordinates. Keep icons outside the header, labels and footer."""
   def __init__(self, w, h):
     self.cx, self.cy = w // 2, (h + 10) // 2
-    self.sy = (h - 56) / 190
-    self.sx = min(self.sy * 2.2, (self.cx - 32) / 25)
+    self.sy = min((h - 56) / 190, (self.cx - 32) / 25)
+    self.sx = self.sy
 
   def xy(self, d, lat):
     return self.cx - round(lat * self.sx), self.cy - round(d * self.sy)

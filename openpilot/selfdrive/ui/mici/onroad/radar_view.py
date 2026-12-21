@@ -135,7 +135,6 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line, model=
   x, y, w, h = map(int, (rect.x, rect.y, rect.width, rect.height))
   view = BevMap(w, h)
   bg = rl.Color(25, 25, 30, 255)
-  grid = rl.Color(42, 42, 49, 255)
   muted = rl.Color(169, 169, 181, 255)
   purple, red = rl.Color(194, 111, 235, 255), rl.Color(255, 77, 102, 255)
   rl.draw_rectangle(x, y, w, h, bg)
@@ -148,17 +147,13 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line, model=
     rl.draw_rectangle_rounded(rl.Rectangle(px - 2, py - 3, 5, 7), 0.55, 4, color)
 
   cx, cy = xy(0, 0)
-  text("Bird's-eye", x + 6, y + 2, rl.WHITE, 13)
-  text(f"+/-95 m   x{view.sx / view.sy:.1f}", x + 6, y + 15, muted, 10)
-  if not online:
-    text("RADAR OFF", x + w - 72, y + 4, AMBER, 11)
-  elif cs is not None and math.isfinite(cs.vEgo):
+  status = (source or "NO LEAD") if online else "RADAR OFF"
+  text(status, x + 6, y + 4, rl.WHITE if online else AMBER, 13)
+  if cs is not None and math.isfinite(cs.vEgo):
     text(f"{abs(cs.vEgo)*3.6:.0f} km/h", x + w - 60, y + 4, rl.WHITE, 12)
-  for d in range(-90, 91, 10):
-    row = xy(d, 0)[1]
-    line((x + 2, row), (x + w - 3, row), grid if d else GRID)
-    if d and d % 20 == 0:
-      text(f"{d:+d}", x + 3, row - 5, muted, 10)
+  for d in range(-80, 81, 20):
+    if d:
+      text(f"{d:+d} m", x + 3, xy(d, 0)[1] - 5, muted, 10)
   if model is not None:
     for edge, start, end in road_segments(model, RADAR_TO_CAMERA, limit=95, bev=True):
       line(xy(*start), xy(*end), rl.Color(154, 69, 57, 255) if edge else muted)
@@ -188,8 +183,6 @@ def draw_bev(rect, cs, points, online, lead, source, samples, text, line, model=
   for sign, group, color in ((1, samples[6], purple), (-1, samples[7], red)):
     for distance, lateral in group:
       marker(*xy(-distance, sign * abs(lateral)), color)
-  text("L TEST", x + 6, y + h - 15, purple, 11)
-  text("R TEST", x + w - 42, y + h - 15, red, 11)
   for i in range(3):
     rl.draw_circle(cx + (i - 1) * 11, y + h - 9, 2, rl.WHITE if i == 2 else GRID)
   return tracks
