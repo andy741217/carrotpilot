@@ -4,6 +4,7 @@ import os
 import struct
 from openpilot.system.manager.ev6_research.handoff import Handoff, NEAR
 from openpilot.system.manager.ev6_research.rear_track import TTL
+from openpilot.system.manager.ev6_research.sector_geometry import project_sector
 
 SERVICE = "customReservedRawData0"
 TAG = "EV6_XY_V1"
@@ -62,6 +63,12 @@ class RadarInterface:
     self.last = t
     rows = [r for r in self.rows.values() if 0 <= t - r["t"] < TTL]
     tracks = {side: track.snapshot(t, self.handoff.bcw.get(side)) for side, track in self.handoff.tracks.items()}
+    # raw is the C4 display median. Only the same-cycle sample shares the slot's geometry.
+    for side, row in tracks.items():
+      if row is not None:
+        xy = project_sector(side, row["slot"], row["sample_raw"])
+        if xy is not None:
+          row.update(scan_x_est_m=round(xy[0], 3), scan_y_est_m=round(xy[1], 3))
     return json.dumps(dict(schema=TAG, rows=rows, rear_tracks=tracks, echo_1ea=self.handoff.echo_counts,
                            handoff_v2=self.handoff.recent(t)), separators=(",", ":")).encode()
 

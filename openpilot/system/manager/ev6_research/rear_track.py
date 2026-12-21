@@ -68,12 +68,12 @@ class SectorTrack:
   def snapshot(self, now, bcw):
     if len(self.run) < 3:
       return None
-    t, _, slot = self.run[-1]
+    t, sample_raw, slot = self.run[-1]
     if t-self.start < 60*MS or not 0 <= now-t < TTL:
       return None
     raw = sorted(v for _, v, _ in self.run)[1]
     state = "dot"
     if self.confirmed is not None and now-self.confirmed < FOLLOW_LIMIT and now-self.progress[0] < PROGRESS_TTL:
       state = "bcw" if bcw is not None and 0 <= now-self.confirmed < BCW_TTL else "follow"
-    return dict(t=t, start=self.start, slot=slot, raw=raw, state=state,
+    return dict(t=t, start=self.start, slot=slot, raw=raw, sample_raw=sample_raw, state=state,
                 bcw_t=self.confirmed if state == "bcw" else None)
