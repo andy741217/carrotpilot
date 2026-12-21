@@ -286,7 +286,9 @@ class Car:
             pt.vRel = point.vRel
             pt.yvRel = getattr(point, "yvRel", 0.0)
             pt.measured = True
-            pt.radarSource = "rearScan"
+            # Existing enum value only: adding a rearScan RadarSource to
+            # car.capnp aborted on-device capnp rebuild/manager startup.
+            pt.radarSource = "corner430"
             injected.append(pt)
           if injected:
             RD.points = list(RD.points) + injected
