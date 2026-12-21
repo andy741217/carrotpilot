@@ -61,7 +61,8 @@ class RadarInterface:
       return None
     self.last = t
     rows = [r for r in self.rows.values() if 0 <= t - r["t"] < TTL]
-    return json.dumps(dict(schema=TAG, rows=rows, handoff_v2=self.handoff.recent(t)), separators=(",", ":")).encode()
+    return json.dumps(dict(schema=TAG, rows=rows, echo_1ea=self.handoff.echo_counts,
+                           handoff_v2=self.handoff.recent(t)), separators=(",", ":")).encode()
 
 
 def read_snapshot(payload):

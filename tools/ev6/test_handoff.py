@@ -85,3 +85,12 @@ class TestHandoff(unittest.TestCase):
         e = dict(t=t-delta*MS)
         self.assertTrue(h.link_pair(e, hit))
         self.assertEqual(e["pair_ms"], delta)
+
+  def test_raw_echo_counts(self):
+    h = Handoff()
+    data = ((1 << 160) | (2 << 184)).to_bytes(32, "little")
+    for bus in (0, 2, 192, 128):
+      h.observe(0, bus, 0x1ea, data)
+    h.observe(MS, 128, 0x1ea, bytes(32))
+    self.assertEqual(h.echo_counts, dict(total=2, lf72=0, rf96=0, lr160=1, rr184=1))
+    self.assertFalse(h.events)

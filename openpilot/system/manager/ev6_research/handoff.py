@@ -19,6 +19,7 @@ class Handoff:
     self.last_run = {}
     self.groups = {s: {} for s in "LR"}
     self.history = {s: deque(maxlen=48) for s in "LR"}
+    self.echo_counts = dict(total=0, lf72=0, rf96=0, lr160=0, rr184=0)
     self.events = deque(maxlen=16)
 
   def record_scan(self, t, side, group, scan):
@@ -134,6 +135,11 @@ class Handoff:
     elif bus == 128 and address == 0x1ea and len(data) == 32:
       # ECAN transmit echo only. Does not prove that the cluster displayed the target.
       bits = int.from_bytes(data, "little")
+      # Count raw nonzero triplets separately. Rear positions are provisional.
+      self.echo_counts["total"] += 1
+      for field, shift in (("lf72", 72), ("rf96", 96), ("lr160", 160), ("rr184", 184)):
+        if (bits >> shift) & 7:
+          self.echo_counts[field] += 1
       for side, flag, start in (("L", 72, 46), ("R", 96, 75)):
         d = ((bits >> start) & 2047) / 10
         if (bits >> flag) & 7 != 1 or not 0.2 <= d <= 10:
