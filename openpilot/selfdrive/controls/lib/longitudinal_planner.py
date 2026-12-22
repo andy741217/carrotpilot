@@ -17,12 +17,21 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
+from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanSource as LongitudinalPlanSourceSP
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
 A_CRUISE_MIN = -0.5
 A_FORCE_DECEL_MIN = -1.2  # unresponsive driver, soft disable
+A_CURVE_MIN = -1.2  # hard limit for Smart Cruise Control vision, slowing down before a curve
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
+
+
+def get_curve_accel_min(source, a_target, a_min):
+  # the vision controller asks for more than -0.5 before a sharp curve, the default cruise limit would cut that short
+  if source != LongitudinalPlanSourceSP.sccVision:
+    return a_min
+  return min(a_min, max(float(a_target), A_CURVE_MIN))
 
 
 def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_CRUISE_MIN):
@@ -88,6 +97,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     # Get new v_cruise and a_target from Smart Cruise Control and Speed Limit Assist
     prev_output_a_target = self.output_a_target  # the cruise law's lower bound, before update_targets reseeds it
     v_cruise, self.output_a_target = LongitudinalPlannerSP.update_targets(self, sm, self.v_desired_filter.x, self.output_a_target, v_cruise)
+    a_cruise_min = get_curve_accel_min(self.source, self.scc.vision.output_a_target, a_cruise_min)
 
     self.mpc.set_weights(prev_accel_constraint, personality=personality)
     if self.CP.openpilotLongitudinalControl:
