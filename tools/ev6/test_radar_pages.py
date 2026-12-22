@@ -10,6 +10,17 @@ spec.loader.exec_module(pages)
 
 
 class TestRadarPages(unittest.TestCase):
+  def test_echo_zones_direction_and_reach(self):
+    def p(d, y):
+      return Obj(dRel=d, yRel=y)
+    zones = lambda d, y: pages.echo_zones([p(d, y)], 4.695, 1.89)
+    self.assertEqual(zones(1.0, 0), {0})     # front
+    self.assertEqual(zones(-2.3, 2.0), {2})  # left
+    self.assertEqual(zones(-6.0, 0), {4})    # rear
+    self.assertEqual(zones(-2.3, -2.0), {6})  # right
+    self.assertEqual(zones(-5.7, -1.7), {5})  # rear right
+    self.assertEqual(zones(20.0, 0), set())
+
   def test_reverse_hold_and_restore(self):
     p = pages.RadarPages()
     self.assertEqual(p.update("drive", 12, 0), 0)

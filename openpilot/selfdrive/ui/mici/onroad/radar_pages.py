@@ -66,6 +66,22 @@ def arc_points(angle, ratio, wheelbase, width):
   return paths
 
 
+# Clockwise-from-front order with left positive: F, FL, L, RL, R(ear), RR, R, FR.
+ECHO_ZONES = 8
+ECHO_REACH_M = 3.0
+
+
+def echo_zones(points, length, width, reach=ECHO_REACH_M):
+  """Zones around the car with a radar return within reach of the body. Not a parking sensor."""
+  zones = set()
+  for p in points:
+    gap = math.hypot(max(0, p.dRel, -length - p.dRel), max(0, abs(p.yRel) - width / 2))
+    if gap < reach:
+      angle = math.atan2(p.yRel / width, (p.dRel + length / 2) / length)
+      zones.add(round(angle / (2 * math.pi / ECHO_ZONES)) % ECHO_ZONES)
+  return zones
+
+
 class SectorCue(NamedTuple):
   range_m: float
   state: str

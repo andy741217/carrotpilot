@@ -1,7 +1,7 @@
 import math
 import raylib_nb as rl
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
-from openpilot.selfdrive.ui.mici.onroad.radar_pages import BevMap, SectorCue, arc_points, lead_source, passing_side, radar_rows, road_segments
+from openpilot.selfdrive.ui.mici.onroad.radar_pages import BevMap, ECHO_ZONES, SectorCue, arc_points, echo_zones, lead_source, passing_side, radar_rows, road_segments
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 
 COLORS = {"frontRadar": (255, 181, 44), "scc": (116, 178, 255), "corner180": (69, 245, 210),
@@ -116,6 +116,17 @@ def draw_radar(state, rect, page, reverse, spas_label=None, samples=None):
       px = min(x + w - 8, max(x + 8, px))
       py = min(y + h - 16, max(y + 46, py))
     rl.draw_circle(px, py, 4, color)
+  if zoom:
+    # Symbolic arcs: they show direction only, never distance. No arc does not mean clear.
+    center = rl.Vector2(cx, origin + body_h / 2)
+    rx, ry = body_w / 2 + 48, body_h / 2 + 34
+    half = math.pi / ECHO_ZONES - 0.08
+    for zone in echo_zones(points, length, width):
+      mid = zone * 2 * math.pi / ECHO_ZONES
+      arc = [rl.Vector2(center.x - rx * math.sin(mid + half * i / 4), center.y - ry * math.cos(mid + half * i / 4))
+             for i in range(-4, 5)]
+      for a, b in zip(arc, arc[1:]):
+        rl.draw_line_ex(a, b, 7, AMBER)
   if not zoom and source:
     px, py = xy(lead.dRel, lead.yRel)
     px, py = min(x + w - 9, max(x + 9, px)), min(y + h - 16, max(y + 46, py))
