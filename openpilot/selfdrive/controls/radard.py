@@ -114,7 +114,16 @@ def laplacian_pdf(x: float, mu: float, b: float):
   return math.exp(-abs(x-mu)/b)
 
 
-def match_vision_to_track(v_ego: float, lead: capnp._DynamicStructReader, tracks: dict[int, Track]):
+# Keep the previous lead track while the best match looks like the same vehicle
+# (front radar, corner radar and SCC often report one car at once).
+LEAD_HOLD_MAX_EXTRA_DREL = 1.5  # never hold a track this much farther than the best one
+LEAD_HOLD_MAX_DVREL = 2.0
+LEAD_HOLD_MAX_DYREL = 1.5
+LEAD_HOLD_MAX_SLOWER = 0.5        # m/s
+LEAD_HOLD_MAX_HARDER_BRAKE = 0.3  # m/s^2
+
+
+def match_vision_to_track(v_ego: float, lead: capnp._DynamicStructReader, tracks: dict[int, Track], prev_id: int = -1):
   offset_vision_dist = lead.x[0] - RADAR_TO_CAMERA
 
   def prob(c):
@@ -129,12 +138,24 @@ def match_vision_to_track(v_ego: float, lead: capnp._DynamicStructReader, tracks
 
   # if no 'sane' match is found return -1
   # stationary radar points can be false positives
-  dist_sane = abs(track.dRel - offset_vision_dist) < max([(offset_vision_dist)*.25, 5.0])
-  vel_sane = (abs(track.vRel + v_ego - lead.v[0]) < 10) or (v_ego + track.vRel > 3)
-  if dist_sane and vel_sane:
-    return track
-  else:
+  def sane(c):
+    dist_sane = abs(c.dRel - offset_vision_dist) < max([(offset_vision_dist)*.25, 5.0])
+    vel_sane = (abs(c.vRel + v_ego - lead.v[0]) < 10) or (v_ego + c.vRel > 3)
+    return dist_sane and vel_sane
+
+  if not sane(track):
     return None
+
+  prev = tracks.get(prev_id)
+  if (prev is not None and sane(prev) and
+      prev.dRel - track.dRel < LEAD_HOLD_MAX_EXTRA_DREL and
+      abs(prev.vRel - track.vRel) < LEAD_HOLD_MAX_DVREL and
+      abs(prev.yRel - track.yRel) < LEAD_HOLD_MAX_DYREL and
+      # switch at once if the new match calls for more braking
+      prev.vRel - track.vRel < LEAD_HOLD_MAX_SLOWER and
+      prev.aLeadK - track.aLeadK < LEAD_HOLD_MAX_HARDER_BRAKE):
+    return prev
+  return track
 
 
 def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: float, model_v_ego: float, lead_prob: float):
@@ -156,10 +177,10 @@ def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: floa
 
 def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capnp._DynamicStructReader,
              model_v_ego: float, lead_prob: float, CP: structs.CarParams, CP_SP: structs.CarParamsSP,
-             low_speed_override: bool = True) -> dict[str, Any]:
+             low_speed_override: bool = True, prev_id: int = -1) -> dict[str, Any]:
   # Determine leads, this is where the essential logic happens
   if len(tracks) > 0 and ready and lead_prob > .5:
-    track = match_vision_to_track(v_ego, lead_msg, tracks)
+    track = match_vision_to_track(v_ego, lead_msg, tracks, prev_id)
   else:
     track = None
 
@@ -209,6 +230,7 @@ class RadarD:
     self.radar_state_valid = False
 
     self.ready = False
+    self.lead_ids = [-1, -1]
 
   def update(self, sm: messaging.SubMaster, rr: car.RadarData):
     self.ready = sm.seen['modelV2']
@@ -260,9 +282,11 @@ class RadarD:
           self.lead_prob_filters[i].update(lead_prob)
 
       self.radar_state.leadOne = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego, self.lead_prob_filters[0].x,
-                                          self.CP, self.CP_SP, low_speed_override=True)
+                                          self.CP, self.CP_SP, low_speed_override=True, prev_id=self.lead_ids[0])
       self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego, self.lead_prob_filters[1].x,
-                                          self.CP, self.CP_SP, low_speed_override=False)
+                                          self.CP, self.CP_SP, low_speed_override=False, prev_id=self.lead_ids[1])
+      self.lead_ids = [self.radar_state.leadOne.radarTrackId if self.radar_state.leadOne.present else -1,
+                       self.radar_state.leadTwo.radarTrackId if self.radar_state.leadTwo.present else -1]
 
   def publish(self, pm: messaging.PubMaster):
     assert self.radar_state is not None
