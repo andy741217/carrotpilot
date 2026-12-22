@@ -35,9 +35,28 @@ JERK_GAIN = 0.3
 LAT_ACCEL_REQUEST_BUFFER_SECONDS = 1.0
 VERSION = 1
 
-def torque_kp_schedule(CP):
+# EV6 harness: the 20 Hz curvature target reaches this 100 Hz loop as steps that the high low-speed P gain
+# turns into torque jitter. The setpoint is read from the past, so the targets after it are already buffered
+# and a symmetric window can round the steps without adding delay. Two 10 frame averages, 90 ms to each side.
+EV6_SETPOINT_WEIGHTS = np.convolve(np.ones(10), np.ones(10)).tolist()
+
+
+def is_ev6_harness(CP):
   harness_flags = HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CANFD_LKA_STEER_MSG
-  if CP.carFingerprint != CAR.KIA_EV6 or CP.flags & harness_flags != harness_flags:
+  return CP.carFingerprint == CAR.KIA_EV6 and CP.flags & harness_flags == harness_flags
+
+
+def smooth_setpoint(buffer, delay_frames, weights=EV6_SETPOINT_WEIGHTS):
+  """Weighted mean around buffer[-delay_frames]. The window shrinks evenly when the delay is short, to stay centered."""
+  center = len(weights) // 2
+  half = min(center, delay_frames - 1, len(buffer) - delay_frames)
+  window = weights[center - half:center + half + 1]
+  total = sum(w * buffer[k - delay_frames] for w, k in zip(window, range(-half, half + 1), strict=True))
+  return float(total / sum(window))
+
+
+def torque_kp_schedule(CP):
+  if not is_ev6_harness(CP):
     return [INTERP_SPEEDS, KP_INTERP]
 
   # Candidate for the EV6 Camera SCC harness. Preserve the original gains at highway speed.
@@ -126,6 +145,8 @@ class LatControlTorque(LatControl):
     self.lookahead_frames = int(JERK_LOOKAHEAD_SECONDS / self.dt)
     self.jerk_filter = FirstOrderFilter(0.0, 1 / (2 * np.pi * LP_FILTER_CUTOFF_HZ), self.dt)
 
+    self.smooth_setpoint = is_ev6_harness(CP)
+
     self.extension = LatControlTorqueExt(self, CP, CP_SP, CI)
 
   def update_torque_parameters(self, latAccelFactor, latAccelOffset, friction):
@@ -156,7 +177,7 @@ class LatControlTorque(LatControl):
 
     delay_frames = int(np.clip(lat_delay / self.dt + 1, 1, self.lat_accel_request_buffer_len))
     expected_lateral_accel = self.lat_accel_request_buffer[-delay_frames]
-    setpoint = expected_lateral_accel
+    setpoint = smooth_setpoint(self.lat_accel_request_buffer, delay_frames) if self.smooth_setpoint else expected_lateral_accel
     error = setpoint - measurement
 
     lookahead_idx = int(np.clip(-delay_frames + self.lookahead_frames, -self.lat_accel_request_buffer_len+1, -2))
