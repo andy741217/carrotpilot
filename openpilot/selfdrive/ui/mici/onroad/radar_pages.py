@@ -71,15 +71,17 @@ ECHO_ZONES = 8
 ECHO_REACH_M = 3.0
 
 
-def echo_zones(points, length, width, reach=ECHO_REACH_M):
-  """Zones around the car with a radar return within reach of the body. Not a parking sensor."""
-  zones = set()
+def echo_arcs(points, length, width, reach=ECHO_REACH_M):
+  """Nearest radar return per zone as (gap_m, bearing_rad). Not a parking sensor."""
+  nearest = {}
   for p in points:
     gap = math.hypot(max(0, p.dRel, -length - p.dRel), max(0, abs(p.yRel) - width / 2))
     if gap < reach:
-      angle = math.atan2(p.yRel / width, (p.dRel + length / 2) / length)
-      zones.add(round(angle / (2 * math.pi / ECHO_ZONES)) % ECHO_ZONES)
-  return zones
+      bearing = math.atan2(p.yRel / width, (p.dRel + length / 2) / length)
+      zone = round(bearing / (2 * math.pi / ECHO_ZONES)) % ECHO_ZONES
+      if zone not in nearest or gap < nearest[zone][0]:
+        nearest[zone] = gap, bearing
+  return nearest
 
 
 class SectorCue(NamedTuple):

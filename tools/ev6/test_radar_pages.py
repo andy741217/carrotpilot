@@ -10,16 +10,12 @@ spec.loader.exec_module(pages)
 
 
 class TestRadarPages(unittest.TestCase):
-  def test_echo_zones_direction_and_reach(self):
-    def p(d, y):
-      return Obj(dRel=d, yRel=y)
-    zones = lambda d, y: pages.echo_zones([p(d, y)], 4.695, 1.89)
-    self.assertEqual(zones(1.0, 0), {0})     # front
-    self.assertEqual(zones(-2.3, 2.0), {2})  # left
-    self.assertEqual(zones(-6.0, 0), {4})    # rear
-    self.assertEqual(zones(-2.3, -2.0), {6})  # right
-    self.assertEqual(zones(-5.7, -1.7), {5})  # rear right
-    self.assertEqual(zones(20.0, 0), set())
+  def test_echo_arcs_follow_nearest_return(self):
+    arcs = lambda *pts: pages.echo_arcs([Obj(dRel=d, yRel=y) for d, y in pts], 4.695, 1.89)
+    self.assertEqual(set(arcs((1.0, 0), (-2.3, 2.0), (-6.0, 0), (-2.3, -2.0))), {0, 2, 4, 6})
+    self.assertAlmostEqual(arcs((2.0, 0), (0.5, 0))[0][0], 0.5)
+    self.assertLess(arcs((1.0, 0.2))[0][1], arcs((1.0, 0.4))[0][1])
+    self.assertEqual(arcs((20.0, 0)), {})
 
   def test_reverse_hold_and_restore(self):
     p = pages.RadarPages()
