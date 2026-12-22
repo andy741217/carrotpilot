@@ -27,7 +27,6 @@ from openpilot.cereal.messaging import PubMaster, SubMaster
 from openpilot.cereal.visionipc import VisionStreamType
 from msgq.visionipc import VisionIpcClient, VisionBuf
 from opendbc.car.car_helpers import get_demo_car_params
-from opendbc.car.hyundai.values import CAR, HyundaiFlags
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.params import Params
 from openpilot.common.hardware.usb import cable_connected
@@ -79,12 +78,6 @@ def _find_driving_pkl(bundle):
   if _pkl_exists(pkl_path):
     return pkl_path
   return None
-
-
-# The EV6 wheel trails the torque request by more than the learned delay (never
-# estimated on this car), so the model is told to plan further ahead.
-EV6_MODEL_LAT_DELAY = 0.4
-EV6_HARNESS_FLAGS = HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CANFD_LKA_STEER_MSG
 
 
 class FrameMeta:
@@ -434,8 +427,6 @@ def main(demo=False):
     v_ego = max(sm["carState"].vEgo, 0.)
     if sm.frame % 60 == 0:
       model.lat_delay = get_lat_delay(params, sm["lateralDelay"].lateralDelay)
-      if CP.carFingerprint == CAR.KIA_EV6 and CP.flags & EV6_HARNESS_FLAGS == EV6_HARNESS_FLAGS:
-        model.lat_delay = EV6_MODEL_LAT_DELAY
       model.PLANPLUS_CONTROL = params.get("PlanplusControl", return_default=True)
       camera_offset_helper.load_offset(params)
       blendful_enabled = params.get_bool("Blendful")
