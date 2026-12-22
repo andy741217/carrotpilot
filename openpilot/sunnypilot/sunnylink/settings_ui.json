@@ -973,6 +973,26 @@
               ]
             },
             {
+              "key": "CurveVisionTargetLatAccel",
+              "widget": "option",
+              "title": "Curve Speed (Lateral Accel)",
+              "description": "Lower takes curves slower. Default 2.0.",
+              "min": 1.5,
+              "max": 2.5,
+              "step": 0.1,
+              "unit": "m/s\u00b2",
+              "enablement": [
+                {
+                  "type": "not_engaged"
+                },
+                {
+                  "type": "param",
+                  "key": "SmartCruiseControlVision",
+                  "equals": true
+                }
+              ]
+            },
+            {
               "key": "CurveVisionMaxDecel",
               "widget": "option",
               "title": "Curve Max Braking (CMB)",

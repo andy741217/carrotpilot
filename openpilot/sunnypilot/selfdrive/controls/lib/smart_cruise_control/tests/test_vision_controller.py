@@ -17,7 +17,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import MIN_V
-from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_controller import SmartCruiseControlVision, _ENTERING_PRED_LAT_ACC_TH, read_max_decel
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_controller import SmartCruiseControlVision, _ENTERING_PRED_LAT_ACC_TH, read_tuning
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.curve_summary import CurveSummary
 from openpilot.common.test import OpenpilotTestCase
 
@@ -216,10 +216,23 @@ class TestSmartCruiseControlVision(OpenpilotTestCase):
     self.sm['modelV2'].orientationRate.z = [float(lat_accel / v)] * n
     self.sm['controlsState'].curvature = float(current_lat_accel / v ** 2)
 
-  @parameterized.expand([(3.5, 1.2), (0.0, 0.5), (0.8, 0.8), (float("nan"), 1.0)])
-  def test_max_decel_is_limited(self, value, expected):
-    self.params.put("CurveVisionMaxDecel", value, block=True)
-    self.assertAlmostEqual(read_max_decel(self.params), expected)
+  @parameterized.expand([
+    ("CurveVisionMaxDecel", 3.5, 1.2), ("CurveVisionMaxDecel", 0.0, 0.5), ("CurveVisionMaxDecel", float("nan"), 1.0),
+    ("CurveVisionTargetLatAccel", 9.0, 2.5), ("CurveVisionTargetLatAccel", 0.1, 1.5), ("CurveVisionTargetLatAccel", 1.8, 1.8),
+  ])
+  def test_tuning_is_limited(self, key, value, expected):
+    self.params.put(key, value, block=True)
+    self.assertAlmostEqual(read_tuning(self.params, key), expected)
+
+  def test_lower_curve_speed_targets_less(self):
+    self.assertEqual(self.scc_v.lat_accel_target, 2.0)
+    self._set_plan(20., 3., 0.)
+    self.scc_v.update(self.sm, True, False, 20., 0., 30.)
+    before = self.scc_v.v_target
+    self.params.put("CurveVisionTargetLatAccel", 1.5, block=True)
+    for _ in range(int(4. / DT_MDL)):
+      self.scc_v.update(self.sm, True, False, 20., 0., 30.)
+    self.assertAlmostEqual(self.scc_v.v_target / before, (1.5 / 2.0) ** 0.5, places=3)
 
   def test_max_decel_applies_while_running(self):
     self.assertEqual(self.scc_v.max_decel, 1.0)
