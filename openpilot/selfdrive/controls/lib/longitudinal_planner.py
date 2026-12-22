@@ -16,6 +16,7 @@ from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.common.swaglog import cloudlog
 
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.curve_summary import CurveSummary
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlanSource as LongitudinalPlanSourceSP
 
@@ -32,6 +33,15 @@ def get_curve_accel_min(source, a_target, a_min):
   if source != LongitudinalPlanSourceSP.sccVision:
     return a_min
   return min(a_min, max(float(a_target), A_CURVE_MIN))
+
+
+def get_brake_source(source, source_sp) -> str:
+  # who decided the final accel, as shown in sunnylink's last curve
+  if source == LongitudinalPlanSource.e2e:
+    return "e2e"
+  if source == LongitudinalPlanSource.cruise:
+    return "CMB" if source_sp == LongitudinalPlanSourceSP.sccVision else "cruise"
+  return "lead"
 
 
 def get_cruise_accel(v_cruise, v_ego, a_cruise_prev, a_target_prev, dt, a_min=A_CRUISE_MIN):
@@ -51,6 +61,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.dt = dt
     self.accel_boost = AccelBoost()
     self.curve_speed = CurveSpeed(dt)
+    self.curve_summary = CurveSummary(self.scc.vision.params, dt)
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
     self.a_cruise = init_a
@@ -139,6 +150,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
+    self.curve_summary.update(self.scc.vision.is_active, v_ego, float(self.output_a_target), get_brake_source(self.mpc.source, self.source))
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
 

@@ -5,13 +5,11 @@ This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
 import math
-import time
 
 import numpy as np
 
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import custom
-from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
@@ -47,23 +45,18 @@ _TURNING_ACC_BP = [1.5, 2.3, 3.]  # absolute value of current lat acc
 
 _LEAVING_ACC = 0.5  # Conformable acceleration to regain speed while leaving a turn.
 
-# Adjustable from sunnylink: param -> (default, min, max). Anything invalid falls back to the default.
-_TUNING = {
-  "CurveVisionTargetLatAccel": (_A_LAT_REG_MAX, 1.5, 2.5),
-  "CurveVisionEntryLatAccel": (_ENTERING_PRED_LAT_ACC_TH, 1.0, 1.6),
-  "CurveVisionMaxDecel": (-_ENTERING_SMOOTH_DECEL_V[1], 0.5, 1.2),
-}
-_ENTRY_HYSTERESIS = _ENTERING_PRED_LAT_ACC_TH - _ABORT_ENTERING_PRED_LAT_ACC_TH
-_MIN_CURVE_FRAMES = int(1.0 / DT_MDL)  # shorter activations are not worth a summary
+# Strongest braking before a curve, adjustable from sunnylink. Anything invalid falls back to the default.
+_MAX_DECEL_DEFAULT = -_ENTERING_SMOOTH_DECEL_V[1]
+_MAX_DECEL_LIMITS = (0.5, 1.2)
 
 
-def read_tuning(params, key: str) -> float:
-  default, low, high = _TUNING[key]
+def read_max_decel(params) -> float:
   try:
-    value = float(params.get(key, return_default=True))
+    value = float(params.get("CurveVisionMaxDecel", return_default=True))
   except Exception:
-    return default
-  return min(max(value, low), high) if math.isfinite(value) else default
+    return _MAX_DECEL_DEFAULT
+  low, high = _MAX_DECEL_LIMITS
+  return min(max(value, low), high) if math.isfinite(value) else _MAX_DECEL_DEFAULT
 
 
 class SmartCruiseControlVision:
@@ -83,8 +76,7 @@ class SmartCruiseControlVision:
     self.is_active = False
     self.enabled = self.params.get_bool("SmartCruiseControlVision")
     self.v_cruise_setpoint = 0.
-    self._read_tuning()
-    self._reset_curve_summary()
+    self.max_decel = read_max_decel(self.params)
 
     self.state = VisionState.disabled
     self.current_lat_acc = 0.
@@ -99,38 +91,10 @@ class SmartCruiseControlVision:
 
     return V_CRUISE_UNSET
 
-  def _read_tuning(self) -> None:
-    self.lat_accel_target = read_tuning(self.params, "CurveVisionTargetLatAccel")
-    self.entry_lat_accel = read_tuning(self.params, "CurveVisionEntryLatAccel")
-    self.max_decel = read_tuning(self.params, "CurveVisionMaxDecel")
-
-  def _reset_curve_summary(self) -> None:
-    self.curve_frames = 0
-    self.curve_v_start = 0.
-    self.curve_v_min = 0.
-    self.curve_lat_max = 0.
-    self.curve_a_min = 0.
-
-  def _update_curve_summary(self) -> None:
-    if self.is_active:
-      if self.curve_frames == 0:
-        self.curve_v_start = self.curve_v_min = self.v_ego
-      self.curve_frames += 1
-      self.curve_v_min = min(self.curve_v_min, self.v_ego)
-      self.curve_lat_max = max(self.curve_lat_max, self.current_lat_acc)
-      self.curve_a_min = min(self.curve_a_min, self.a_ego)
-    elif self.curve_frames:
-      if self.curve_frames >= _MIN_CURVE_FRAMES:
-        # one non-blocking write per curve
-        self.params.put("CurveVisionLastCurve",
-                        f"{time.strftime('%m/%d %H:%M')} | {self.curve_v_start * CV.MS_TO_KPH:.0f} -> {self.curve_v_min * CV.MS_TO_KPH:.0f} km/h" +
-                        f" | lat {self.curve_lat_max:.1f} | accel {self.curve_a_min:.1f} m/s2 | {self.curve_frames * DT_MDL:.0f} s")
-      self._reset_curve_summary()
-
   def _update_params(self) -> None:
     if self.frame % int(PARAMS_UPDATE_PERIOD / DT_MDL) == 0:
       self.enabled = self.params.get_bool("SmartCruiseControlVision")
-      self._read_tuning()
+      self.max_decel = read_max_decel(self.params)
 
   def _update_calculations(self, sm: messaging.SubMaster) -> None:
     if not self.long_enabled:
@@ -150,7 +114,7 @@ class SmartCruiseControlVision:
       max_curve = self.max_pred_lat_acc / (v_ego**2)
 
       # Get the target velocity for the maximum curve
-      self.v_target = (self.lat_accel_target / max_curve) ** 0.5
+      self.v_target = (_A_LAT_REG_MAX / max_curve) ** 0.5
 
   def _update_state_machine(self) -> tuple[bool, bool]:
     # ENABLED, ENTERING, TURNING, LEAVING, OVERRIDING
@@ -168,7 +132,7 @@ class SmartCruiseControlVision:
           if self.v_ego <= MIN_V:
             pass
           # If significant lateral acceleration is predicted ahead, then move to Entering turn state.
-          elif self.max_pred_lat_acc >= self.entry_lat_accel:
+          elif self.max_pred_lat_acc >= _ENTERING_PRED_LAT_ACC_TH:
             self.state = VisionState.entering
 
         # OVERRIDING
@@ -182,7 +146,7 @@ class SmartCruiseControlVision:
           if self.current_lat_acc >= _TURNING_LAT_ACC_TH:
             self.state = VisionState.turning
           # Abort if the predicted lateral acceleration drops
-          elif self.max_pred_lat_acc < self.entry_lat_accel - _ENTRY_HYSTERESIS:
+          elif self.max_pred_lat_acc < _ABORT_ENTERING_PRED_LAT_ACC_TH:
             self.state = VisionState.enabled
 
         # TURNING
@@ -226,7 +190,7 @@ class SmartCruiseControlVision:
     # TURNING
     elif self.state == VisionState.turning:
       # When turning, we provide a target acceleration that is comfortable for the lateral acceleration felt.
-      a_target = np.interp(self.current_lat_acc, np.array(_TURNING_ACC_BP) * self.lat_accel_target / _A_LAT_REG_MAX, _TURNING_ACC_V)
+      a_target = np.interp(self.current_lat_acc, _TURNING_ACC_BP, _TURNING_ACC_V)
     # LEAVING
     elif self.state == VisionState.leaving:
       # When leaving, we provide a comfortable acceleration to regain speed.
@@ -249,7 +213,6 @@ class SmartCruiseControlVision:
 
     self.is_enabled, self.is_active = self._update_state_machine()
     self.a_target = self._update_solution()
-    self._update_curve_summary()
 
     self.output_v_target = self.get_v_target_from_control()
     self.output_a_target = self.get_a_target_from_control()

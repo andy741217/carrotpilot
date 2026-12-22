@@ -4,7 +4,7 @@ Copyright (c) 2021-, Haibin Wen, sunnypilot, and a number of other contributors.
 This file is part of sunnypilot and is licensed under the MIT License.
 See the LICENSE.md file in the root directory for more details.
 """
-import time
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -17,7 +17,8 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.car.cruise import V_CRUISE_UNSET
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control import MIN_V
-from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_controller import SmartCruiseControlVision, _ENTERING_PRED_LAT_ACC_TH, read_tuning
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.vision_controller import SmartCruiseControlVision, _ENTERING_PRED_LAT_ACC_TH, read_max_decel
+from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.curve_summary import CurveSummary
 from openpilot.common.test import OpenpilotTestCase
 
 VisionState = custom.LongitudinalPlanSP.SmartCruiseControl.VisionState
@@ -215,42 +216,38 @@ class TestSmartCruiseControlVision(OpenpilotTestCase):
     self.sm['modelV2'].orientationRate.z = [float(lat_accel / v)] * n
     self.sm['controlsState'].curvature = float(current_lat_accel / v ** 2)
 
-  @parameterized.expand([
-    ("CurveVisionTargetLatAccel", 9.0, 2.5), ("CurveVisionTargetLatAccel", 0.1, 1.5),
-    ("CurveVisionEntryLatAccel", 5.0, 1.6), ("CurveVisionMaxDecel", 3.5, 1.2), ("CurveVisionMaxDecel", 0.0, 0.5),
-    ("CurveVisionMaxDecel", float("nan"), 1.0),
-  ])
-  def test_tuning_is_limited(self, key, value, expected):
-    self.params.put(key, value, block=True)
-    self.assertAlmostEqual(read_tuning(self.params, key), expected)
+  @parameterized.expand([(3.5, 1.2), (0.0, 0.5), (0.8, 0.8), (float("nan"), 1.0)])
+  def test_max_decel_is_limited(self, value, expected):
+    self.params.put("CurveVisionMaxDecel", value, block=True)
+    self.assertAlmostEqual(read_max_decel(self.params), expected)
 
-  def test_tuning_defaults(self):
-    self.assertEqual((self.scc_v.lat_accel_target, self.scc_v.entry_lat_accel, self.scc_v.max_decel), (2.0, 1.3, 1.0))
-
-  def test_tuning_applies_while_running(self):
-    v = 20.
-    self._set_plan(v, 1.2, 0.)
-    for _ in range(5):
-      self.scc_v.update(self.sm, True, False, v, 0., 30.)
-    self.assertFalse(self.scc_v.is_active)
-    self.params.put("CurveVisionEntryLatAccel", 1.0, block=True)
+  def test_max_decel_applies_while_running(self):
+    self.assertEqual(self.scc_v.max_decel, 1.0)
     self.params.put("CurveVisionMaxDecel", 0.6, block=True)
+    self._set_plan(20., 3.5, 0.)
     for _ in range(int(4. / DT_MDL)):
-      self.scc_v.update(self.sm, True, False, v, 0., 30.)
+      self.scc_v.update(self.sm, True, False, 20., 0., 30.)
     self.assertTrue(self.scc_v.is_active)
-    self._set_plan(v, 3.5, 0.)
-    self.scc_v.update(self.sm, True, False, v, 0., 30.)
     self.assertAlmostEqual(self.scc_v.output_a_target, -0.6)
 
-  def test_last_curve_summary(self):
-    self._set_plan(20., 2.5, 0.)
-    for i in range(60):
-      self.scc_v.update(self.sm, True, False, 20. - i * 0.05, -1., 30.)
-    self._set_plan(17., 0.1, 0.)
-    self.scc_v.update(self.sm, True, False, 17., 0., 30.)
-    self.assertFalse(self.scc_v.is_active)
-    for _ in range(100):
-      if self.params.get("CurveVisionLastCurve"):
-        break
-      time.sleep(0.01)
-    self.assertIn("km/h | lat 0.0 | accel -1.0 m/s2 | 3 s", self.params.get("CurveVisionLastCurve"))
+
+class TestCurveSummary(OpenpilotTestCase):
+  def _run(self, frames):
+    saved = {}
+    summary = CurveSummary(SimpleNamespace(put=lambda k, v: saved.update({k: v})), DT_MDL)
+    for frame in frames:
+      summary.update(*frame)
+    summary.update(False, 0., 0., "cruise")
+    return saved.get("CurveVisionLastCurve")
+
+  def test_who_slowed_the_car(self):
+    text = self._run([(True, 8. - i * 0.05, -1., "e2e") for i in range(60)] + [(True, 5., -0.5, "CMB")] * 20)
+    self.assertTrue(text.endswith(" | 29 -> 18 km/h | e2e -1.0 | CMB -0.5"), text)
+
+  def test_curve_braking_first_when_it_did_most(self):
+    text = self._run([(True, 15., -0.2, "e2e")] * 10 + [(True, 14., -0.8, "CMB")] * 40)
+    self.assertTrue(text.endswith("CMB -0.8 | e2e -0.2"), text)
+
+  def test_no_braking_and_short(self):
+    self.assertTrue(self._run([(True, 10., 0.3, "e2e")] * 40).endswith("no braking"))
+    self.assertIsNone(self._run([(True, 10., -1., "e2e")] * 5))
