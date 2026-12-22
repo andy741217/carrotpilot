@@ -212,8 +212,8 @@ class Car:
         if stamps is None:
           stamps = self.ev6_bcw_stamps = {}
         for _, frames in can_list:
-          for frame in frames:
-            flags = bcw_flags_from_frame(frame.src, frame.address, frame.dat)
+          for address, dat, src in frames:
+            flags = bcw_flags_from_frame(src, address, dat)
             if flags is not None:
               for side, active in zip(("L", "R"), flags):
                 if active:
