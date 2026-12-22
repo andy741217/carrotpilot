@@ -37,8 +37,8 @@ VERSION = 1
 
 # EV6 harness: the 20 Hz curvature target reaches this 100 Hz loop as steps that the high low-speed P gain
 # turns into torque jitter. The setpoint is read from the past, so the targets after it are already buffered
-# and a symmetric window can round the steps without adding delay. Two 10 frame averages, 90 ms to each side.
-EV6_SETPOINT_WEIGHTS = np.convolve(np.ones(10), np.ones(10)).tolist()
+# and a symmetric window can round the steps without adding delay. Two 15 frame averages, 140 ms to each side.
+EV6_SETPOINT_WEIGHTS = np.convolve(np.ones(15), np.ones(15)).tolist()
 
 
 def is_ev6_harness(CP):
