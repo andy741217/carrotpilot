@@ -297,7 +297,7 @@ class AugmentedRoadView(CameraView):
     # The parking header carries the normal reverse indication. Other alerts retain priority.
     reverse_alert = (page == 1 and alert_to_render is not None and alert_to_render.alert_type == "reverseGear/permanent"
                      and alert_to_render.status == log.SelfdriveState.AlertStatus.normal)
-    panel = ev6 and not show_navigation and (alert_to_render is None or reverse_alert)
+    panel = ev6 and str(cs.gearShifter if cs is not None else "") != "reverse" and not show_navigation and (alert_to_render is None or reverse_alert)
     full = panel and page == 1
     self._model_renderer.radar_panel = panel
     self._radar_rect = None

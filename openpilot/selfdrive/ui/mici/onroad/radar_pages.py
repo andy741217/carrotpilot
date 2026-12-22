@@ -9,29 +9,17 @@ from openpilot.system.manager.ev6_research.decoder import CORNERS, SideEntry, de
 
 
 class RadarPages:
+  """The reverse / low-speed top view (page 1) is disabled: only the normal page remains."""
   def __init__(self):
     self.selected = 0
     self.reverse = False
-    self.until = 0.0
     self.automatic = False
-    self.can_zoom = False
 
   def update(self, gear, speed, now):
-    self.can_zoom = math.isfinite(speed) and abs(speed) <= 10 / 3.6 and gear in ("drive", "reverse")
-    if not self.can_zoom:
-      self.until = 0.0
-      self.selected = 0
-    elif self.reverse and gear == "drive":
-      self.until = now + 5.0
-    if gear == "reverse":
-      self.selected = 0
-    self.reverse = self.can_zoom and gear == "reverse"
-    self.automatic = self.can_zoom and (self.reverse or now < self.until)
-    return 1 if self.automatic else self.selected
+    return 0
 
   def move(self, step):
-    if self.can_zoom and not self.automatic:
-      self.selected = (self.selected + step) % 2
+    pass
 
 
 def radar_rows(radar):
@@ -64,24 +52,6 @@ def arc_points(angle, ratio, wheelbase, width):
       line.append((dx - side * math.sin(a), dy + side * math.cos(a)))
     paths.append(line)
   return paths
-
-
-# Clockwise-from-front order with left positive: F, FL, L, RL, R(ear), RR, R, FR.
-ECHO_ZONES = 8
-ECHO_REACH_M = 3.0
-
-
-def echo_arcs(points, length, width, reach=ECHO_REACH_M):
-  """Nearest radar return per zone as (gap_m, bearing_rad). Not a parking sensor."""
-  nearest = {}
-  for p in points:
-    gap = math.hypot(max(0, p.dRel, -length - p.dRel), max(0, abs(p.yRel) - width / 2))
-    if gap < reach:
-      bearing = math.atan2(p.yRel / width, (p.dRel + length / 2) / length)
-      zone = round(bearing / (2 * math.pi / ECHO_ZONES)) % ECHO_ZONES
-      if zone not in nearest or gap < nearest[zone][0]:
-        nearest[zone] = gap, bearing
-  return nearest
 
 
 class SectorCue(NamedTuple):

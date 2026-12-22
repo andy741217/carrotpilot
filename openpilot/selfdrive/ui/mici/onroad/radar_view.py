@@ -1,7 +1,7 @@
 import math
 import raylib_nb as rl
 from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
-from openpilot.selfdrive.ui.mici.onroad.radar_pages import BevMap, ECHO_ZONES, SectorCue, arc_points, echo_arcs, lead_source, passing_side, radar_rows, road_segments
+from openpilot.selfdrive.ui.mici.onroad.radar_pages import BevMap, SectorCue, arc_points, lead_source, passing_side, radar_rows, road_segments
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 
 COLORS = {"frontRadar": (255, 181, 44), "scc": (116, 178, 255), "corner180": (69, 245, 210),
@@ -116,16 +116,6 @@ def draw_radar(state, rect, page, reverse, spas_label=None, samples=None):
       px = min(x + w - 8, max(x + 8, px))
       py = min(y + h - 16, max(y + 46, py))
     rl.draw_circle(px, py, 4, color)
-  if zoom:
-    # Arcs follow the nearest return: closer to the body when nearer. No arc does not mean clear.
-    center = rl.Vector2(cx, origin + body_h / 2)
-    for gap, bearing in echo_arcs(points, length, width).values():
-      color = rl.RED if gap < 0.5 else AMBER if gap < 1.5 else rl.Color(255, 224, 64, 255)
-      rx, ry = body_w / 2 + 10 + gap * 22, body_h / 2 + 8 + gap * 16
-      arc = [rl.Vector2(center.x - rx * math.sin(bearing + i / 14), center.y - ry * math.cos(bearing + i / 14))
-             for i in range(-5, 6)]
-      for a, b in zip(arc, arc[1:]):
-        rl.draw_line_ex(a, b, 7, color)
   if not zoom and source:
     px, py = xy(lead.dRel, lead.yRel)
     px, py = min(x + w - 9, max(x + 9, px)), min(y + h - 16, max(y + 46, py))
@@ -136,8 +126,6 @@ def draw_radar(state, rect, page, reverse, spas_label=None, samples=None):
     text(f"RAD {len(points)}", x + w - 80, y + 5)
   else:
     text(f"RAD {len(points)}", x + 7, y + h - 16, BLUE, 13)
-  for i in range(3):
-    rl.draw_circle(cx + (i - 1) * 14, y + h - 6, 3, rl.WHITE if i == page else GRID)
   return tracks
 
 

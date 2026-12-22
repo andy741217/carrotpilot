@@ -10,42 +10,12 @@ spec.loader.exec_module(pages)
 
 
 class TestRadarPages(unittest.TestCase):
-  def test_echo_arcs_follow_nearest_return(self):
-    arcs = lambda *pts: pages.echo_arcs([Obj(dRel=d, yRel=y) for d, y in pts], 4.695, 1.89)
-    self.assertEqual(set(arcs((1.0, 0), (-2.3, 2.0), (-6.0, 0), (-2.3, -2.0))), {0, 2, 4, 6})
-    self.assertAlmostEqual(arcs((2.0, 0), (0.5, 0))[0][0], 0.5)
-    self.assertLess(arcs((1.0, 0.2))[0][1], arcs((1.0, 0.4))[0][1])
-    self.assertEqual(arcs((20.0, 0)), {})
-
-  def test_reverse_hold_and_restore(self):
+  def test_top_view_disabled(self):
     p = pages.RadarPages()
-    self.assertEqual(p.update("drive", 12, 0), 0)
-    p.move(1)
-    self.assertEqual(p.update("reverse", -1, 10), 1)
-    p.move(1)
-    self.assertEqual(p.update("drive", 1, 15), 1)
-    self.assertEqual(p.update("drive", 1, 19.9), 1)
-    self.assertEqual(p.update("drive", 1, 20), 0)
-
-  def test_cancel(self):
-    for gear, speed in (("park", 0), ("drive", 3), ("", 0), ("reverse", -3), ("drive", float("nan"))):
-      p = pages.RadarPages()
-      self.assertEqual(p.update("reverse", 0, 1), 1)
-      self.assertEqual(p.update(gear, speed, 2), 0)
-      self.assertEqual(p.update("drive", 0, 3), 0)
-
-  def test_manual_zoom_only_at_low_speed(self):
-    p = pages.RadarPages()
-    p.update("drive", 0, 1)
-    p.move(1)
-    self.assertEqual(p.update("drive", 0, 1), 1)
-    p.move(1)
-    self.assertEqual(p.update("drive", 0, 1), 0)
-    p.move(-1)
-    self.assertEqual(p.update("drive", 0, 2), 1)
-    self.assertEqual(p.update("drive", 12, 3), 0)
-    p.move(1)
-    self.assertEqual(p.update("drive", 12, 4), 0)
+    for gear, speed in (("reverse", -1), ("drive", 1), ("drive", 12), ("park", 0)):
+      p.move(1)
+      self.assertEqual(p.update(gear, speed, 0), 0)
+      self.assertFalse(p.automatic or p.reverse)
 
   def test_all_sources(self):
     pts = [Obj(trackId=i, radarSource=name, dRel=i, yRel=2) for name in ("frontRadar", "corner180", "corner235") for i in range(20)]
