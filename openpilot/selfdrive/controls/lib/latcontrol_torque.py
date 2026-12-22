@@ -34,17 +34,10 @@ JERK_LOOKAHEAD_SECONDS = 0.19
 JERK_GAIN = 0.3
 LAT_ACCEL_REQUEST_BUFFER_SECONDS = 1.0
 VERSION = 1
-# EV6 harness: the 20 Hz curvature target reaches this 100 Hz loop as steps that the high low-speed P gain
-# turns into torque jitter. A short filter on the setpoint rounds the steps.
-EV6_SETPOINT_RC = 0.05
-
-def is_ev6_harness(CP):
-  harness_flags = HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CANFD_LKA_STEER_MSG
-  return CP.carFingerprint == CAR.KIA_EV6 and CP.flags & harness_flags == harness_flags
-
 
 def torque_kp_schedule(CP):
-  if not is_ev6_harness(CP):
+  harness_flags = HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CANFD_LKA_STEER_MSG
+  if CP.carFingerprint != CAR.KIA_EV6 or CP.flags & harness_flags != harness_flags:
     return [INTERP_SPEEDS, KP_INTERP]
 
   # Candidate for the EV6 Camera SCC harness. Preserve the original gains at highway speed.
@@ -133,8 +126,6 @@ class LatControlTorque(LatControl):
     self.lookahead_frames = int(JERK_LOOKAHEAD_SECONDS / self.dt)
     self.jerk_filter = FirstOrderFilter(0.0, 1 / (2 * np.pi * LP_FILTER_CUTOFF_HZ), self.dt)
 
-    self.setpoint_filter = FirstOrderFilter(0.0, EV6_SETPOINT_RC, self.dt) if is_ev6_harness(CP) else None
-
     self.extension = LatControlTorqueExt(self, CP, CP_SP, CI)
 
   def update_torque_parameters(self, latAccelFactor, latAccelOffset, friction):
@@ -166,11 +157,6 @@ class LatControlTorque(LatControl):
     delay_frames = int(np.clip(lat_delay / self.dt + 1, 1, self.lat_accel_request_buffer_len))
     expected_lateral_accel = self.lat_accel_request_buffer[-delay_frames]
     setpoint = expected_lateral_accel
-    if self.setpoint_filter is not None:
-      if active:
-        setpoint = self.setpoint_filter.update(setpoint)
-      else:
-        self.setpoint_filter.x = setpoint
     error = setpoint - measurement
 
     lookahead_idx = int(np.clip(-delay_frames + self.lookahead_frames, -self.lat_accel_request_buffer_len+1, -2))
