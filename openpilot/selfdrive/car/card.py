@@ -224,6 +224,7 @@ class Car:
         pass
 
     # Update radar tracks from CAN
+    self.RI.ego_stopped = CS.vEgo < 2.0  # rear objects are shown without BCW when (nearly) stopped
     RD: structs.RadarDataT | None = self.RI.update(can_list)
     if self.CP.carFingerprint == "KIA_EV6" and RD is not None:
       # Native opendbc rear-scan parser points (trackId 2000/2001,
