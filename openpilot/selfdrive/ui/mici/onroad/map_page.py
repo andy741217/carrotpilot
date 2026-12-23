@@ -1,5 +1,4 @@
 """Full-screen tilted map page. Display only: nothing here feeds control."""
-import math
 import time
 
 import numpy as np
