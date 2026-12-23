@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="icon" href="data:,">
+<title>鳥瞰地圖</title>
+<style>
+html,body{margin:0;height:100%;background:#0e1115;overflow:hidden;color:#fff;font-family:-apple-system,"Noto Sans TC",Roboto,sans-serif;-webkit-user-select:none;user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%}
+#hud{position:fixed;left:calc(18px + env(safe-area-inset-left));top:calc(12px + env(safe-area-inset-top))}
+#speed{font-size:64px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+#unit{font-size:18px;color:#96a0aa;margin-left:6px}
+#set{display:inline-block;margin-top:8px;padding:5px 12px;border:2px solid #96a0aa;border-radius:10px;font-size:24px;font-weight:700;color:#96a0aa;background:#0a0d11c8}
+#set small{font-size:12px;font-weight:500;color:#96a0aa;margin-right:8px;vertical-align:3px}
+#set.on{border-color:#46d670;color:#46d670}
+#notes{position:fixed;right:calc(16px + env(safe-area-inset-right));top:calc(14px + env(safe-area-inset-top));text-align:right;color:#ffb83c;font-size:15px;line-height:1.5}
+#full{position:fixed;right:calc(14px + env(safe-area-inset-right));bottom:calc(14px + env(safe-area-inset-bottom));min-width:44px;height:44px;border:1px solid #3a424c;border-radius:10px;background:#0a0d11c8;color:#c8d0d8;font-size:15px;padding:0 12px}
+#alert{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);max-width:70%;background:#b3261e;border-radius:12px;padding:10px 18px;text-align:center;font-weight:700;font-size:20px}
+#alert small{display:block;font-weight:500;font-size:15px}
+#cover{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0e1115e0;font-size:22px;text-align:center;padding:24px}
+[hidden]{display:none!important}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="hud"><span id="speed">--</span><span id="unit">km/h</span><br><span id="set" hidden><small>SET</small><b></b></span></div>
+<div id="notes"></div><button id="full" hidden>全螢幕</button>
+<div id="alert" hidden></div><div id="cover">連線中…</div>
+<script>
+"use strict";
+const $=id=>document.getElementById(id),canvas=$("c"),g=canvas.getContext("2d");
+const LEN=4.6,WID=1.86,BEHIND=-50,AHEAD=190,SIDE=150,BUMPER=1.52,BACK=-41,UP=32,PITCH=35*Math.PI/180,SIN=Math.sin(PITCH),COS=Math.cos(PITCH);
+const BASE={shadow:"rgba(0,0,0,.35)",side:"#80868e",rear:"#969ca4",top:"#ced3d9",roof:"#b0b6bd",glass:"#1e232a",lamp:"#e23a34"};
+const EGO={...BASE,side:"#b0b8c2",rear:"#cdd3db",top:"#fafcff",roof:"#e8edf3"};
+const ONCOMING={...BASE,side:"#546c92",rear:"#6882aa",top:"#92b0dc",roof:"#7a96c0",lamp:"#f5f5e1"};
+const DOTS={front:"#56b4e9",corner:"#e69f00",lead:"#46d670"};
+let W=0,H=0,focal=1,cx=0,cy=0,state=null,received=0,roads=null,pending=null,view=null,target=null,cars=[],last=0;
+
+function resize(){
+  const r=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;canvas.width=W*r;canvas.height=H*r;g.setTransform(r,0,0,r,0,0);
+  if(W>H){focal=Math.min(H*1.5,W*.95);cy=H*.5}else{focal=W*1.75;cy=H*.6}
+  cx=W/2;
+}
+addEventListener("resize",resize);resize();
+
+function pt(d,lat,h=0){const x=d-BACK,z=UP-h,q=x*COS+z*SIN;return[cx-focal*lat/q,cy-focal*(x*SIN-z*COS)/q]}
+function poly(points,fill){g.beginPath();for(let i=0;i<points.length;i++)i?g.lineTo(points[i][0],points[i][1]):g.moveTo(points[i][0],points[i][1]);g.closePath();g.fillStyle=fill;g.fill()}
+
+function car(d,lat,s,flip){
+  const half=WID/2,sill=.25,belt=.92,roof=1.48,cab=flip?[1,1.85,3.45,4.05]:[.55,1.15,2.75,3.6],inner=half*.82,d1=d+LEN,[c0,c1,c2,c3]=cab.map(c=>d+c);
+  const side=Math.abs(lat)<half?0:lat<0?1:-1,near=lat+side*half,f=(name,...p)=>poly(p.map(q=>pt(...q)),s[name]);
+  f("shadow",[d-.25,lat+half+.2],[d1+.25,lat+half+.2],[d1+.25,lat-half-.2],[d-.25,lat-half-.2]);
+  if(side)f("side",[d,near,sill],[d1,near,sill],[d1,near,belt*.85],[c3,near,belt],[d,near,belt]);
+  f("rear",[d,lat+half,sill],[d,lat-half,sill],[d,lat-half,belt],[d,lat+half,belt]);
+  f("top",[d,lat+half,belt],[c3,lat+half,belt],[d1,lat+half*.92,belt*.85],[d1,lat-half*.92,belt*.85],[c3,lat-half,belt],[d,lat-half,belt]);
+  if(side){const e=lat+side*inner;f("glass",[c0,near,belt],[c3,near,belt],[c2,e,roof],[c1,e,roof])}
+  f("glass",[c0,lat+half,belt],[c0,lat-half,belt],[c1,lat-inner,roof],[c1,lat+inner,roof]);
+  f("roof",[c1,lat+inner,roof],[c2,lat+inner,roof],[c2,lat-inner,roof],[c1,lat-inner,roof]);
+  for(const k of[1,-1])f("lamp",[d,lat+k*half*.95,.62],[d,lat+k*half*.55,.62],[d,lat+k*half*.55,.8],[d,lat+k*half*.95,.8]);
+}
+
+function drawRoads(){
+  if(!roads||!view||view[5]!==roads.id)return;
+  const[x,y,b,,shift]=view,s=Math.sin(b),c=Math.cos(b),runs=[];
+  const place=(e,i)=>{const u=e[i]-x,v=e[i+1]-y;return[u*s+v*c-BUMPER,-u*c+v*s+shift]};
+  for(const[l,r]of roads.roads){
+    let L=[],R=[];
+    const end=()=>{if(L.length>1)runs.push([L,R]);L=[];R=[]};
+    for(let i=0;i<l.length;i+=2){
+      const p=place(l,i),q=place(r,i),far=(p[0]+q[0])/2;
+      if(Math.min(p[0],q[0])>BEHIND&&far<AHEAD&&Math.abs(p[1]+q[1])/2<SIDE){L.push(pt(...p));R.push(pt(...q))}else end();
+    }
+    end();
+  }
+  const top=pt(130,0)[1],ramp=color=>{const f=g.createLinearGradient(0,top,0,H*.62);f.addColorStop(0,"#0e1115");f.addColorStop(1,color);return f};
+  // Curbs first, then every surface, so junctions merge into one shape
+  g.lineJoin="round";g.strokeStyle=ramp("#565e69");g.lineWidth=3;
+  for(const[L,R]of runs){g.beginPath();[...L,...R.reverse()].forEach((p,i)=>i?g.lineTo(...p):g.moveTo(...p));g.closePath();g.stroke();R.reverse()}
+  const fill=ramp("#282d34");
+  for(const[L,R]of runs)poly([...L,...R.slice().reverse()],fill);
+}
+
+function band(curve,width,fill){
+  const L=[],R=[];
+  curve[0].forEach((d,i)=>{const w=Math.max(width,1.4*((d-BACK)*COS+UP*SIN)/focal)/2,lat=curve[1][i];L.push(pt(d,lat+w));R.push(pt(d,lat-w))});
+  poly([...L,...R.reverse()],fill);
+}
+
+function ahead(p,dt){return[p[0]+Math.sin(p[2])*p[3]*dt,p[1]+Math.cos(p[2])*p[3]*dt,p[2],p[3],p[4],p[5]]}
+const turn=a=>Math.atan2(Math.sin(a),Math.cos(a));
+
+function step(now){
+  // Move with the car between messages and ease out what the network delays
+  const dt=Math.min((now-last)/1000,.1),k=1-Math.exp(-dt/.12);last=now;
+  if(target){
+    const want=ahead(target,Math.min((now-received)/1000,.5));
+    if(view)view=ahead(view,dt);
+    if(!view||view[5]!==want[5]||Math.hypot(view[0]-want[0],view[1]-want[1])>15)view=want;
+    else{view[0]+=(want[0]-view[0])*k;view[1]+=(want[1]-view[1])*k;view[2]+=turn(want[2]-view[2])*k;view[3]=want[3];view[4]+=(want[4]-view[4])*k}
+  }else view=null;
+  for(const v of cars){v.d+=(v.to[0]-v.d)*k*.8;v.lat+=(v.to[1]-v.lat)*k*.8}
+}
+
+function draw(now){
+  requestAnimationFrame(draw);step(now);
+  const stale=now-received>1500,cover=$("cover");
+  cover.hidden=!!state&&state.live&&!stale;
+  if(!cover.hidden)cover.textContent=!state||stale?"連線中斷，重新連線中…":"等待車輛啟動";
+  g.fillStyle="#0e1115";g.fillRect(0,0,W,H);
+  if(!state||!state.live||stale)return;
+  drawRoads();
+  state.blind.forEach((on,i)=>{if(on){const s=i?-1:1;poly([pt(-14,s*1.4),pt(2,s*1.4),pt(2,s*4.7),pt(-14,s*4.7)],"rgba(226,60,60,.5)")}});
+  if(state.path)band(state.path,1.7,state.engaged?"rgba(52,190,104,.42)":"rgba(150,160,172,.24)");
+  for(const[edge,curve]of state.lines)band(curve,edge?.18:.14,edge?"#78828e":"#e8eef6");
+  g.fillStyle="rgba(86,150,190,.65)";
+  for(const[d,lat]of state.returns){const p=pt(d,lat);g.beginPath();g.arc(p[0],p[1],2.5,0,7);g.fill()}
+  let ego=false;
+  for(const v of cars.slice().sort((a,b)=>b.d-a.d)){
+    if(!ego&&v.d<-LEN){car(-LEN,0,EGO);ego=true}
+    car(v.d,v.lat,v.on?ONCOMING:BASE,v.on);
+    const p=pt(v.d+LEN/2,v.lat,1.5);g.fillStyle=DOTS[v.kind];g.beginPath();g.arc(p[0],p[1],Math.max(2.5,focal*.006),0,7);g.fill();
+  }
+  if(!ego)car(-LEN,0,EGO);
+}
+
+function accept(m){
+  const now=performance.now();state=m;received=now;
+  if(pending&&m.pose&&m.pose[5]===pending.id){
+    if(view&&target){const old=ahead(target,0),dx=view[0]-old[0],dy=view[1]-old[1];view=[m.pose[0]+(Math.hypot(dx,dy)<15?dx:0),m.pose[1]+(Math.hypot(dx,dy)<15?dy:0),view[2],m.pose[3],view[4],m.pose[5]]}
+    roads=pending;pending=null;
+  }
+  target=m.pose;
+  const left=cars,next=[];
+  for(const[d,lat,kind,on]of m.vehicles){
+    let best=-1,gap=4;left.forEach((v,i)=>{const e=Math.abs(v.to[0]-d)+2*Math.abs(v.to[1]-lat);if(v.on===on&&e<gap){gap=e;best=i}});
+    const v=best<0?{d,lat}:left.splice(best,1)[0];v.to=[d,lat];v.kind=kind;v.on=on;next.push(v);
+  }
+  cars=next;
+  $("speed").textContent=m.live?m.speed:"--";$("unit").textContent=m.metric?"km/h":"mph";
+  const set=$("set");set.hidden=!m.live||m.set==null;set.className=m.engaged?"on":"";set.lastChild.textContent=m.set??"";
+  $("notes").innerHTML="";for(const n of m.notes){const e=document.createElement("div");e.textContent=n;$("notes").append(e)}
+  const a=$("alert");a.hidden=!m.alert;if(m.alert){a.textContent=m.alert[0];const s=document.createElement("small");s.textContent=m.alert[1];a.append(s)}
+}
+
+let source;
+function connect(){
+  if(source)source.close();
+  source=new EventSource("/feed");
+  source.addEventListener("roads",e=>{pending=JSON.parse(e.data)});
+  source.onmessage=e=>accept(JSON.parse(e.data));
+  source.onerror=()=>{if(source.readyState===2)setTimeout(connect,2000)};
+}
+connect();
+document.addEventListener("visibilitychange",()=>{if(document.hidden)source.close();else connect()});
+if(document.documentElement.requestFullscreen){const b=$("full");b.hidden=false;b.onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()}
+requestAnimationFrame(draw);
+</script></body></html>

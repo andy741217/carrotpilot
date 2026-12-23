@@ -63,9 +63,7 @@ class MapPage:
   def set_model(self, model):
     """Call when modelV2 updates."""
     self.curves = []
-    # Outermost lane lines just ahead. They keep the map from sliding under the neighbouring lane
-    near = [-float(np.interp(8.0, lane.x, lane.y)) for lane, prob in zip(model.laneLines, model.laneLineProbs, strict=False) if prob >= 0.5 and len(lane.x)]
-    self.lanes = (max(near), min(near)) if len(near) > 1 else None
+    self.lanes = scene.outer_lanes([lane for lane, prob in zip(model.laneLines, model.laneLineProbs, strict=False) if prob >= 0.5 and len(lane.x)])
     lines = [(lane, 0.14, (232, 238, 246)) for lane, prob in zip(model.laneLines, model.laneLineProbs, strict=False) if prob >= 0.5]
     lines += [(edge, 0.18, (120, 130, 142)) for edge, std in zip(model.roadEdges, model.roadEdgeStds, strict=False) if std < 1.0]
     for line, width, color in lines:

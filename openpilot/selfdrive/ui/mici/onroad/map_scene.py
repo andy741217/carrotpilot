@@ -149,6 +149,12 @@ class RoadPlacer:
     return best or 0.0
 
 
+def outer_lanes(lines):
+  """Lateral positions of the outermost lane lines just ahead. They keep the map from sliding under the neighbouring lane."""
+  near = [-float(np.interp(8.0, line.x, line.y)) for line in lines]
+  return (max(near), min(near)) if len(near) > 1 else None
+
+
 def strip(d, lat, width):
   """Closed outline of a line `width` metres wide."""
   half = width / 2
