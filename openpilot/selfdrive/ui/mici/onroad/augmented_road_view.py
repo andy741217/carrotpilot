@@ -1,7 +1,6 @@
-import time
 import numpy as np
 import raylib_nb as rl
-from openpilot.cereal import log, messaging
+from openpilot.cereal import log
 from opendbc.car.structs import car
 from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
@@ -11,9 +10,7 @@ from openpilot.selfdrive.ui.mici.onroad.driver_state import DriverStateRenderer
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
-from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer, adjacent_corner_targets
-from openpilot.selfdrive.ui.mici.onroad.radar_pages import RadarPages, SpasMonitor
-from openpilot.selfdrive.ui.mici.onroad.radar_view import draw_radar, fresh
+from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer
 from openpilot.selfdrive.ui.mici.onroad.navigation import NavigationPanel, PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall
 from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
@@ -165,23 +162,6 @@ class BookmarkIcon(Widget):
 
 
 class AugmentedRoadView(CameraView):
-  def _draw_corner_radar_badges(self):
-    sm = ui_state.sm
-    if (ui_state.CP is None or ui_state.CP.carFingerprint != "KIA_EV6"
-        or not sm.alive["radarTracks"] or not sm.valid["radarTracks"]
-        or not ui_state.received_since_started("radarTracks")):
-      return
-
-    rect = self._content_rect
-    for side, distance in adjacent_corner_targets(sm["radarTracks"].points).items():
-      x = int(rect.x + rect.width * (0.17 if side == "L" else 0.83))
-      y = int(rect.y + rect.height * 0.58)
-      label = f"{side} {distance:.0f}m"
-      font = gui_app.font(FontWeight.BOLD)
-      width = round(rl.measure_text_ex(font, label, 30, 0).x) + 28
-      rl.draw_rectangle(x - width // 2, y - 23, width, 46, rl.Color(0, 0, 0, 205))
-      rl.draw_text_ex(font, label, rl.Vector2(x - (width - 28) // 2, y - 15), 30, 0, rl.Color(110, 220, 255, 255))
-
   def __init__(self, bookmark_callback=None, stream_type: VisionStreamType = VisionStreamType.VISION_STREAM_NARROW_ROAD):
     super().__init__("camerad", stream_type)
     self._bookmark_callback = bookmark_callback
@@ -198,11 +178,6 @@ class AugmentedRoadView(CameraView):
 
     # Bookmark icon with swipe gesture
     self._bookmark_icon = BookmarkIcon(bookmark_callback)
-    self._pages = RadarPages()
-    self._bev = True
-    self._spas_socket = None
-    self._radar_rect = None
-    self._radar_press = None
 
     self._navigation = NavigationPanel()
     self._model_renderer = ModelRenderer()
@@ -224,7 +199,7 @@ class AugmentedRoadView(CameraView):
 
   def is_swiping_left(self) -> bool:
     """Check if currently swiping left (for scroller to disable)."""
-    return self._radar_press is not None or self._bookmark_icon.is_swiping_left()
+    return self._bookmark_icon.is_swiping_left()
 
   def _update_state(self):
     super()._update_state()
@@ -243,17 +218,7 @@ class AugmentedRoadView(CameraView):
       self._offroad_label.set_font_size(46)
       self._offroad_sublabel.set_text("to use sunnypilot")
 
-  def _handle_mouse_press(self, mouse_pos: MousePos):
-    self._radar_press = None
-    if self._radar_rect and rl.check_collision_point_rec(rl.Vector2(mouse_pos.x, mouse_pos.y), self._radar_rect):
-      self._radar_press = (mouse_pos.x, mouse_pos.y)
-    else:
-      super()._handle_mouse_press(mouse_pos)
-
   def _handle_mouse_release(self, mouse_pos: MousePos):
-    if self._radar_press is not None:
-      self._radar_press = None  # the radar panel is one fixed view, touching it does nothing
-      return
     # Don't trigger click callback if bookmark was triggered
     if not self._bookmark_icon.interacting():
       super()._handle_mouse_release(mouse_pos)
@@ -261,10 +226,6 @@ class AugmentedRoadView(CameraView):
   def _render(self, rect: rl.Rectangle):
     # Offroad shows the side panel in its disengaged state with text in the camera area
     if not ui_state.started:
-      self._spas_socket = None
-      self._xy_socket = None
-      self._pages = RadarPages()
-      self._radar_rect = self._radar_press = None
       rl.draw_rectangle_rec(self.rect, rl.BLACK)
       self._render_offroad_text(rl.Rectangle(self.rect.x + SIDE_PANEL_WIDTH, self.rect.y, self.rect.width - SIDE_PANEL_WIDTH, self.rect.height))
       self._hud_renderer.set_wheel_critical_icon(False)
@@ -280,49 +241,9 @@ class AugmentedRoadView(CameraView):
     alert_to_render, not_animating_out = self._alert_renderer.will_render()
     show_navigation = ui_state.navigation_enabled and ui_state.nav_destination_set and alert_to_render is None
 
-    ev6 = ui_state.CP is not None and ui_state.CP.carFingerprint == "KIA_EV6"
-    cs = ui_state.sm["carState"] if ev6 and fresh(ui_state, "carState") else None
-    page = self._pages.update(str(cs.gearShifter) if cs is not None else "", cs.vEgo if cs is not None else 0, rl.get_time())
-    if page == 1:
-      show_navigation = False
-    # The parking header carries the normal reverse indication. Other alerts retain priority.
-    reverse_alert = (page == 1 and alert_to_render is not None and alert_to_render.alert_type == "reverseGear/permanent"
-                     and alert_to_render.status == log.SelfdriveState.AlertStatus.normal)
-    panel = ev6 and str(cs.gearShifter if cs is not None else "") != "reverse" and not show_navigation and (alert_to_render is None or reverse_alert)
-    full = panel and page == 1
-    self._model_renderer.radar_panel = panel
-    self._radar_rect = None
     side_panel = 0 if show_navigation else SIDE_PANEL_WIDTH
-    if full:
-      self._radar_rect = self.rect
-    elif panel:
-      side_panel = self.rect.width / 2
-      self._radar_rect = rl.Rectangle(self.rect.x + SIDE_PANEL_WIDTH, self.rect.y,
-                                      side_panel - SIDE_PANEL_WIDTH, self.rect.height)
     self._content_rect = rl.Rectangle(self.rect.x + side_panel, self.rect.y,
                                       self.rect.width - (PANEL_WIDTH if show_navigation else side_panel), self.rect.height)
-    spas_label = None
-    bev = panel and page == 0 and self._bev
-    if panel and (page == 1 or bev):
-      if self._spas_socket is None:
-        self._spas_socket = messaging.sub_sock("can")
-        self._spas = SpasMonitor()
-        self._xy_socket = messaging.sub_sock("customReservedRawData0", conflate=True)
-      xy_event = messaging.recv_one_or_none(self._xy_socket)
-      if xy_event is not None and xy_event.valid:
-        self._spas.observe_xy(xy_event.customReservedRawData0)
-      # Bound UI work even when the CAN publisher is faster than the display.
-      for _ in range(6):
-        packet = messaging.recv_one_or_none(self._spas_socket)
-        if packet is None:
-          break
-        self._spas.observe(packet)
-      spas_label = self._spas.label(time.monotonic_ns())
-    else:
-      self._spas_socket = None
-      self._xy_socket = None
-    tracks = draw_radar(ui_state, self._radar_rect, page, self._pages.reverse, spas_label,
-                        self._spas.samples(time.monotonic_ns()) if bev else None) if panel and not full else []
 
     # Enable scissor mode to clip all rendering within content rectangle boundaries
     # This creates a rendering viewport that prevents graphics from drawing outside the border
@@ -341,11 +262,6 @@ class AugmentedRoadView(CameraView):
 
     # Fade out bottom of overlays for looks
     rl.draw_texture_ex(self._fade_texture, rl.Vector2(self._content_rect.x, self._content_rect.y), 0.0, 1.0, rl.WHITE)
-    if panel and not full:
-      self._model_renderer.draw_radar_points(tracks)
-    elif not ev6:
-      self._draw_corner_radar_badges()
-
 
     self._hud_renderer.set_can_draw_top_icons(alert_to_render is None)
     # critical alerts show a warning icon where the torque bar is
@@ -368,23 +284,14 @@ class AugmentedRoadView(CameraView):
     # End clipping region
     rl.end_scissor_mode()
 
-    if full:
-      draw_radar(ui_state, self._radar_rect, page, self._pages.reverse, spas_label)
-    else:
-      self._render_left_panel(show_navigation)
+    self._render_left_panel(show_navigation)
 
     # Custom UI extension point - add custom overlays here
     # Use self._content_rect for positioning within camera bounds
     if show_navigation:
       self._navigation.render(rl.Rectangle(self._content_rect.x + self._content_rect.width, self.rect.y, PANEL_WIDTH, self.rect.height))
 
-    if not full:
-      self._bookmark_icon.render(self._content_rect if panel else self.rect)
-    if self._radar_press is not None:
-      # Widget only dispatches release inside its bounds. Clear cancelled swipes too.
-      if any(e.left_released and not rl.check_collision_point_rec(rl.Vector2(e.pos.x, e.pos.y), self.rect)
-             for e in gui_app.mouse_events):
-        self._radar_press = None
+    self._bookmark_icon.render(self.rect)
 
   def _render_offroad_text(self, rect: rl.Rectangle):
     rect = rl.Rectangle(rect.x + 8, rect.y + 8, rect.width - 16, rect.height - 16)
