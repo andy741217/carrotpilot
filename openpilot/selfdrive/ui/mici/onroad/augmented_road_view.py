@@ -12,25 +12,18 @@ from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.mici.onroad.hud_renderer import HudRenderer
 from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer, adjacent_corner_targets
-from openpilot.selfdrive.ui.mici.onroad.map_page import MapPage
-from openpilot.selfdrive.ui.mici.onroad.radar_pages import RadarPages, SpasMonitor, lead_source, radar_rows
+from openpilot.selfdrive.ui.mici.onroad.radar_pages import RadarPages, SpasMonitor
 from openpilot.selfdrive.ui.mici.onroad.radar_view import draw_radar, fresh
 from openpilot.selfdrive.ui.mici.onroad.navigation import NavigationPanel, PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall
 from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
 from openpilot.system.ui.lib.application import FontWeight, gui_app, MousePos, MouseEvent, TextAlignment, TextAlignmentVertical
-from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets.label import UnifiedLabel
 from openpilot.system.ui.widgets import Widget
-from openpilot.common.constants import CV
 from openpilot.common.filter_simple import BounceFilter, FirstOrderFilter
-from openpilot.common.hardware.hw import Paths
-from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.controls.radard import RADAR_TO_CAMERA
 from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, view_frame_from_device_frame
 from openpilot.common.transformations.orientation import rot_from_euler
 from enum import IntEnum
-from pathlib import Path
 
 if gui_app.sunnypilot_ui():
   from openpilot.selfdrive.ui.sunnypilot.mici.onroad.hud_renderer import HudRendererSP as HudRenderer
@@ -210,10 +203,6 @@ class AugmentedRoadView(CameraView):
     self._spas_socket = None
     self._radar_rect = None
     self._radar_press = None
-    # Full-screen map. A tap on the radar panel opens it and a tap on the map closes it.
-    self._map_page = MapPage(Path(Paths.mapd_root()), gui_app.font(FontWeight.BOLD), gui_app.font(FontWeight.MEDIUM),
-                             measure_text_cached, RADAR_TO_CAMERA, cloudlog.warning)
-    self._map_open = False
 
     self._navigation = NavigationPanel()
     self._model_renderer = ModelRenderer()
@@ -235,7 +224,7 @@ class AugmentedRoadView(CameraView):
 
   def is_swiping_left(self) -> bool:
     """Check if currently swiping left (for scroller to disable)."""
-    return (self._radar_press is not None and not self._map_open) or self._bookmark_icon.is_swiping_left()
+    return self._radar_press is not None or self._bookmark_icon.is_swiping_left()
 
   def _update_state(self):
     super()._update_state()
@@ -266,16 +255,13 @@ class AugmentedRoadView(CameraView):
       x, y = self._radar_press
       self._radar_press = None
       dx, dy = mouse_pos.x - x, mouse_pos.y - y
-      if self._map_open:
-        if self._radar_rect and abs(dx) < 12 and abs(dy) < 12:
-          self._map_open = False
-      elif self._radar_rect and abs(dx) > max(35, abs(dy)):
+      if self._radar_rect and abs(dx) > max(35, abs(dy)):
         if self._pages.selected == 0 and not self._pages.automatic:
           self._bev = not self._bev
         else:
           self._pages.move(1 if dx < 0 else -1)
       elif self._radar_rect and abs(dx) < 12 and abs(dy) < 12:
-        self._map_open = True
+        self._pages.move(1)
       return
     # Don't trigger click callback if bookmark was triggered
     if not self._bookmark_icon.interacting():
@@ -288,7 +274,6 @@ class AugmentedRoadView(CameraView):
       self._xy_socket = None
       self._pages = RadarPages()
       self._radar_rect = self._radar_press = None
-      self._map_open = False
       rl.draw_rectangle_rec(self.rect, rl.BLACK)
       self._render_offroad_text(rl.Rectangle(self.rect.x + SIDE_PANEL_WIDTH, self.rect.y, self.rect.width - SIDE_PANEL_WIDTH, self.rect.height))
       self._hud_renderer.set_wheel_critical_icon(False)
@@ -314,9 +299,6 @@ class AugmentedRoadView(CameraView):
                      and alert_to_render.status == log.SelfdriveState.AlertStatus.normal)
     panel = ev6 and str(cs.gearShifter if cs is not None else "") != "reverse" and not show_navigation and (alert_to_render is None or reverse_alert)
     full = panel and page == 1
-    if panel and self._map_open and alert_to_render is None:  # any alert brings the camera view back
-      self._render_map()
-      return
     self._model_renderer.radar_panel = panel
     self._radar_rect = None
     side_panel = 0 if show_navigation else SIDE_PANEL_WIDTH
@@ -412,56 +394,6 @@ class AugmentedRoadView(CameraView):
       if any(e.left_released and not rl.check_collision_point_rec(rl.Vector2(e.pos.x, e.pos.y), self.rect)
              for e in gui_app.mouse_events):
         self._radar_press = None
-
-  def _render_map(self):
-    self._spas_socket = self._xy_socket = None
-    rect = rl.Rectangle(self.rect.x + SIDE_PANEL_WIDTH, self.rect.y, self.rect.width - SIDE_PANEL_WIDTH, self.rect.height)
-    self._content_rect = self._radar_rect = rect
-    rl.begin_scissor_mode(int(rect.x), int(rect.y), int(rect.width), int(rect.height))
-    try:
-      self._draw_map(rect)
-    except Exception:  # an optional view must not take the UI down while driving
-      cloudlog.exception("map page failed")
-      self._map_open = False
-    rl.draw_rectangle_rounded_lines_ex(rect, 0.2 * 1.02, 10, 50, rl.BLACK)
-    rl.end_scissor_mode()
-    self._hud_renderer.set_wheel_critical_icon(False)
-    self._driver_state_renderer.set_warning(False)
-    self._render_left_panel(False)
-
-  def _draw_map(self, rect: rl.Rectangle):
-    sm = ui_state.sm
-    now = time.monotonic_ns()
-
-    def age(service):
-      return (now - sm.logMonoTime[service]) / 1e9
-
-    cs = sm["carState"] if fresh(ui_state, "carState") else None
-    radar = sm["radarTracks"] if fresh(ui_state, "radarTracks") else None
-    if radar is not None and any(getattr(radar.errors, key) for key in ("canError", "radarFault", "wrongConfig", "radarUnavailableTemporary")):
-      radar = None
-    leads = []
-    if fresh(ui_state, "radarState"):
-      state = sm["radarState"]
-      leads = [(lead.dRel, lead.yRel) for lead in (state.leadOne, state.leadTwo) if lead_source(lead)]
-      if len(leads) == 2 and abs(leads[0][0] - leads[1][0]) < 3.0:  # both leads can be the same vehicle
-        leads.pop()
-    model_ok = fresh(ui_state, "modelV2")
-    if model_ok and (sm.updated["modelV2"] or not self._map_page.curves):
-      self._map_page.set_model(sm["modelV2"])
-    gps = sm["gpsLocationSP"] if fresh(ui_state, "gpsLocationSP") else None
-    metric = ui_state.is_metric
-    speed = set_speed = None
-    if cs is not None:
-      speed = max(0.0, cs.vEgoCluster or cs.vEgo) * (CV.MS_TO_KPH if metric else CV.MS_TO_MPH)
-      if 0 < cs.vCruiseCluster < 255:
-        set_speed = cs.vCruiseCluster * (1 if metric else CV.KPH_TO_MPH)
-    self._model_renderer.has_lead = bool(leads)
-    self._map_page.draw(rect, speed=speed, set_speed=set_speed, metric=metric, engaged=ui_state.status != UIStatus.DISENGAGED,
-                        gps=gps, gps_age=age("gpsLocationSP"), points=radar_rows(radar) if radar is not None else None,
-                        radar_age=age("radarTracks"), leads=leads,
-                        blind=(cs.leftBlindspot, cs.rightBlindspot) if cs is not None else (False, False),
-                        model_ok=model_ok, v_ego=cs.vEgo if cs is not None else None)
 
   def _render_offroad_text(self, rect: rl.Rectangle):
     rect = rl.Rectangle(rect.x + 8, rect.y + 8, rect.width - 16, rect.height - 16)
