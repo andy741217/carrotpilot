@@ -3,7 +3,7 @@
 The 2022 EV6 EPS only takes torque, so the angle loop runs here: the model's curvature becomes a steering angle, and this
 turns the angle into torque with a measured model of the EPS (stiffness, viscous and dry friction) plus feedback.
 
-Identified and tuned on 11 minutes of hands-off driving at 3 to 20 m/s, half of the segments for tuning and half for
+Identified and tuned on 11 minutes of hands-off driving at 3 to 20 m/s, extended to 23.5 m/s with a fit of older drives, half of the segments for tuning and half for
 checking. In simulation over six assumed plants (50 to 180 ms delay) the angle error drops about a quarter against
 LatControlTorque. Not yet proven on the road, so it is off unless the switch file exists.
 """
@@ -15,21 +15,22 @@ import numpy as np
 
 SWITCH = "/data/ev6_angle_servo"
 
-SPEEDS = [4.0, 6.5, 9.5, 12.5, 15.5, 18.5]
-STIFFNESS = [0.0026, 0.0051, 0.0061, 0.0152, 0.0167, 0.0110]   # torque per degree
-VISCOUS = [0.0025, 0.0039, 0.0040, 0.0069, 0.0066, 0.0085]     # torque per degree/s
-FRICTION = [0.025, 0.039, 0.049, 0.047, 0.0405, 0.032]         # torque
-ROLL = 2.0                                                     # torque per rad
+# From 15 m/s on measured on the device over many drives (tools/ev6/steer_fit.py), with curves up to 14 degrees
+SPEEDS = [4.0, 6.5, 9.5, 12.5, 15.5, 18.5, 21.0, 23.3]
+STIFFNESS = [0.0026, 0.0051, 0.0061, 0.0152, 0.0170, 0.0193, 0.0211, 0.0263]   # torque per degree
+VISCOUS = [0.0025, 0.0039, 0.0040, 0.0069, 0.0066, 0.0060, 0.0040, 0.0040]     # torque per degree/s
+FRICTION = [0.025, 0.039, 0.049, 0.047, 0.0405, 0.035, 0.040, 0.045]           # torque
+ROLL = 2.0                                                                     # torque per rad
 
 KP, KD, KI = 0.036, 0.0008, 0.02   # torque per degree, per degree/s, per degree*s
-GAIN_SPEEDS, GAIN = [4.0, 8.0, 20.0], [0.55, 1.0, 1.7]
+GAIN_SPEEDS, GAIN = [4.0, 8.0, 14.0, 19.0, 23.0], [0.55, 1.0, 1.3, 1.15, 0.95]  # above 1.2 it hunts at speed if the EPS is slow
 FRICTION_SCALE, FRICTION_RATE, FRICTION_ERROR = 0.75, 4.5, 6.0
 ACTUATOR_FRAMES = 12               # torque leads the angle by this much
 RATE_CUTOFF_HZ = 7.0
 INTEGRAL_LIMIT = 0.25
 
 # Outside the speeds in the data the original controller keeps steering
-BLEND_SPEEDS, BLEND = [3.0, 4.5, 19.0, 22.0], [0.0, 1.0, 1.0, 0.0]
+BLEND_SPEEDS, BLEND = [3.0, 4.5, 23.5, 25.0], [0.0, 1.0, 1.0, 0.0]
 
 WINDOW = np.convolve(np.ones(15), np.ones(15))
 WINDOW /= WINDOW.sum()

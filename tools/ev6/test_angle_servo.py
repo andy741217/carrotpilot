@@ -34,12 +34,13 @@ class TestAngleServo(unittest.TestCase):
     self.assertFalse(servo.enabled())
 
   def test_settles_on_target_with_wrong_model(self):
-    for speed in (5, 8, 13, 19):
+    for speed in (5, 8, 13, 17, 19, 21, 23.5):
       for plant in ({}, {"delay": 16, "viscous": 1.3, "friction": 0.6}, {"delay": 5, "stiffness": 1.4, "viscous": 3}, {"stiffness": 0.7, "push": 0.03}):
         angles, _ = simulate(lambda t: 10 * min(1, max(0, t - 1)), speed, 20, **plant)
         with self.subTest(speed=speed, plant=plant):
           self.assertLess(abs(angles[-200:] - 10).max(), 1.5)
           self.assertLess(angles.max(), 13)
+          self.assertLess(np.ptp(angles[-600:]), 0.5)  # no hunting
 
   def test_symmetric_and_bounded(self):
     left, torque = simulate(lambda t: 200.0 * (t > 1), 13, 4)
@@ -71,7 +72,7 @@ class TestAngleServo(unittest.TestCase):
       self.assertTrue(math.isfinite(s.update(0.0, 10, 0.0, delay, False)[0]))
 
   def test_original_controller_outside_the_data(self):
-    self.assertEqual([servo.weight(v) for v in (0, 3, 4.5, 15, 19, 22, 33)], [0, 0, 1, 1, 1, 0, 0])
+    self.assertEqual([servo.weight(v) for v in (0, 3, 4.5, 15, 23.5, 25, 33)], [0, 0, 1, 1, 1, 0, 0])
 
 
 if __name__ == "__main__":
