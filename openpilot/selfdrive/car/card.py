@@ -21,6 +21,7 @@ from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
+from openpilot.selfdrive.car.radar_points import with_points
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.system.manager.ev6_research.radar_interface import (
@@ -235,10 +236,9 @@ class Car:
         parser_points = parser_rear_cluster_points(tuple(RD.points))
         if parser_points:
           self.ev6_parser_rear_seen_t = time.monotonic()
-          RD.points = [p for p in RD.points
-                       if not (str(p.radarSource) == "corner430" and p.trackId in (2000, 2001))]
-          RD.displayPoints = [p for p in RD.displayPoints
-                              if not (str(p.radarSource) == "corner430" and p.trackId in (2000, 2001))]
+          RD = with_points(RD,
+                           [p for p in RD.points if not (str(p.radarSource) == "corner430" and p.trackId in (2000, 2001))],
+                           [p for p in RD.displayPoints if not (str(p.radarSource) == "corner430" and p.trackId in (2000, 2001))])
         self.ev6_parser_rear_points = parser_points
       except Exception:
         self.ev6_parser_rear_points = ()
@@ -349,8 +349,7 @@ class Car:
             pt.radarSource = "corner430"
             injected.append(pt)
           if injected:
-            RD.points = list(RD.points) + injected
-            RD.displayPoints = list(RD.displayPoints) + injected
+            RD = with_points(RD, list(RD.points) + injected, list(RD.displayPoints) + injected)
         except Exception:
           pass
 
