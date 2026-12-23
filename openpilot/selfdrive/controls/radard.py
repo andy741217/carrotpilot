@@ -242,7 +242,10 @@ class RadarD:
 
     # Rear/display tracks (dRel < 0, e.g. synthesized rearScan points) are
     # for the UI only: they must never enter lead selection.
-    ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points if pt.dRel >= 0}
+    # The same goes for the fused side-lane track (corner430), which can pass dRel 0.
+    # A point with neither a measurement nor a distance is an empty slot, not a car at the bumper.
+    ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points
+              if pt.dRel >= 0 and (pt.measured or pt.dRel > 0) and str(pt.radarSource) != "corner430"}
 
     # *** remove missing points from meta data ***
     for ids in list(self.tracks.keys()):
