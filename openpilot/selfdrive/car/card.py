@@ -22,6 +22,7 @@ from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 from openpilot.selfdrive.car.radar_points import with_points
+from openpilot.selfdrive.car.surround_objects import SurroundObjects
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.system.manager.ev6_research.radar_interface import (
@@ -352,6 +353,26 @@ class Car:
             RD = with_points(RD, list(RD.points) + injected, list(RD.displayPoints) + injected)
         except Exception:
           pass
+
+      # Everything the corner radars see behind. displayPoints only: control reads points.
+      surround = getattr(self, "ev6_surround_objects", None)
+      if surround is None:
+        surround = self.ev6_surround_objects = SurroundObjects()
+      try:
+        surround.observe(can_list)
+        if RD is not None and not RD.errors.canError and can_list:
+          behind = []
+          for number, d_rel, y_rel, v_rel in surround.points(can_list[-1][0] / 1e9):
+            pt = structs.RadarData.RadarPoint()
+            pt.trackId = number
+            pt.dRel, pt.yRel, pt.vRel = d_rel, y_rel, v_rel
+            pt.measured = True
+            pt.radarSource = "corner430"
+            behind.append(pt)
+          if behind:
+            RD = with_points(RD, RD.points, list(RD.displayPoints) + behind)
+      except Exception:
+        self.ev6_surround_objects = None
 
     can_rcv_valid = len(can_strs) > 0
 

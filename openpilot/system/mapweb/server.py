@@ -97,7 +97,10 @@ class Snapshot:
       radar = None
     if radar is None:
       out["notes"].append("RADAR OFF")
-    points = [p for p in radar.points if math.isfinite(p.dRel) and math.isfinite(p.yRel)] if radar is not None else []
+    points = []
+    if radar is not None:
+      both = {(str(p.radarSource), p.trackId): p for group in (radar.points, radar.displayPoints) for p in group}
+      points = [p for p in both.values() if math.isfinite(p.dRel) and math.isfinite(p.yRel)]
     leads, rs = [], fresh("radarState")
     if rs is not None:
       leads = [(lead.dRel, lead.yRel) for lead in (rs.leadOne, rs.leadTwo) if lead.present and (lead.radar or lead.modelProb > 0.5)]

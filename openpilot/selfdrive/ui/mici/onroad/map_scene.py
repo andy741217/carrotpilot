@@ -13,6 +13,7 @@ CAR_LENGTH, CAR_WIDTH = 4.6, 1.86
 BEHIND, AHEAD, SIDE = -34.0, 190.0, 150.0
 MOVING = 1.5              # m/s over ground
 TRACK_MEMORY = 1.0        # s a track may drop out and still be known as a vehicle
+SURROUND_IDS = 2100       # first track id of car/surround_objects.py
 MAX_AGE = 0.25            # s radar may be extrapolated
 MAX_ACCURACY = 15.0       # m
 MAX_BEARING_ERROR = 25.0  # degrees
@@ -51,11 +52,14 @@ class VehicleFilter:
     vehicles = [Vehicle(d, lat, "lead", False) for d, lat in leads if math.isfinite(d) and math.isfinite(lat) and 0 < d < AHEAD]
     self.known = {key: t for key, t in self.known.items() if now - t < TRACK_MEMORY}
     returns, tracks = [], []
+    # The object list behind (ids from 2100) also holds the two fused side-lane tracks, which place a car less exactly
+    if any(str(p.radarSource) == "corner430" and p.trackId >= SURROUND_IDS for p in points):
+      points = [p for p in points if not (str(p.radarSource) == "corner430" and p.trackId < SURROUND_IDS)]
     for p in points:
       speed = p.vRel if math.isfinite(p.vRel) else None
       key = (str(p.radarSource), p.trackId)
-      # corner430 is the fused side-lane track, which only ever follows vehicles, also while everyone is stopped
-      if key[0] == "corner430" or (speed is not None and abs(v_ego + speed) > MOVING):
+      # The fused side-lane tracks only ever follow vehicles, also while everyone is stopped
+      if (key[0] == "corner430" and p.trackId < SURROUND_IDS) or (speed is not None and abs(v_ego + speed) > MOVING):
         self.known[key] = now
       elif key in self.known:
         self.known[key] = now

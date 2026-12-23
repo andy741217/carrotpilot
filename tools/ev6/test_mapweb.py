@@ -44,7 +44,7 @@ class TestSnapshot(unittest.TestCase):
     errors = Obj(**dict.fromkeys(server.RADAR_ERRORS, False))
     points = [Obj(radarSource="frontRadar", trackId=1, dRel=20.0, yRel=0.1, vRel=0.0),
               Obj(radarSource="frontRadar", trackId=2, dRel=float("nan"), yRel=0, vRel=0)]
-    out = self.snapshot(Sm(carState=car_state(), radarTracks=Obj(errors=errors, points=points)))
+    out = self.snapshot(Sm(carState=car_state(), radarTracks=Obj(errors=errors, points=points[:1], displayPoints=points)))
     self.assertEqual(out["vehicles"], [[20.0, 0.1, "front", 0]])
 
 

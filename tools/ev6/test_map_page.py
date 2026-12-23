@@ -193,6 +193,10 @@ class TestScene(unittest.TestCase):
     # side-lane tracks behind are cars even when everyone stands still
     vehicles, _ = f.update([track("corner430", 2000, -20, 3.5, 0), track("corner430", 2001, -6, -3.5, 0)], [], 0.0, 0.0, 9.05)
     self.assertEqual([(v.d, v.lat) for v in vehicles], [(-6, -3.5), (-20, 3.5)])
+    # with the object list present the fused tracks would only double its cars, and what never moved is not a car
+    vehicles, returns = f.update([track("corner430", 2000, -8, 3.5, 0), track("corner430", 2100, -10, 3.4, 1), track("corner430", 2101, -12, 0, -8)],
+                                 [], 8.0, 0.0, 9.08)
+    self.assertEqual(([v.d for v in vehicles], len(returns)), ([-10], 1))
     # a lead is always a car and is not doubled by its track
     vehicles, _ = f.update([track("frontRadar", 5, 12, 0, 5)], [(11.5, 0.1)], 0.0, 0.0, 9.1)
     self.assertEqual([v.kind for v in vehicles], ["lead"])
