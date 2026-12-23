@@ -71,6 +71,12 @@ def navigation(started: bool, params: Params, CP: car.CarParams) -> bool:
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
 
+def ev6_servo_learning(started: bool, params: Params, CP: car.CarParams) -> bool:
+  try:
+    return not started and not PC and (params.get("Ev6ServoLearning") or 0) > 0
+  except Exception:  # params library from before the setting existed
+    return False
+
 def livestream(started: bool, params: Params, CP: car.CarParams) -> bool:
   return params.get_bool("IsLiveStreaming")
 
@@ -115,6 +121,8 @@ def and_(*fns):
 procs = [
   PythonProcess("ev6_xy", "openpilot.system.manager.ev6_research.radar_interface",
                 lambda started, params, CP: started and not PC and CP.carFingerprint == "KIA_EV6"),
+  PythonProcess("ev6_servo_learner", "openpilot.selfdrive.controls.ev6_servo_learner",
+                ev6_servo_learning),
   PythonProcess("ev6_radar_log", "openpilot.system.manager.ev6_radar_log",
                 lambda started, params, CP: started and not PC and CP.carFingerprint == "KIA_EV6"),
   DaemonProcess("manage_athenad", "openpilot.system.athena.manage_athenad", "AthenadPid", always_run),

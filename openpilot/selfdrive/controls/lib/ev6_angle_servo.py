@@ -101,8 +101,9 @@ def history_weights(delay, dt):
 
 class AngleServo:
   """Angles in degrees without the sensor offset, torque in -1..1, both left positive."""
-  def __init__(self, dt=0.01):
+  def __init__(self, dt=0.01, stiffness=None):
     self.dt = dt
+    self.stiffness = STIFFNESS if stiffness is None else stiffness  # learned, see ev6_servo_learning.py
     self.targets = np.zeros(2 * BUFFER)  # written twice, so the last BUFFER are always in one piece
     self.position = 0
     self.alpha = dt / (dt + 1 / (2 * math.pi * RATE_CUTOFF_HZ))
@@ -132,7 +133,7 @@ class AngleServo:
 
     gain = interp(speed, GAIN_SPEEDS, GAIN)
     friction = FRICTION_SCALE * interp(speed, SPEEDS, FRICTION) * math.tanh((lead_rate + FRICTION_ERROR * error) / FRICTION_RATE)
-    feedforward = interp(speed, SPEEDS, STIFFNESS) * lead + interp(speed, SPEEDS, VISCOUS) * lead_rate + ROLL * roll + friction
+    feedforward = interp(speed, SPEEDS, self.stiffness) * lead + interp(speed, SPEEDS, VISCOUS) * lead_rate + ROLL * roll + friction
     feedback = gain * (KP * error + KD * (setpoint_rate - self.rate))
     if not freeze and abs(feedforward + feedback + self.integral) < 1.0:
       self.integral = clip(self.integral + gain * KI * error * self.dt, -INTEGRAL_LIMIT, INTEGRAL_LIMIT)

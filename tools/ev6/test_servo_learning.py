@@ -1,0 +1,149 @@
+"""The EV6 angle servo's learning, against a simulated steering whose true values are known."""
+import json
+import math
+from unittest import mock
+
+import numpy as np
+import pytest
+
+from openpilot.selfdrive.controls.lib import ev6_angle_servo as servo
+from openpilot.selfdrive.controls.lib import ev6_servo_learning as learning
+
+
+def drive(speed, stiffness=1.0, friction=1.0, delay=10, seconds=60, seed=0, table=None, amplitude=12.0, push=0.0):
+  """One minute of curves with the servo steering a plant that differs from its tables. Same columns as the learner reads."""
+  rng = np.random.default_rng(seed)
+  s, angle, rate, torques, rows, history = servo.AngleServo(stiffness=table), 0.0, 0.0, [0.0] * (delay + 1), [], []
+  k, c, f = (float(np.interp(speed, servo.SPEEDS, t)) * x for t, x in ((servo.STIFFNESS, stiffness), (servo.VISCOUS, 1.0), (servo.FRICTION, friction)))
+  phase, noise = rng.uniform(0, 6.28, 3), 0.0
+  for i in range(seconds * 100):
+    t = i / 100
+    target = amplitude * (math.sin(0.35 * t + phase[0]) + 0.5 * math.sin(0.9 * t + phase[1])) / 1.2 * min(1, t / 3)
+    history.append(target)
+    s.feed(target)
+    torque, _ = s.update(round(angle, 1), speed, 0.0, 31, False)
+    step = 10 / 384 if speed < 11 else 2 / 330
+    torques.append(float(np.clip(torque, torques[-1] - step, torques[-1] + step)))
+    noise += (rng.normal() * 0.02 - noise) * 0.02
+    for _ in range(4):
+      drag = f * math.tanh(rate / 1.5) / rate if abs(rate) > 1e-6 else f / 1.5
+      rate = (rate + 0.0025 * (torques[-1 - delay] - k * angle + push + noise) / 0.0006) / (1 + 0.0025 * (c + drag) / 0.0006)
+      angle += 0.0025 * rate
+    rows.append((speed, angle, torques[-1], 0.0, 0.0, history[max(0, i - 31)]))
+  return np.array(rows)
+
+
+def learn(band, minutes, state=None, **plant):
+  state = state or learning.new_state()
+  speed = 0.5 * (learning.BANDS[band].low + learning.BANDS[band].high)
+  for i in range(minutes):
+    learning.add_minute(state, f"m{len(state['done'])}", [drive(speed, seed=len(state["done"]) * 7 + i, **plant)], 1)
+  return state
+
+
+@pytest.mark.parametrize("band", [0, 1, 2])
+@pytest.mark.parametrize("truth", [0.8, 1.0, 1.2])
+def test_finds_the_true_stiffness(band, truth):
+  for plant in ({}, {"friction": 1.3}, {"delay": 14}, {"push": 0.02}):
+    scale, problem = learning.estimate(learn(band, 5, stiffness=truth, **plant)["bands"][band]["chunks"])
+    assert problem is None
+    assert abs(scale - truth) < 0.12, plant
+
+
+def test_applies_in_small_steps_and_stops_at_the_limit():
+  state = learn(1, 5, stiffness=1.6)
+  seen = []
+  for i in range(8):
+    learning.step(state)
+    seen.append(state["bands"][1]["scale"])
+    learn(1, 1, state, stiffness=1.6 + 0 * i)
+  assert max(np.diff([1.0, *seen])) <= learning.STEP + 1e-9
+  assert seen[-1] == pytest.approx(1 + learning.LIMIT)
+  assert [state["bands"][i]["scale"] for i in (0, 2)] == [1.0, 1.0]
+
+
+def test_too_little_or_straight_driving_changes_nothing():
+  state = learn(1, 2, stiffness=1.2)
+  assert not learning.step(state) and state["bands"][1]["scale"] == 1.0
+  state = learn(1, 10, stiffness=1.2, amplitude=1.5)
+  assert not learning.step(state) and state["bands"][1]["scale"] == 1.0
+
+
+def test_contradicting_data_changes_nothing():
+  state = learning.new_state()
+  for truth in (0.6, 1.6, 0.6, 1.6, 0.6, 1.6):
+    learn(1, 1, state, stiffness=truth)
+  chunks = state["bands"][1]["chunks"]
+  halves = [chunks[::2], chunks[1::2]]
+  spread = abs(learning.solve(halves[0])[0] - learning.solve(halves[1])[0])
+  assert spread > learning.MAX_SPREAD
+  # whichever way the halves are drawn, one application can move by one step at most
+  learning.step(state)
+  assert abs(state["bands"][1]["scale"] - 1) <= learning.STEP + 1e-9
+
+
+def test_follows_a_change_of_the_car():
+  state = learn(1, 6, stiffness=1.2)
+  for _ in range(4):
+    learning.step(state)
+    learn(1, 1, state, stiffness=1.2)
+  assert state["bands"][1]["scale"] > 1.1
+  for _ in range(16):
+    learn(1, 1, state, stiffness=0.9)
+    learning.step(state)
+  assert state["bands"][1]["scale"] < 1.0
+
+
+def test_learned_table_steers_better():
+  for speed, truth in ((8.0, 1.25), (14.0, 0.75), (21.0, 1.25)):
+    table = [k * truth for k in servo.STIFFNESS]
+    error = [np.sqrt(np.mean((s[500:, 5] - s[500:, 1]) ** 2)) for s in (drive(speed, truth), drive(speed, truth, table=table))]
+    assert error[1] < error[0]
+
+
+def test_extremes_of_the_learned_range_stay_steady():
+  for scale in (1 - learning.LIMIT, 1 + learning.LIMIT):
+    table = [k * scale for k in servo.STIFFNESS]
+    for speed in (5.0, 9.5, 14.0, 18.5, 23.3):
+      for plant in ({}, {"stiffness": 1.3}, {"stiffness": 0.7}, {"delay": 16, "friction": 0.6}):
+        s = drive(speed, table=table, seconds=25, amplitude=0.0, push=0.05, **plant)
+        assert np.ptp(s[-600:, 1]) < 0.5, (scale, speed, plant)
+
+
+def test_only_a_sound_file_is_used(tmp_path):
+  class Params:
+    def __init__(self, value):
+      self.value = value
+
+    def get(self, key):
+      assert key == learning.PARAM
+      return self.value
+
+  path = tmp_path / "state.json"
+  state = learning.new_state()
+  state["bands"][1]["scale"] = 1.1
+  path.write_text(json.dumps(state))
+  used = learning.learned_stiffness(Params(learning.APPLY), str(path))
+  assert used[3] == pytest.approx(servo.STIFFNESS[3] * 1.1) and used[0] == servo.STIFFNESS[0] and used[-2:] == servo.STIFFNESS[-2:]
+  for mode in (None, learning.OFF, learning.LEARN_ONLY):
+    assert learning.learned_stiffness(Params(mode), str(path)) == servo.STIFFNESS
+
+  broken = []
+  for value in (3.0, float("nan"), "1.1", None):
+    state["bands"][1]["scale"] = value
+    broken.append(json.dumps(state))
+  for text in (*broken, "", "{", "[]", "null", "{}"):
+    path.write_text(text)
+    assert learning.learned_stiffness(Params(learning.APPLY), str(path)) == servo.STIFFNESS, text
+  state["bands"][1]["scale"] = 1.1
+  path.write_text(json.dumps(state))
+  with mock.patch.object(servo, "FRICTION", [0.0] * len(servo.FRICTION)):  # learned for other tables
+    assert learning.learned_stiffness(Params(learning.APPLY), str(path)) == servo.STIFFNESS
+
+
+def test_data_is_limited_and_empty_input_is_fine():
+  state = learn(1, 14, stiffness=1.0)
+  assert sum(c["seconds"] for c in state["bands"][1]["chunks"]) < learning.KEEP_SECONDS + 60
+  for odd in ([], [np.zeros((10, 6))], [np.full((500, 6), np.nan)]):
+    learning.add_minute(state, "x", odd, None)
+  assert learning.valid(state)
