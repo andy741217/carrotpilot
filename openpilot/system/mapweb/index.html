@@ -57,7 +57,8 @@ function poly(points,fill){g.beginPath();for(let i=0;i<points.length;i++)i?g.lin
 
 function car(d,lat,s,flip){
   const half=WID/2,sill=.25,belt=.92,roof=1.48,cab=flip?[1,1.85,3.45,4.05]:[.55,1.15,2.75,3.6],inner=half*.82,d1=d+LEN,[c0,c1,c2,c3]=cab.map(c=>d+c);
-  const side=Math.abs(lat)<half?0:lat<0?1:-1,near=lat+side*half,f=(name,...p)=>poly(p.map(q=>pt(...q)),s[name]);
+  const side=Math.abs(lat)<half?0:lat<0?1:-1,near=lat+side*half,k=mapbox?SMALL:1,mid=d+LEN/2;
+  const f=(name,...p)=>poly(p.map(([a,b,h=0])=>pt(mid+(a-mid)*k,lat+(b-lat)*k,h*k)),s[name]);
   f("shadow",[d-.25,lat+half+.2],[d1+.25,lat+half+.2],[d1+.25,lat-half-.2],[d-.25,lat-half-.2]);
   if(side)f("side",[d,near,sill],[d1,near,sill],[d1,near,belt*.85],[c3,near,belt],[d,near,belt]);
   f("rear",[d,lat+half,sill],[d,lat-half,sill],[d,lat-half,belt],[d,lat+half,belt]);
@@ -119,7 +120,7 @@ function draw(now){
   if(!state||!state.live||stale)return;
   if(!mapbox)drawRoads();else if(map&&view&&view[5]==="geo")moveMap();
   state.blind.forEach((on,i)=>{if(on){const s=i?-1:1;poly([pt(-14,s*1.4),pt(2,s*1.4),pt(2,s*4.7),pt(-14,s*4.7)],"rgba(226,60,60,.5)")}});
-  if(state.path)band(state.path,1.7,state.engaged?"rgba(52,190,104,.42)":"rgba(150,160,172,.24)");
+  if(state.path)band(state.path,mapbox?1.7*SMALL:1.7,state.engaged?"rgba(52,190,104,.42)":"rgba(150,160,172,.24)");
   for(const[edge,curve]of state.lines)band(curve,edge?.18:.14,edge?"#78828e":"#e8eef6");
   g.fillStyle="rgba(86,150,190,.65)";
   for(const[d,lat]of state.returns){const p=pt(d,lat);g.beginPath();g.arc(p[0],p[1],2.5,0,7);g.fill()}
@@ -127,7 +128,7 @@ function draw(now){
   for(const v of cars.slice().sort((a,b)=>b.d-a.d)){
     if(!ego&&v.d<-LEN){car(-LEN,0,EGO);ego=true}
     car(v.d,v.lat,v.on?ONCOMING:BASE,v.on);
-    const p=pt(v.d+LEN/2,v.lat,1.5);g.fillStyle=DOTS[v.kind];g.beginPath();g.arc(p[0],p[1],Math.max(2.5,focal*.006),0,7);g.fill();
+    const p=pt(v.d+LEN/2,v.lat,mapbox?1.5*SMALL:1.5);g.fillStyle=DOTS[v.kind];g.beginPath();g.arc(p[0],p[1],mapbox?Math.max(2,focal*.004*DIST*SIN/UP):Math.max(2.5,focal*.006),0,7);g.fill();
   }
   if(!ego)car(-LEN,0,EGO);
 }
@@ -138,7 +139,6 @@ function accept(m){
   if(pending&&m.pose&&m.pose[5]===pending.id){
     if(!mapbox&&view&&target){const old=ahead(target,0),dx=view[0]-old[0],dy=view[1]-old[1];view=[m.pose[0]+(Math.hypot(dx,dy)<15?dx:0),m.pose[1]+(Math.hypot(dx,dy)<15?dy:0),view[2],m.pose[3],view[4],m.pose[5]]}
     roads=pending;pending=null;
-    if(mapbox)layRoads(m.pose);
   }
   target=pose;
   const left=cars,next=[];
@@ -154,8 +154,8 @@ function accept(m){
 }
 
 // ---- Mapbox, used instead of the offline map when a token is set ----
-const VERSION="v3.37.1",EARTH=6378137,RAD=Math.PI/180;
-let map=null,mapbox=false,note="",geo=null,origin=null,surface=null,night=false;
+const SMALL=.7,VERSION="v3.37.1",EARTH=6378137,RAD=Math.PI/180;
+let map=null,mapbox=false,note="",geo=null,origin=null;
 
 // Position as metres from the first one, in the form of a pose, so that the smoothing works for both maps
 function local([lat,lon,bearing,speed,shift]){
@@ -165,17 +165,6 @@ function local([lat,lon,bearing,speed,shift]){
 function lngLat(d,lat){
   const[x,y,b,,shift]=view,f=d+BUMPER,l=lat-shift,s=Math.sin(b),c=Math.cos(b);
   return[origin[1]+(x+s*f-c*l)/(RAD*EARTH*Math.cos(origin[0]*RAD)),origin[0]+(y+c*f+s*l)/(RAD*EARTH)];
-}
-// Mapbox draws roads as lines of a fixed thickness, too narrow for cars in their true size. The offline map's roads
-// have a width in metres, so they go on top. Its zero point follows from the car's place on both maps.
-function layRoads(pose){
-  if(!roads||!pose||pose[5]!==roads.id||!geo)return;
-  const degree=RAD*EARTH,lat0=geo[0]-pose[1]/degree,lon0=geo[1]-pose[0]/(degree*Math.cos(lat0*RAD)),east=degree*Math.cos(lat0*RAD);
-  const at=(e,i)=>[lon0+e[i]/east,lat0+e[i+1]/degree];
-  surface={type:"FeatureCollection",features:roads.roads.map(([l,r])=>{
-    const ring=[];for(let i=0;i<l.length;i+=2)ring.push(at(l,i));for(let i=r.length-2;i>=0;i-=2)ring.push(at(r,i));ring.push(ring[0]);
-    return{type:"Feature",properties:{},geometry:{type:"Polygon",coordinates:[ring]}}})};
-  const s=map&&map.getSource("surface");if(s)s.setData(surface);
 }
 function moveMap(){
   const wide=W>H,scale=wide?Math.min(H*1.5,W*.95):W*1.75,center=lngLat(LOOK,0);
@@ -189,15 +178,11 @@ async function openMapbox(token){
     const base="https://api.mapbox.com/mapbox-gl-js/"+VERSION+"/mapbox-gl.";
     await Promise.all([add("link",{rel:"stylesheet",href:base+"css"}),add("script",{src:base+"js"})]);
     mapboxgl.accessToken=token;
-    const hour=new Date().getHours(),light=(night=hour<6||hour>=18)?"night":"day";
-    map=new mapboxgl.Map({container:"map",style:"mapbox://styles/mapbox/standard",config:{basemap:{lightPreset:light,showPointOfInterestLabels:false,showTransitLabels:false,show3dTrees:false}},
+    const hour=new Date().getHours(),light=hour<6||hour>=18?"night":"day";
+    map=new mapboxgl.Map({container:"map",style:"mapbox://styles/mapbox/standard",config:{basemap:{lightPreset:light,showPointOfInterestLabels:false,showTransitLabels:false}},
       language:"zh-Hant",interactive:false,maxPitch:85,center:[121,23.7],zoom:16,pitch:55,fadeDuration:0});
   }catch(e){note="Mapbox 載入失敗，請確認手機網路後重新整理";return}
   map.on("style.load",()=>{
-    map.addSource("surface",{type:"geojson",data:surface||{type:"FeatureCollection",features:[]},tolerance:0});
-    // Curbs first, then every surface, so junctions merge into one shape
-    map.addLayer({id:"curbs",type:"line",source:"surface",slot:"middle",layout:{"line-join":"round"},paint:{"line-color":night?"#6b7684":"#7d8798","line-width":4,"line-emissive-strength":1}});
-    map.addLayer({id:"surface",type:"fill",source:"surface",slot:"middle",paint:{"fill-color":night?"#343c47":"#a7b0c0","fill-antialias":false,"fill-emissive-strength":1}});
     map.addSource("traffic",{type:"vector",url:"mapbox://mapbox.mapbox-traffic-v1"});
     map.addLayer({id:"traffic",type:"line",source:"traffic","source-layer":"traffic",slot:"middle",layout:{"line-join":"round","line-cap":"round"},
       filter:["match",["get","congestion"],["moderate","heavy","severe"],true,false],
