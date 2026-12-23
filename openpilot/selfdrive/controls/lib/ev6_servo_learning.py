@@ -1,7 +1,7 @@
 """What the EV6 angle servo learns from its own drives: how much torque holds the steering in a curve, per speed range.
 
 Only the stiffness table is scaled. It is feedforward, so a wrong value costs accuracy in curves and is corrected by the
-feedback, but it cannot make the servo loop unstable. The change is limited to a quarter, applied in steps between drives.
+feedback, but it cannot make the servo loop unstable. The change is limited to a quarter and only made between drives.
 
 Straight driving says nothing about stiffness, so only time in curves counts. On highways the wheel turns by about a
 degree, too little to learn from, so nothing is learned above 88 km/h.
@@ -43,7 +43,6 @@ KEEP_SECONDS = 300.0          # of curves, the newest
 MAX_CHUNKS = 150
 MAX_SPREAD = 0.15             # both halves of the data have to agree this well
 LIMIT = 0.25                  # largest change of the table
-STEP = 0.05                   # largest change from one drive to the next
 
 # Unknowns: scale of stiffness, friction and viscous table, scale of roll, torque per driver torque, offset
 PRIOR = np.array([1.0, 1.0, 1.0, 1.0, -0.1, 0.0])
@@ -174,7 +173,7 @@ def add_minute(state, name, pieces, mode):
 
 
 def step(state):
-  """Once after a drive with new data: move each range one step towards what its data says."""
+  """Once after a drive with new data: each range takes over what its data says, if the data is good enough."""
   changed = False
   for store in state["bands"]:
     if not store.pop("new", False):
@@ -182,10 +181,9 @@ def step(state):
     scale, problem = estimate(store["chunks"])
     if problem is not None:
       continue
-    target = min(max(scale, 1 - LIMIT), 1 + LIMIT)
-    moved = store["scale"] + min(max(target - store["scale"], -STEP), STEP)
-    changed |= moved != store["scale"]
-    store["scale"] = float(moved)
+    scale = float(min(max(scale, 1 - LIMIT), 1 + LIMIT))
+    changed |= scale != store["scale"]
+    store["scale"] = scale
   return changed
 
 
@@ -204,6 +202,8 @@ def status(state):
     seconds = sum(c["seconds"] for c in store["chunks"])
     _, problem = estimate(store["chunks"])
     note = f"彎道 {seconds:.0f}/{NEED_SECONDS:.0f} 秒" if seconds < NEED_SECONDS else problem or f"{100 * (store['scale'] - 1):+.0f}%"
+    if abs(store["scale"] - 1) > LIMIT - 1e-6:
+      note += " (到上限)"
     parts.append(f"{band.name}速 {note}")
   return " | ".join(parts)
 

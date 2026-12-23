@@ -168,7 +168,7 @@ def main():
     return
 
   os.nice(19)
-  time.sleep(1.5 * SETTLE)  # the last minute has to be complete, so that one drive is one batch and one step
+  time.sleep(1.5 * SETTLE)  # the last minute has to be complete, so that one drive is one batch
   while True:
     try:
       if params.get(learning.PARAM) in (learning.LEARN_ONLY, learning.APPLY):

@@ -50,16 +50,30 @@ def test_finds_the_true_stiffness(band, truth):
     assert abs(scale - truth) < 0.12, plant
 
 
-def test_applies_in_small_steps_and_stops_at_the_limit():
-  state = learn(1, 5, stiffness=1.6)
-  seen = []
-  for i in range(8):
+def test_takes_over_the_learned_value_at_once():
+  state = learn(1, 5, stiffness=1.18)
+  assert learning.step(state)
+  assert abs(state["bands"][1]["scale"] - 1.18) < 0.08
+  assert [state["bands"][i]["scale"] for i in (0, 2)] == [1.0, 1.0]
+  assert not learning.step(state)  # nothing new, nothing changes
+
+
+def test_stops_at_the_limit():
+  for truth, end in ((1.6, 1 + learning.LIMIT), (0.5, 1 - learning.LIMIT)):
+    state = learn(1, 6, stiffness=truth)
+    learning.step(state)
+    assert state["bands"][1]["scale"] == pytest.approx(end)
+    assert "到上限" in learning.status(state)
+
+
+def test_settles():
+  """One more drive after another in an unchanged car hardly moves the result."""
+  state, seen = learn(1, 6, stiffness=1.15), []
+  for _ in range(8):
+    learn(1, 2, state, stiffness=1.15)
     learning.step(state)
     seen.append(state["bands"][1]["scale"])
-    learn(1, 1, state, stiffness=1.6 + 0 * i)
-  assert max(np.diff([1.0, *seen])) <= learning.STEP + 1e-9
-  assert seen[-1] == pytest.approx(1 + learning.LIMIT)
-  assert [state["bands"][i]["scale"] for i in (0, 2)] == [1.0, 1.0]
+  assert max(seen) - min(seen) < 0.05
 
 
 def test_too_little_or_straight_driving_changes_nothing():
@@ -70,25 +84,19 @@ def test_too_little_or_straight_driving_changes_nothing():
 
 
 def test_contradicting_data_changes_nothing():
+  chunks = [learn(1, 1, stiffness=truth)["bands"][1]["chunks"][0] | {"seconds": seconds}
+            for truth, seconds in ((0.6, 50.0), (1.6, 49.0), (1.6, 48.0), (0.6, 47.0), (0.6, 46.0), (1.6, 45.0))]
   state = learning.new_state()
-  for truth in (0.6, 1.6, 0.6, 1.6, 0.6, 1.6):
-    learn(1, 1, state, stiffness=truth)
-  chunks = state["bands"][1]["chunks"]
-  halves = [chunks[::2], chunks[1::2]]
-  spread = abs(learning.solve(halves[0])[0] - learning.solve(halves[1])[0])
-  assert spread > learning.MAX_SPREAD
-  # whichever way the halves are drawn, one application can move by one step at most
-  learning.step(state)
-  assert abs(state["bands"][1]["scale"] - 1) <= learning.STEP + 1e-9
+  state["bands"][1] = {"chunks": chunks, "scale": 1.0, "new": True}
+  assert learning.estimate(chunks)[1] is not None
+  assert not learning.step(state) and state["bands"][1]["scale"] == 1.0
 
 
 def test_follows_a_change_of_the_car():
   state = learn(1, 6, stiffness=1.2)
-  for _ in range(4):
-    learning.step(state)
-    learn(1, 1, state, stiffness=1.2)
+  learning.step(state)
   assert state["bands"][1]["scale"] > 1.1
-  for _ in range(16):
+  for _ in range(10):
     learn(1, 1, state, stiffness=0.9)
     learning.step(state)
   assert state["bands"][1]["scale"] < 1.0

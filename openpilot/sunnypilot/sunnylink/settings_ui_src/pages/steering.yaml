@@ -251,7 +251,7 @@ sections:
   - key: Ev6ServoLearning
     widget: multiple_button
     title: 自動學習 (Self-Learning)
-    description: 熄火後分析行車紀錄，學習低、中、高速（88 以下）過彎需要的力道。每段累積 60 秒彎道才套用，每次最多改 5%，總共最多 25%。
+    description: 熄火後分析行車紀錄，學習低、中、高速（88 以下）過彎需要的力道。每段累積 60 秒彎道、資料合格就直接套用，下次發動生效，最多改 25%。
     options:
     - value: 0
       label: 關
