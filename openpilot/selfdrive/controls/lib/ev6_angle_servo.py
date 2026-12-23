@@ -3,10 +3,8 @@
 The 2022 EV6 EPS only takes torque, so the angle loop runs here: the model's curvature becomes a steering angle, and this
 turns the angle into torque with a measured model of the EPS (stiffness, viscous and dry friction) plus feedback.
 
-Identified and tuned on 11 minutes of hands-off driving at 3 to 20 m/s, extended to standstill and to 23.5 m/s with
-fits of more drives, half of the segments for tuning and half for
-checking. In simulation over six assumed plants (50 to 180 ms delay) the angle error drops about a quarter against
-LatControlTorque. Not yet proven on the road, so it is off unless the switch file exists.
+Identified and tuned on hands-off driving, from standstill to 85 km/h with measured values, above that in simulation only.
+It is off unless the switch file exists.
 """
 import functools
 import math
@@ -15,24 +13,27 @@ import os
 import numpy as np
 
 SWITCH = "/data/ev6_angle_servo"
+ONLY_TO_85 = "/data/ev6_servo_85"  # exists: the original controller steers from 85 km/h on
 
-# From 15 m/s on measured on the device over many drives (tools/ev6/steer_fit.py), with curves up to 14 degrees
-SPEEDS = [4.0, 6.5, 9.5, 12.5, 15.5, 18.5, 21.0, 23.3]
-STIFFNESS = [0.0026, 0.0051, 0.0061, 0.0152, 0.0170, 0.0193, 0.0211, 0.0263]   # torque per degree
-VISCOUS = [0.0025, 0.0039, 0.0040, 0.0069, 0.0066, 0.0060, 0.0040, 0.0040]     # torque per degree/s
-FRICTION = [0.025, 0.039, 0.049, 0.047, 0.0405, 0.035, 0.040, 0.045]           # torque
+# From 15 m/s on measured on the device over many drives (tools/ev6/steer_fit.py), with curves up to 14 degrees.
+# On highways the angle stays within about a degree, too little to measure stiffness. The last two columns are chosen in a simulation of
+# model, car and EPS that reproduces the wobble measured at 107 and 115 km/h with and without damping: as steady as the original controller
+SPEEDS = [4.0, 6.5, 9.5, 12.5, 15.5, 18.5, 21.0, 23.3, 26.5, 30.0]
+STIFFNESS = [0.0026, 0.0051, 0.0061, 0.0152, 0.0170, 0.0193, 0.0211, 0.0263, 0.036, 0.045]   # torque per degree
+VISCOUS = [0.0025, 0.0039, 0.0040, 0.0069, 0.0066, 0.0060, 0.0040, 0.0040, 0.0040, 0.0040]     # torque per degree/s
+FRICTION = [0.025, 0.039, 0.049, 0.047, 0.0405, 0.035, 0.040, 0.045, 0.050, 0.055]           # torque
 ROLL = 2.0                                                                     # torque per rad
 
 KP, KD, KI = 0.036, 0.0008, 0.02   # torque per degree, per degree/s, per degree*s
-GAIN_SPEEDS, GAIN = [4.0, 8.0, 14.0, 19.0, 23.0], [0.7, 1.0, 1.3, 1.15, 0.95]  # above 1.2 it hunts at speed if the EPS is slow
+GAIN_SPEEDS, GAIN = [4.0, 8.0, 14.0, 19.0, 23.0, 28.0], [0.7, 1.0, 1.3, 1.15, 0.95, 1.05]  # above 1.2 it hunts at speed if the EPS is slow
 MAX_TARGET_RATE = 100.0            # degree/s, a guard against a jumping target while creeping
 FRICTION_SCALE, FRICTION_RATE, FRICTION_ERROR = 0.75, 4.5, 6.0
 ACTUATOR_FRAMES = 12               # torque leads the angle by this much
 RATE_CUTOFF_HZ = 7.0
 INTEGRAL_LIMIT = 0.25
 
-# Above the speeds in the data the original controller keeps steering. Below 4 m/s the values of 4 m/s fit as well
-BLEND_SPEEDS, BLEND = [23.5, 25.0], [1.0, 0.0]
+# The original controller takes over from 125 to 130 km/h. Below 4 m/s the values of 4 m/s fit as well
+BLEND_SPEEDS, BLEND_SPEEDS_85, BLEND = [34.7, 36.1], [23.5, 25.0], [1.0, 0.0]
 
 WINDOW = np.convolve(np.ones(15), np.ones(15))
 WINDOW /= WINDOW.sum()
@@ -42,6 +43,10 @@ BUFFER = 160
 
 def enabled():
   return os.path.exists(SWITCH)
+
+
+def blend_speeds():
+  return BLEND_SPEEDS_85 if os.path.exists(ONLY_TO_85) else BLEND_SPEEDS
 
 
 def interp(x, xs, ys):
@@ -54,8 +59,8 @@ def interp(x, xs, ys):
   return ys[-1]
 
 
-def weight(speed):
-  return interp(speed, BLEND_SPEEDS, BLEND)
+def weight(speed, speeds=BLEND_SPEEDS):
+  return interp(speed, speeds, BLEND)
 
 
 def clip(x, low, high):

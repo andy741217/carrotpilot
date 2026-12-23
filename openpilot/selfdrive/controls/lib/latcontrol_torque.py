@@ -148,6 +148,7 @@ class LatControlTorque(LatControl):
 
     self.smooth_setpoint = is_ev6_harness(CP)
     self.angle_servo = ev6_angle_servo.AngleServo(dt) if is_ev6_harness(CP) and ev6_angle_servo.enabled() else None
+    self.servo_blend_speeds = ev6_angle_servo.blend_speeds()
 
     self.highway_damping = ev6_highway_damping.HighwayDamping(dt) if is_ev6_harness(CP) and ev6_highway_damping.enabled() else None
 
@@ -224,7 +225,7 @@ class LatControlTorque(LatControl):
       if self.angle_servo is not None:
         freeze_servo = steer_limited_by_safety or CS.steeringPressed or CS.vEgo < 4
         servo_torque, _ = self.angle_servo.update(CS.steeringAngleDeg - params.angleOffsetDeg, CS.vEgo, params.roll, delay_frames, freeze_servo)
-        servo_weight = ev6_angle_servo.weight(CS.vEgo)
+        servo_weight = ev6_angle_servo.weight(CS.vEgo, self.servo_blend_speeds)
         output_torque = (1.0 - servo_weight) * output_torque - servo_weight * servo_torque
 
       pid_log.active = True
