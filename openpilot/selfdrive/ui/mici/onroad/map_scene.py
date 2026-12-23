@@ -100,7 +100,8 @@ class RoadPlacer:
   def __init__(self):
     self.shift = 0.0
 
-  def place(self, roads, pose, dt) -> RoadFrame:
+  def place(self, roads, pose, dt, lanes=None) -> RoadFrame:
+    """lanes: lateral positions of the outermost (left, right) lane lines the camera sees, which must lie on the road."""
     lat, lon, bearing = pose
     degree = math.radians(1) * EARTH
     east, north = (lon - roads.lon) * degree * math.cos(math.radians(roads.lat)), (lat - roads.lat) * degree
@@ -108,7 +109,7 @@ class RoadPlacer:
     rotate = np.array([[s, -c], [c, s]])  # east, north -> forward, left
     origin = np.array([east, north])
     center = (roads.center - origin) @ rotate
-    self.shift += (self._offset(center, roads.half, roads.spans) - self.shift) * min(1.0, dt / 1.5)
+    self.shift += (self._offset(center, roads.half, roads.spans, lanes) - self.shift) * min(1.0, dt / 1.5)
     move = np.array([-GPS_TO_BUMPER, self.shift])
     left, right = (roads.left - origin) @ rotate + move, (roads.right - origin) @ rotate + move
     d = center[:, 0]
@@ -125,7 +126,7 @@ class RoadPlacer:
     return RoadFrame(left, right, runs)
 
   @staticmethod
-  def _offset(center, half, spans) -> float:
+  def _offset(center, half, spans, lanes=None) -> float:
     """Smallest lateral move that puts the car inside the nearest road running its way."""
     best = None
     for a, b in spans:
@@ -137,7 +138,12 @@ class RoadPlacer:
           continue
         y = y0 + (y1 - y0) * -d0 / (d1 - d0)
         room = max(half[a] - CAR_WIDTH / 2 - 0.4, 0.0)
-        move = 0.0 if abs(y) <= room else -math.copysign(abs(y) - room, y)
+        low, high = -room, room
+        if lanes is not None:
+          low, high = max(low, lanes[0] - half[a]), min(high, lanes[1] + half[a])
+          if low > high:  # wider than the map's road
+            low = high = min(max((low + high) / 2, -room), room)
+        move = min(max(y, low), high) - y
         if abs(move) < 12 and (best is None or abs(move) < abs(best)):
           best = move
     return best or 0.0

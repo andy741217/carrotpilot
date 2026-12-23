@@ -83,7 +83,8 @@ class TestTiles(unittest.TestCase):
 
   def test_both_formats(self):
     ways = [(4, 5, [(0, -100), (0, 100)]), (0, 5, [(-50, 20), (50, 20)]), (2, 7, [(5000, 0), (5100, 0)])]
-    for extra, unknown in (("", 1), (NEWER, 2)):  # one way, no lane count
+    # one way without a lane count
+    for extra, unknown, shoulder in (("", 1, tiles.MINOR_SHOULDER), (NEWER, 2, tiles.SHOULDER)):
       with tempfile.TemporaryDirectory() as root:
         write_tile(Path(root), extra, ways)
         loader = tiles.RoadLoader(Path(root))
@@ -91,10 +92,10 @@ class TestTiles(unittest.TestCase):
         self.assertEqual(loader.status, "OK")
         self.assertEqual(len(loader.roads.spans), 2)  # the third road is out of range
         a, _ = loader.roads.spans[0]
-        self.assertAlmostEqual(loader.roads.half[a], 4 * tiles.LANE / 2 + 0.4)
+        self.assertAlmostEqual(loader.roads.half[a], 4 * tiles.LANE / 2 + shoulder)
         np.testing.assert_allclose(loader.roads.center[a], (0, -100 - tiles.OVERLAP), atol=0.01)
         a, _ = loader.roads.spans[1]
-        self.assertAlmostEqual(loader.roads.half[a], unknown * tiles.LANE / 2 + 0.4)
+        self.assertAlmostEqual(loader.roads.half[a], unknown * tiles.LANE / 2 + shoulder)
 
   def test_missing_and_damaged(self):
     with tempfile.TemporaryDirectory() as root:
@@ -110,7 +111,7 @@ class TestTiles(unittest.TestCase):
 
 
 class TestScene(unittest.TestCase):
-  def place(self, east, heading=0.0, seconds=20):
+  def place(self, east, heading=0.0, seconds=20, lanes=None):
     with tempfile.TemporaryDirectory() as root:
       write_tile(Path(root), "", [(2, 0, [(0, -100), (0, 100)])])
       loader = tiles.RoadLoader(Path(root))
@@ -119,7 +120,7 @@ class TestScene(unittest.TestCase):
     pose = scene.road_pose(gps(latitude=lat, longitude=lon, bearingDeg=heading), 0)
     placer = scene.RoadPlacer()
     for _ in range(seconds * 20):
-      frame = placer.place(loader.roads, pose, 0.05)
+      frame = placer.place(loader.roads, pose, 0.05, lanes)
     a, b = frame.runs[0]
     return (frame.left[a:b] + frame.right[a:b]) / 2
 
@@ -134,6 +135,13 @@ class TestScene(unittest.TestCase):
   def test_eased_onto_road_but_never_far(self):
     self.assertLess(abs(self.place(8.0)[:, 1].mean()), 3.0)
     self.assertAlmostEqual(self.place(40.0)[:, 1].mean(), 40.0, delta=0.1)
+
+  def test_lane_lines_lie_on_road(self):
+    # 2 m left of the center line with a whole lane further left: the road has to reach it
+    half = 2 * tiles.LANE / 2 + tiles.MINOR_SHOULDER
+    self.assertAlmostEqual(self.place(-2.0)[:, 1].mean(), -2.0, delta=0.1)
+    self.assertAlmostEqual(self.place(-2.0, lanes=(4.9, -1.6))[:, 1].mean(), 4.9 - half, delta=0.1)
+    self.assertAlmostEqual(self.place(-1.0, lanes=(1.6, -1.6))[:, 1].mean(), -1.0, delta=0.1)
 
   def test_pose(self):
     self.assertIsNone(scene.road_pose(gps(horizontalAccuracy=40), 0))

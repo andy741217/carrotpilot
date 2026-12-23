@@ -23,6 +23,8 @@ LANE = 3.2
 # mapd's HighwayClass order. Older tiles do not carry a class.
 CLASS_LANES = {1: 4, 2: 1, 3: 4, 4: 1, 5: 4, 6: 1, 7: 3, 8: 1, 9: 2, 10: 1, 11: 2, 12: 2, 13: 1}
 ONE_WAY_LANES = {1: 3, 3: 2, 5: 2, 7: 2}  # one carriageway of a divided road, otherwise a single lane
+SHOULDER = 1.8  # m beyond the lanes on each side. Tainan main roads: model road edges about 5 m from the center of 2 lanes
+MINOR_SHOULDER = 0.4
 OVERLAP = 1.5  # m each road runs past its ends, closing the wedge where two meet at an angle
 
 
@@ -163,7 +165,7 @@ def gather(tiles, lat: float, lon: float, radius: float = RADIUS) -> Roads:
         continue
       seen.add(key)
       guess = ONE_WAY_LANES.get(kind, 1) if one_way else CLASS_LANES.get(kind, 2)
-      width = (min(lanes, 8) or guess) * LANE / 2 + 0.4
+      width = (min(lanes, 8) or guess) * LANE / 2 + (SHOULDER if 1 <= kind <= 9 else MINOR_SHOULDER)
       points = np.column_stack(((nodes[:, 1] - lon) * east, (nodes[:, 0] - lat) * north))
       if not (np.abs(points) < 1e5).all():  # damaged: also catches NaN
         continue

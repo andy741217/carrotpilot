@@ -50,6 +50,7 @@ class MapPage:
     self.camera_to_bumper = camera_to_bumper
     self.curves = []
     self.path = None
+    self.lanes = None
     self._last = 0.0
     self._ramps = {"curb": fade(CURB), "road": fade(ROAD)}
 
@@ -63,6 +64,9 @@ class MapPage:
   def set_model(self, model):
     """Call when modelV2 updates."""
     self.curves = []
+    # Outermost lane lines just ahead. They keep the map from sliding under the neighbouring lane
+    near = [-float(np.interp(8.0, lane.x, lane.y)) for lane, prob in zip(model.laneLines, model.laneLineProbs, strict=False) if prob >= 0.5 and len(lane.x)]
+    self.lanes = (max(near), min(near)) if len(near) > 1 else None
     lines = [(lane, 0.14, (232, 238, 246)) for lane, prob in zip(model.laneLines, model.laneLineProbs, strict=False) if prob >= 0.5]
     lines += [(edge, 0.18, (120, 130, 142)) for edge, std in zip(model.roadEdges, model.roadEdgeStds, strict=False) if std < 1.0]
     for line, width, color in lines:
@@ -78,7 +82,7 @@ class MapPage:
     camera = scene.Camera(rect.x, rect.y, rect.width, rect.height)
     rl.draw_rectangle_rec(rect, rl.Color(*BACKGROUND, 255))
 
-    status = self._draw_roads(camera, rect, gps, gps_age, dt)
+    status = self._draw_roads(camera, rect, gps, gps_age, dt, model_ok)
     self._draw_rings(camera)
     self._draw_blind(camera, blind)
     if model_ok:
@@ -110,7 +114,7 @@ class MapPage:
       self._car(camera, -scene.CAR_LENGTH, 0.0, EGO)
     self._draw_hud(rect, speed, set_speed, metric, engaged, status, points is None)
 
-  def _draw_roads(self, camera, rect, gps, age, dt):
+  def _draw_roads(self, camera, rect, gps, age, dt, model_ok):
     pose = scene.road_pose(gps, age) if gps is not None else None
     if pose is None:
       return "NO GPS"
@@ -118,7 +122,7 @@ class MapPage:
     roads = self.loader.roads
     if roads is None:
       return "MAP LOADING" if self.loader.status in ("WAIT", "OK") else f"MAP {self.loader.status}"
-    frame = self.placer.place(roads, pose, dt)
+    frame = self.placer.place(roads, pose, dt, self.lanes if model_ok else None)
     if not frame.runs:
       return ""
     # Curbs first, then every surface, so junctions merge into one shape
