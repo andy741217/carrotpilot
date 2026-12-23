@@ -696,7 +696,8 @@ class SelfdriveD:
 
 
 def main():
-  config_realtime_process(4, Priority.CTRL_HIGH)
+  # core 4 was full with card and controlsd (99% on the EV6), which let messages come late. Core 6 is almost idle
+  config_realtime_process(6, Priority.CTRL_HIGH)
   s = SelfdriveD()
   s.run()
 

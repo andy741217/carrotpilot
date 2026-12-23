@@ -7,10 +7,8 @@ target breaks the circle. The change to the target is bounded, so curves and lar
 import math
 import os
 
-import numpy as np
-
 OFF_SWITCH = "/data/ev6_no_highway_damping"
-SPEEDS, KEEP = [25.0, 28.0], [1.0, 0.45]  # m/s, share of small quick swings that is kept
+START, FULL, KEEP = 25.0, 28.0, 0.45     # m/s, m/s, share of small quick swings kept from FULL on
 CORNER_HZ = 0.25
 MAX_SWING = 0.25                          # m/s^2, swings beyond this pass unchanged
 
@@ -29,8 +27,8 @@ class HighwayDamping:
       self.slow = curvature
       return curvature
     self.slow += (curvature - self.slow) * self.alpha
-    keep = float(np.interp(speed, SPEEDS, KEEP))
-    if keep >= 1.0:
+    if speed <= START:
       return curvature
+    keep = 1.0 - (1.0 - KEEP) * min(1.0, (speed - START) / (FULL - START))
     limit = MAX_SWING / speed ** 2
-    return curvature - (1.0 - keep) * float(np.clip(curvature - self.slow, -limit, limit))
+    return curvature - (1.0 - keep) * min(max(curvature - self.slow, -limit), limit)

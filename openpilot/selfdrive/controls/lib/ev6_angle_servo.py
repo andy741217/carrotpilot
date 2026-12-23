@@ -8,9 +8,9 @@ fits of more drives, half of the segments for tuning and half for
 checking. In simulation over six assumed plants (50 to 180 ms delay) the angle error drops about a quarter against
 LatControlTorque. Not yet proven on the road, so it is off unless the switch file exists.
 """
+import functools
 import math
 import os
-from collections import deque
 
 import numpy as np
 
@@ -44,15 +44,44 @@ def enabled():
   return os.path.exists(SWITCH)
 
 
+def interp(x, xs, ys):
+  """np.interp for one number, several times faster. This runs 100 times a second on a busy core."""
+  if x <= xs[0]:
+    return ys[0]
+  for i in range(1, len(xs)):
+    if x <= xs[i]:
+      return ys[i - 1] + (ys[i] - ys[i - 1]) * (x - xs[i - 1]) / (xs[i] - xs[i - 1])
+  return ys[-1]
+
+
 def weight(speed):
-  return float(np.interp(speed, BLEND_SPEEDS, BLEND))
+  return interp(speed, BLEND_SPEEDS, BLEND)
+
+
+def clip(x, low, high):
+  return min(max(x, low), high)
+
+
+@functools.lru_cache(maxsize=8)
+def history_weights(delay, dt):
+  """Rows that turn the last BUFFER targets into: setpoint, its rate, lead, its rate."""
+  def average(frames_ago):
+    """Centered `frames_ago` back. The newest target stands in for those still to come."""
+    row = np.zeros(BUFFER)
+    np.add.at(row, np.minimum(BUFFER - 1, BUFFER - 1 - frames_ago + np.arange(-HALF, HALF + 1)), WINDOW)
+    return row
+
+  ahead = delay - ACTUATOR_FRAMES
+  return np.array([average(delay), (average(delay - 3) - average(delay + 3)) / (6 * dt),
+                   average(ahead), (average(ahead - 6) - average(ahead + 6)) / (12 * dt)])
 
 
 class AngleServo:
   """Angles in degrees without the sensor offset, torque in -1..1, both left positive."""
   def __init__(self, dt=0.01):
     self.dt = dt
-    self.targets = deque([0.0] * BUFFER, maxlen=BUFFER)
+    self.targets = np.zeros(2 * BUFFER)  # written twice, so the last BUFFER are always in one piece
+    self.position = 0
     self.alpha = dt / (dt + 1 / (2 * math.pi * RATE_CUTOFF_HZ))
     self.reset()
 
@@ -63,34 +92,25 @@ class AngleServo:
 
   def feed(self, target):
     """Every frame, also while inactive, so the history is right when steering starts."""
-    self.targets.append(float(target))
-
-  def _smooth(self, history, frames_ago):
-    """Average centered `frames_ago` back. The newest target stands in for those still to come."""
-    index = np.minimum(len(history) - 1, len(history) - 1 - frames_ago + np.arange(-HALF, HALF + 1))
-    return float(WINDOW @ history[index])
+    self.targets[self.position] = self.targets[self.position + BUFFER] = target
+    self.position = (self.position + 1) % BUFFER
 
   def update(self, angle, speed, roll, delay_frames, freeze):
     """delay_frames: how long after the request the model expects the car to follow."""
-    delay = int(np.clip(delay_frames, 1, BUFFER - HALF - 8))
-    history = np.array(self.targets)
-    setpoint = self._smooth(history, delay)
-    setpoint_rate = (self._smooth(history, delay - 3) - self._smooth(history, delay + 3)) / (6 * self.dt)
-    ahead = delay - ACTUATOR_FRAMES
-    lead = self._smooth(history, ahead)
-    lead_rate = (self._smooth(history, ahead - 6) - self._smooth(history, ahead + 6)) / (12 * self.dt)
-
-    lead_rate = float(np.clip(lead_rate, -MAX_TARGET_RATE, MAX_TARGET_RATE))
+    delay = int(clip(delay_frames, 1, BUFFER - HALF - 8))
+    recent = self.targets[self.position:self.position + BUFFER]
+    setpoint, setpoint_rate, lead, lead_rate = (history_weights(delay, self.dt) @ recent).tolist()
+    lead_rate = clip(lead_rate, -MAX_TARGET_RATE, MAX_TARGET_RATE)
 
     if self.previous is not None:
       self.rate += ((angle - self.previous) / self.dt - self.rate) * self.alpha
     self.previous = angle
     error = setpoint - angle
 
-    gain = float(np.interp(speed, GAIN_SPEEDS, GAIN))
-    friction = FRICTION_SCALE * np.interp(speed, SPEEDS, FRICTION) * math.tanh((lead_rate + FRICTION_ERROR * error) / FRICTION_RATE)
-    feedforward = np.interp(speed, SPEEDS, STIFFNESS) * lead + np.interp(speed, SPEEDS, VISCOUS) * lead_rate + ROLL * roll + friction
+    gain = interp(speed, GAIN_SPEEDS, GAIN)
+    friction = FRICTION_SCALE * interp(speed, SPEEDS, FRICTION) * math.tanh((lead_rate + FRICTION_ERROR * error) / FRICTION_RATE)
+    feedforward = interp(speed, SPEEDS, STIFFNESS) * lead + interp(speed, SPEEDS, VISCOUS) * lead_rate + ROLL * roll + friction
     feedback = gain * (KP * error + KD * (setpoint_rate - self.rate))
     if not freeze and abs(feedforward + feedback + self.integral) < 1.0:
-      self.integral = float(np.clip(self.integral + gain * KI * error * self.dt, -INTEGRAL_LIMIT, INTEGRAL_LIMIT))
-    return float(np.clip(feedforward + feedback + self.integral, -1.0, 1.0)), setpoint
+      self.integral = clip(self.integral + gain * KI * error * self.dt, -INTEGRAL_LIMIT, INTEGRAL_LIMIT)
+    return clip(feedforward + feedback + self.integral, -1.0, 1.0), setpoint
