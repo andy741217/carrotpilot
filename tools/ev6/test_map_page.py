@@ -97,6 +97,23 @@ class TestTiles(unittest.TestCase):
         a, _ = loader.roads.spans[1]
         self.assertAlmostEqual(loader.roads.half[a], unknown * tiles.LANE / 2 + shoulder)
 
+  def test_median_is_closed(self):
+    def edges(gap, second):
+      with tempfile.TemporaryDirectory() as root:
+        write_tile(Path(root), NEWER, [(2, 5, [(0, -100), (0, 100)]), (2, 5, second(gap))])
+        loader = tiles.RoadLoader(Path(root))
+        loader.load(LAT, LON)
+      (a, b), (c, d) = loader.roads.spans
+      return loader.roads.left[a:b, 0].min(), loader.roads.left[c:d, 0].max()
+    half = 2 * tiles.LANE / 2 + tiles.SHOULDER
+    # northbound at 0, southbound 14 m to its left: both surfaces reach past the middle
+    north, south = edges(14, lambda x: [(-x, 100), (-x, -100)])
+    self.assertLess(north, -7)
+    self.assertGreater(south, -7)
+    # too far apart, or running the same way: untouched
+    self.assertAlmostEqual(edges(40, lambda x: [(-x, 100), (-x, -100)])[0], -half, delta=0.05)
+    self.assertAlmostEqual(edges(14, lambda x: [(-x, -100), (-x, 100)])[0], -half, delta=0.05)
+
   def test_missing_and_damaged(self):
     with tempfile.TemporaryDirectory() as root:
       loader = tiles.RoadLoader(Path(root))

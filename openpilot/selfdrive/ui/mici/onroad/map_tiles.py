@@ -25,6 +25,7 @@ CLASS_LANES = {1: 4, 2: 1, 3: 4, 4: 1, 5: 4, 6: 1, 7: 3, 8: 1, 9: 2, 10: 1, 11: 
 ONE_WAY_LANES = {1: 3, 3: 2, 5: 2, 7: 2}  # one carriageway of a divided road, otherwise a single lane
 SHOULDER = 1.8  # m beyond the lanes on each side. Tainan main roads: model road edges about 5 m from the center of 2 lanes
 MINOR_SHOULDER = 0.4
+MAX_MEDIAN = 9.0  # m between the two directions of a divided road that are drawn as one surface
 OVERLAP = 1.5  # m each road runs past its ends, closing the wedge where two meet at an angle
 
 
@@ -153,10 +154,31 @@ def ribbon(points: np.ndarray, half: float) -> tuple[np.ndarray, np.ndarray, np.
   return points, points + offset, points - offset
 
 
+def close_medians(center, left, half, one_way):
+  """Move the left edge of one-way roads to the middle of the gap to oncoming traffic. The map has no medians, only the gap."""
+  pick = np.flatnonzero(one_way)
+  if len(pick) < 2:
+    return left
+  p, h = center[pick], half[pick]
+  normal = left[pick] - p
+  normal /= np.maximum(np.hypot(normal[:, 0], normal[:, 1]), 1e-6)[:, None]
+  tangent = np.column_stack((normal[:, 1], -normal[:, 0]))
+  dx, dy = p[None, :, 0] - p[:, None, 0], p[None, :, 1] - p[:, None, 1]
+  along = np.abs(dx * tangent[:, :1] + dy * tangent[:, 1:])
+  aside = dx * normal[:, :1] + dy * normal[:, 1:]
+  gap = aside - h[:, None] - h[None, :]
+  gap[(along > SPACING * 0.75) | (aside <= 0) | (tangent @ tangent.T > -0.9)] = np.inf
+  gap = gap.min(axis=1)
+  near = (gap > 0) & (gap < MAX_MEDIAN)
+  left = left.copy()
+  left[pick[near]] += normal[near] * (gap[near] / 2 + 0.4)[:, None]
+  return left
+
+
 def gather(tiles, lat: float, lon: float, radius: float = RADIUS) -> Roads:
   north = math.radians(1) * EARTH
   east = north * math.cos(math.radians(lat))
-  center, left, right, half, spans, seen = [], [], [], [], [], set()
+  center, left, right, half, single, spans, seen = [], [], [], [], [], [], set()
   total = 0
   for tile in tiles:
     for nodes, lanes, kind, one_way in tile.near(lat, lon, radius / north, radius / east):
@@ -183,12 +205,15 @@ def gather(tiles, lat: float, lon: float, radius: float = RADIUS) -> Roads:
         left.append(shape[1][cut])
         right.append(shape[2][cut])
         half.append(np.full(len(run), width))
+        single.append(np.full(len(run), one_way))
         spans.append((total, total + len(run)))
         total += len(run)
   if not spans:
     empty = np.empty((0, 2))
     return Roads(lat, lon, empty, empty, empty, np.empty(0), [])
-  return Roads(lat, lon, np.vstack(left), np.vstack(right), np.vstack(center), np.concatenate(half), spans)
+  middle, width = np.vstack(center), np.concatenate(half)
+  edge = close_medians(middle, np.vstack(left), width, np.concatenate(single))
+  return Roads(lat, lon, edge, np.vstack(right), middle, width, spans)
 
 
 class RoadLoader:
