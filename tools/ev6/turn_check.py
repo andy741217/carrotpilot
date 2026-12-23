@@ -15,6 +15,7 @@ import numpy as np
 SHARP = 40.0      # degrees at the steering wheel
 TAIWAN = 8 * 3600
 FULL = 0.97       # share of the largest torque
+DRIVER = 350.0   # driver torque from which on the car counts it as steering. Against the turn, openpilot has to give way
 LATE = 0.31       # s, the wanted angle is meant for this much later
 
 
@@ -28,7 +29,8 @@ def events(path):
 
 
 class Reader:
-  """Rows: time, speed, angle, angle asked by the model, angle after openpilot's limits, torque, active, driver steers, blinker."""
+  """Rows: time, speed, angle, angle asked by the model, angle after openpilot's limits, torque, active, driver steers, blinker,
+  torque at the steering wheel."""
   def __init__(self):
     self.car = self.control = self.params = None
     self.torque = self.last = 0.0
@@ -55,7 +57,7 @@ class Reader:
       cs, c = self.car, e.controlsState
       angle, degrees = cs.steeringAngleDeg - self.params.angleOffsetDeg, -2534 * (1 + 0.00085 * cs.vEgo ** 2)
       self.rows.append((t, cs.vEgo, angle, angle + (self.model - c.curvature) * degrees, angle + (c.desiredCurvature - c.curvature) * degrees,
-                        self.torque, self.control.latActive, cs.steeringPressed, cs.leftBlinker or cs.rightBlinker))
+                        self.torque, self.control.latActive, cs.steeringPressed, cs.leftBlinker or cs.rightBlinker, cs.steeringTorque))
 
 
 def turns(rows):
@@ -76,17 +78,23 @@ def judge(r):
   t, angle, model, limited, torque = r[:, 0], sign * r[:, 2], sign * r[:, 3], sign * r[:, 4], np.abs(r[:, 5])
   step = np.median(np.diff(t))
   asked = np.interp(t - LATE, t, limited)     # what should be there now
-  active, hands = r[:, 6] > 0, r[:, 7] > 0
+  active, sensor = r[:, 6] > 0, sign * r[:, 9]
+  # the wheel's own inertia also shows up at the sensor, against the turn. Only torque into the turn is surely a hand
+  hands, against = (r[:, 7] > 0) & (sensor > 0), sensor < -DRIVER
   use = active & ~hands & (np.maximum(angle, asked) > 20)
   n = {"angle": angle.max(), "model": model[active].max() if active.any() else 0.0, "limited": limited[active].max() if active.any() else 0.0,
-       "hands": (hands & active).sum() * step, "full": (use & (torque > FULL)).sum() * step, "torque": torque[active].max() if active.any() else 0.0,
+       "hands": (hands & active).sum() * step, "against": (against & active).sum() * step,
+       "sensor": (sensor.min(), sensor.max()),
+       "full": (use & (torque > FULL)).sum() * step, "torque": torque[active].max() if active.any() else 0.0,
        "held": (use & (model - limited > np.maximum(8.0, 0.12 * np.abs(model)))).sum() * step,
        "short": float((asked - angle)[use].max()) if use.any() else 0.0, "speed": r[:, 1].mean() * 3.6}
   verdicts = []
   if active.mean() < 0.5:
     return n, ["OP 沒有在轉"]
   if n["hands"] > 0.5:
-    verdicts.append(f"你有出力 {n['hands']:.1f} 秒")
+    verdicts.append(f"有人順著幫忙轉 {n['hands']:.1f} 秒")
+  if n["against"] > 0.1:
+    verdicts.append(f"感測到反方向的力，OP 被迫減力 {n['against']:.1f} 秒")
   if n["full"] > 0.3:
     verdicts.append(f"力道到頂 {n['full']:.1f} 秒")
   if n["held"] > 0.3:
@@ -165,13 +173,14 @@ def main():
       if args.at and reader.clock and away(stamp, hour * 60 + minute) > 2.5:
         continue
       lines.append(f"[{clock}] {n['speed']:.0f}km/h 模型要 {n['model']:.0f} 限制後 {n['limited']:.0f} 實際 {n['angle']:.0f} 度 " +
-                   f"力道最大 {100 * n['torque']:.0f}%")
+                   f"力道最大 {100 * n['torque']:.0f}% 感測 反{max(0, -n['sensor'][0]):.0f} 順{max(0, n['sensor'][1]):.0f}")
       lines.append(f"  => {'；'.join(verdicts)}")
       if args.at:
         for q in r[::max(1, int(0.5 / np.median(np.diff(r[:, 0]))))]:
           marks = ("" if q[6] else " OP關") + (" 手" if q[7] else "")
-          lines.append(f"  {q[0] - r[0, 0]:4.1f}s {q[1] * 3.6:3.0f}km/h 模型{q[3]:5.0f} 限制後{q[4]:5.0f} 實際{q[2]:5.0f} 力{100 * q[5]:4.0f}%{marks}")
-  print(f"EV6TURN v2 segments={looked}")
+          lines.append(f"  {q[0] - r[0, 0]:4.1f}s {q[1] * 3.6:3.0f}km/h 模型{q[3]:5.0f} 限制後{q[4]:5.0f} 實際{q[2]:5.0f} " +
+                       f"力{100 * q[5]:4.0f}% 感測{q[9]:5.0f}{marks}")
+  print(f"EV6TURN v3 segments={looked}")
   print("\n".join(lines if args.at else lines[-30:]) or "沒有找到大彎")
   if not lines:
     print("車上有的紀錄：")

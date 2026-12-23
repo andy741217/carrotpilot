@@ -6,7 +6,7 @@ import pytest
 from tools.ev6.turn_check import away, drives, find_logs, judge, turns
 
 
-def turn(model=150.0, limited=None, follow=1.0, late=0.3, torque=0.6, active=True, hands=False, sign=1):
+def turn(model=150.0, limited=None, follow=1.0, late=0.3, torque=0.6, active=True, hands=0, sign=1):
   t = np.arange(0, 8, 0.04)
 
   def shape(x):
@@ -14,13 +14,13 @@ def turn(model=150.0, limited=None, follow=1.0, late=0.3, torque=0.6, active=Tru
   limited = model if limited is None else limited
   one = np.ones_like(t)
   return np.column_stack([t, 5 * one, sign * follow * limited * shape(t - late), sign * model * shape(t), sign * limited * shape(t),
-                          sign * torque * shape(t), active * one, hands * one, one])
+                          sign * torque * shape(t), active * one, (abs(hands) > 350) * one, one, sign * hands * one])
 
 
 @pytest.mark.parametrize("sign", [1, -1])
 @pytest.mark.parametrize("change,verdict", [
   ({}, "有跟上"), ({"follow": 0.7}, "沒跟上"), ({"torque": 1.0}, "到頂"), ({"limited": 100.0}, "被安全限制"),
-  ({"active": False}, "沒有在轉"), ({"hands": True}, "出力")])
+  ({"active": False}, "沒有在轉"), ({"hands": 400}, "幫忙"), ({"hands": -400}, "反方向")])
 def test_verdicts(change, verdict, sign):
   rows = turn(sign=sign, **change)
   assert len(turns(rows)) == 1
