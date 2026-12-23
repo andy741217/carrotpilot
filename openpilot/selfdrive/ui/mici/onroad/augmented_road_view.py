@@ -252,16 +252,7 @@ class AugmentedRoadView(CameraView):
 
   def _handle_mouse_release(self, mouse_pos: MousePos):
     if self._radar_press is not None:
-      x, y = self._radar_press
-      self._radar_press = None
-      dx, dy = mouse_pos.x - x, mouse_pos.y - y
-      if self._radar_rect and abs(dx) > max(35, abs(dy)):
-        if self._pages.selected == 0 and not self._pages.automatic:
-          self._bev = not self._bev
-        else:
-          self._pages.move(1 if dx < 0 else -1)
-      elif self._radar_rect and abs(dx) < 12 and abs(dy) < 12:
-        self._pages.move(1)
+      self._radar_press = None  # the radar panel is one fixed view, touching it does nothing
       return
     # Don't trigger click callback if bookmark was triggered
     if not self._bookmark_icon.interacting():
