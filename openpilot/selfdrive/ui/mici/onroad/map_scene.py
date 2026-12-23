@@ -13,6 +13,7 @@ EARTH = 6378137.0
 GPS_TO_BUMPER = 1.52      # the device sits this far behind the front bumper
 CAR_LENGTH, CAR_WIDTH = 4.6, 1.86
 BEHIND, AHEAD, SIDE = -34.0, 190.0, 150.0
+REAR = -64.0              # m, cars this far behind are passed on, the phone can look at them from further away
 SURROUND_IDS = 2100       # first track id of car/surround_objects.py
 MAX_GUESSES = 5           # cycles the front radar may guess a target before it is no longer drawn, see car/front_state.py
 MAX_AGE = 0.25            # s radar may be extrapolated
@@ -69,7 +70,7 @@ class VehicleFilter:
     known = self.front.update(front, v_ego, now) | self.corner.update(corner, v_ego, now)
     for p, key, speed in rows:
       d = p.dRel + (p.vRel * age if math.isfinite(p.vRel) else 0.0)
-      if not (BEHIND + 2 < d < AHEAD and abs(p.yRel) < 40):
+      if not (REAR < d < AHEAD and abs(p.yRel) < 40):
         continue
       # The fused side-lane tracks only ever follow vehicles, also while everyone is stopped
       if key in known or (key[0] == "corner430" and p.trackId < SURROUND_IDS):

@@ -9,6 +9,11 @@
 html,body{margin:0;height:100%;background:#0e1115;overflow:hidden;color:#fff;font-family:-apple-system,"Noto Sans TC",Roboto,sans-serif;-webkit-user-select:none;user-select:none}
 #c,#map{position:fixed;inset:0;width:100%;height:100%}
 #c{pointer-events:none}
+#touch{position:fixed;inset:0;touch-action:none}
+#hud,#notes,#alert{pointer-events:none}
+#views{position:fixed;left:calc(14px + env(safe-area-inset-left));bottom:calc(14px + env(safe-area-inset-bottom));display:flex;gap:6px}
+#views button{height:44px;border:1px solid #3a424c;border-radius:10px;background:#0a0d11c8;color:#c8d0d8;font-size:15px;padding:0 11px}
+#views button.on{border-color:#46d670;color:#46d670}
 #hud{position:fixed;left:calc(18px + env(safe-area-inset-left));top:calc(12px + env(safe-area-inset-top))}
 #speed{font-size:64px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
 #unit{font-size:18px;color:#96a0aa;margin-left:6px}
@@ -19,26 +24,30 @@ html,body{margin:0;height:100%;background:#0e1115;overflow:hidden;color:#fff;fon
 #full{position:fixed;right:calc(14px + env(safe-area-inset-right));bottom:calc(14px + env(safe-area-inset-bottom));min-width:44px;height:44px;border:1px solid #3a424c;border-radius:10px;background:#0a0d11c8;color:#c8d0d8;font-size:15px;padding:0 12px}
 .mapbox #hud{background:#0a0d11d8;border-radius:14px;padding:8px 14px 10px;left:calc(12px + env(safe-area-inset-left));top:calc(10px + env(safe-area-inset-top))}
 .mapbox #notes:not(:empty){background:#0a0d11d8;border-radius:10px;padding:6px 12px}
-.mapbox #full{bottom:calc(38px + env(safe-area-inset-bottom))}
-#alert{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);max-width:70%;background:#b3261e;border-radius:12px;padding:10px 18px;text-align:center;font-weight:700;font-size:20px}
+.mapbox #full,.mapbox #views{bottom:calc(38px + env(safe-area-inset-bottom))}
+#alert{position:fixed;left:50%;bottom:calc(92px + env(safe-area-inset-bottom));transform:translateX(-50%);max-width:70%;background:#b3261e;border-radius:12px;padding:10px 18px;text-align:center;font-weight:700;font-size:20px}
 #alert small{display:block;font-weight:500;font-size:15px}
 #cover{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0e1115e0;font-size:22px;text-align:center;padding:24px}
 [hidden]{display:none!important}
 </style></head><body>
-<div id="map"></div><canvas id="c"></canvas>
+<div id="map"></div><canvas id="c"></canvas><div id="touch"></div>
 <div id="hud"><span id="speed">--</span><span id="unit">km/h</span><br><span id="set" hidden><small>SET</small><b></b></span></div>
 <div id="notes"></div><button id="full" hidden>全螢幕</button>
+<div id="views"><button data-view="chase">追車</button><button data-view="wide">全景</button><button data-view="top">俯視</button><button id="auto">自動回正</button></div>
 <div id="alert" hidden></div><div id="cover">連線中…</div>
 <script>
 "use strict";
 const $=id=>document.getElementById(id),canvas=$("c"),g=canvas.getContext("2d");
-const LEN=4.6,WID=1.86,BEHIND=-50,AHEAD=190,SIDE=150,BUMPER=1.52,PITCH=35*Math.PI/180,SIN=Math.sin(PITCH),COS=Math.cos(PITCH);
-// The camera looks at the ground LOOK m ahead of the bumper from DIST m away
-const DIST=32/SIN,LOOK=-41+DIST*COS,MAPBOX_FOCAL=1.5;
-let UP=32,BACK=-41;
-const BASE={shadow:"rgba(0,0,0,.35)",side:"#80868e",rear:"#969ca4",top:"#ced3d9",roof:"#b0b6bd",glass:"#1e232a",lamp:"#e23a34"};
+const LEN=4.6,WID=1.86,BEHIND=-150,AHEAD=190,SIDE=150,BUMPER=1.52,DEG=Math.PI/180;
+// The camera looks at the ground LOOK m ahead of the bumper from DIST * zoom m away. yaw: to the left of our direction, pitch: down
+const DIST=55.8,LOOK=4.7,MAPBOX_FOCAL=1.5,PITCH=[12,88],ZOOM=[.35,6],REAR=-62;
+const VIEWS={chase:{yaw:0,pitch:35,zoom:1},wide:{yaw:0,pitch:62,zoom:0},top:{yaw:0,pitch:88,zoom:1.3}};
+const cam={...VIEWS.chase},goal={...VIEWS.chase};
+let SIN=0,COS=1,UP=0,BACK=0,YS=0,YC=1,closer=1,preset="chase",auto=true,touched=0;
+const BASE={shadow:"rgba(0,0,0,.35)",side:"#80868e",rear:"#969ca4",top:"#ced3d9",roof:"#b0b6bd",glass:"#1e232a"};
 const EGO={...BASE,side:"#b0b8c2",rear:"#cdd3db",top:"#fafcff",roof:"#e8edf3"};
-const ONCOMING={...BASE,side:"#546c92",rear:"#6882aa",top:"#92b0dc",roof:"#7a96c0",lamp:"#f5f5e1"};
+const ONCOMING={...BASE,side:"#546c92",rear:"#6882aa",top:"#92b0dc",roof:"#7a96c0"};
+const TAIL="#e23a34",HEAD="#f5f5e1";
 const DOTS={front:"#56b4e9",corner:"#e69f00",lead:"#46d670"};
 let W=0,H=0,focal=1,cx=0,cy=0,state=null,received=0,roads=null,pending=null,view=null,target=null,cars=[],last=0;
 
@@ -47,26 +56,48 @@ function resize(){
   if(W>H){focal=Math.min(H*1.5,W*.95);cy=H*.5}else{focal=W*1.75;cy=H*.6}
   cx=W/2;
   // Mapbox has a fixed focal length, so there the camera moves instead to show the same piece of road
-  let dist=DIST;if(mapbox){dist*=MAPBOX_FOCAL*H/focal;focal=MAPBOX_FOCAL*H}
-  UP=dist*SIN;BACK=LOOK-dist*COS;
+  closer=1;if(mapbox){closer=MAPBOX_FOCAL*H/focal;focal=MAPBOX_FOCAL*H}
+  if(preset==="wide")goal.zoom=wideZoom();
+  aim();
+}
+function aim(c=cam){
+  const dist=DIST*c.zoom*closer;SIN=Math.sin(c.pitch*DEG);COS=Math.cos(c.pitch*DEG);YS=Math.sin(c.yaw*DEG);YC=Math.cos(c.yaw*DEG);
+  UP=dist*SIN;BACK=-dist*COS;
+}
+// Far enough away to see everything that the radar reports behind us
+function wideZoom(){
+  let z=1;for(;z<ZOOM[1];z+=.05){aim({...VIEWS.wide,zoom:z});if(pt(REAR,0)[1]<H-20)break}
+  aim();return z;
 }
 addEventListener("resize",()=>{resize();if(map)map.resize()});
 
-function pt(d,lat,h=0){const x=d-BACK,z=UP-h,q=x*COS+z*SIN;return[cx-focal*lat/q,cy-focal*(x*SIN-z*COS)/q]}
+const depth=(d,lat)=>((d-LOOK)*YC+lat*YS-BACK)*COS+UP*SIN;
+function pt(d,lat,h=0){const u=d-LOOK,x=u*YC+lat*YS-BACK,z=UP-h,q=Math.max(x*COS+z*SIN,.5);return[cx-focal*(lat*YC-u*YS)/q,cy-focal*(x*SIN-z*COS)/q]}
 function poly(points,fill){g.beginPath();for(let i=0;i<points.length;i++)i?g.lineTo(points[i][0],points[i][1]):g.moveTo(points[i][0],points[i][1]);g.closePath();g.fillStyle=fill;g.fill()}
 
+// A box and a cabin on top of it. Every face lists its corners counterclockwise as seen from outside, which hides those facing away
 function car(d,lat,s,flip){
-  const half=WID/2,sill=.25,belt=.92,roof=1.48,cab=flip?[1,1.85,3.45,4.05]:[.55,1.15,2.75,3.6],inner=half*.82,d1=d+LEN,[c0,c1,c2,c3]=cab.map(c=>d+c);
-  const side=Math.abs(lat)<half?0:lat<0?1:-1,near=lat+side*half,k=mapbox?SMALL:1,mid=d+LEN/2;
-  const f=(name,...p)=>poly(p.map(([a,b,h=0])=>pt(mid+(a-mid)*k,lat+(b-lat)*k,h*k)),s[name]);
-  f("shadow",[d-.25,lat+half+.2],[d1+.25,lat+half+.2],[d1+.25,lat-half-.2],[d-.25,lat-half-.2]);
-  if(side)f("side",[d,near,sill],[d1,near,sill],[d1,near,belt*.85],[c3,near,belt],[d,near,belt]);
-  f("rear",[d,lat+half,sill],[d,lat-half,sill],[d,lat-half,belt],[d,lat+half,belt]);
-  f("top",[d,lat+half,belt],[c3,lat+half,belt],[d1,lat+half*.92,belt*.85],[d1,lat-half*.92,belt*.85],[c3,lat-half,belt],[d,lat-half,belt]);
-  if(side){const e=lat+side*inner;f("glass",[c0,near,belt],[c3,near,belt],[c2,e,roof],[c1,e,roof])}
-  f("glass",[c0,lat+half,belt],[c0,lat-half,belt],[c1,lat-inner,roof],[c1,lat+inner,roof]);
-  f("roof",[c1,lat+inner,roof],[c2,lat+inner,roof],[c2,lat-inner,roof],[c1,lat-inner,roof]);
-  for(const k of[1,-1])f("lamp",[d,lat+k*half*.95,.62],[d,lat+k*half*.55,.62],[d,lat+k*half*.55,.8],[d,lat+k*half*.95,.8]);
+  const half=WID/2,sill=.25,belt=.92,low=belt*.85,roof=1.48,cab=flip?[1,1.85,3.45,4.05]:[.55,1.15,2.75,3.6],inner=half*.82,d1=d+LEN,[c0,c1,c2,c3]=cab.map(c=>d+c);
+  const k=mapbox?SMALL:1,mid=d+LEN/2,L=lat+half,R=lat-half,l=lat+inner,r=lat-inner;
+  if(depth(mid,lat)<4)return;
+  const f=(color,...p)=>{
+    const q=p.map(([a,b,h=0])=>pt(mid+(a-mid)*k,lat+(b-lat)*k,h*k));
+    let area=0;q.forEach((a,i)=>{const b=q[(i+1)%q.length];area+=a[0]*b[1]-b[0]*a[1]});
+    if(area<0)poly(q,color);
+    return area<0;
+  };
+  f(s.shadow,[d-.25,L+.2],[d-.25,R-.2],[d1+.25,R-.2],[d1+.25,L+.2]);
+  f(s.side,[d,R,sill],[d1,R,sill],[d1,R,low],[c3,R,belt],[d,R,belt]);
+  f(s.side,[d1,L,sill],[d,L,sill],[d,L,belt],[c3,L,belt],[d1,L,low]);
+  const lamps=(x,b,color)=>{for(const m of[1,-1]){const u=lat+m*half*.95*b,v=lat+m*half*.55*b,[p,q]=m>0?[u,v]:[v,u];f(color,[x,p,.55],[x,q,.55],[x,q,.72],[x,p,.72])}};
+  if(f(s.rear,[d,L,sill],[d,R,sill],[d,R,belt],[d,L,belt]))lamps(d,1,flip?HEAD:TAIL);
+  if(f(s.rear,[d1,R,sill],[d1,L,sill],[d1,L,low],[d1,R,low]))lamps(d1,-1,flip?TAIL:HEAD);
+  f(s.top,[d,L,belt],[d,R,belt],[c3,R,belt],[d1,lat-half*.92,low],[d1,lat+half*.92,low],[c3,L,belt]);
+  f(s.glass,[c0,R,belt],[c3,R,belt],[c2,r,roof],[c1,r,roof]);
+  f(s.glass,[c3,L,belt],[c0,L,belt],[c1,l,roof],[c2,l,roof]);
+  f(s.glass,[c0,L,belt],[c0,R,belt],[c1,r,roof],[c1,l,roof]);
+  f(s.glass,[c3,R,belt],[c3,L,belt],[c2,l,roof],[c2,r,roof]);
+  f(s.roof,[c1,l,roof],[c1,r,roof],[c2,r,roof],[c2,l,roof]);
 }
 
 function drawRoads(){
@@ -78,11 +109,11 @@ function drawRoads(){
     const end=()=>{if(L.length>1)runs.push([L,R]);L=[];R=[]};
     for(let i=0;i<l.length;i+=2){
       const p=place(l,i),q=place(r,i),far=(p[0]+q[0])/2;
-      if(Math.min(p[0],q[0])>BEHIND&&far<AHEAD&&Math.abs(p[1]+q[1])/2<SIDE){L.push(pt(...p));R.push(pt(...q))}else end();
+      if(Math.min(p[0],q[0])>BEHIND&&far<AHEAD&&Math.min(depth(...p),depth(...q))>3&&Math.abs(p[1]+q[1])/2<SIDE){L.push(pt(...p));R.push(pt(...q))}else end();
     }
     end();
   }
-  const top=pt(130,0)[1],ramp=color=>{const f=g.createLinearGradient(0,top,0,H*.62);f.addColorStop(0,"#0e1115");f.addColorStop(1,color);return f};
+  const top=Math.min(pt(LOOK+125*cam.zoom*YC,125*cam.zoom*YS)[1],H*.4),ramp=color=>{const f=g.createLinearGradient(0,top,0,H*.62);f.addColorStop(0,"#0e1115");f.addColorStop(1,color);return f};
   // Curbs first, then every surface, so junctions merge into one shape
   g.lineJoin="round";g.strokeStyle=ramp("#565e69");g.lineWidth=3;
   for(const[L,R]of runs){g.beginPath();[...L,...R.reverse()].forEach((p,i)=>i?g.lineTo(...p):g.moveTo(...p));g.closePath();g.stroke();R.reverse()}
@@ -92,7 +123,7 @@ function drawRoads(){
 
 function band(curve,width,fill){
   const L=[],R=[];
-  curve[0].forEach((d,i)=>{const w=Math.max(width,1.4*((d-BACK)*COS+UP*SIN)/focal)/2,lat=curve[1][i];L.push(pt(d,lat+w));R.push(pt(d,lat-w))});
+  curve[0].forEach((d,i)=>{const lat=curve[1][i],q=depth(d,lat),w=Math.max(width,1.4*q/focal)/2;if(q<2)return;L.push(pt(d,lat+w));R.push(pt(d,lat-w))});
   poly([...L,...R.reverse()],fill);
 }
 
@@ -108,6 +139,9 @@ function step(now){
     if(!view||view[5]!==want[5]||Math.hypot(view[0]-want[0],view[1]-want[1])>15)view=want;
     else{view[0]+=(want[0]-view[0])*k;view[1]+=(want[1]-view[1])*k;view[2]+=turn(want[2]-view[2])*k;view[3]=want[3];view[4]+=(want[4]-view[4])*k}
   }else view=null;
+  if(auto&&touched&&!fingers.size&&now-touched>BACK_AFTER){Object.assign(goal,VIEWS[preset],preset==="wide"?{zoom:wideZoom()}:{});touched=0}
+  const e=1-Math.exp(-dt/.15);
+  cam.yaw+=turn((goal.yaw-cam.yaw)*DEG)/DEG*e;cam.pitch+=(goal.pitch-cam.pitch)*e;cam.zoom*=Math.pow(goal.zoom/cam.zoom,e);aim();
   for(const v of cars){v.d+=(v.to[0]-v.d)*k*.8;v.lat+=(v.to[1]-v.lat)*k*.8}
 }
 
@@ -124,13 +158,13 @@ function draw(now){
   for(const[edge,curve]of state.lines)band(curve,edge?.18:.14,edge?"#78828e":"#e8eef6");
   g.fillStyle="rgba(86,150,190,.65)";
   for(const[d,lat]of state.returns){const p=pt(d,lat);g.beginPath();g.arc(p[0],p[1],2.5,0,7);g.fill()}
-  let ego=false;
-  for(const v of cars.slice().sort((a,b)=>b.d-a.d)){
-    if(!ego&&v.d<-LEN){car(-LEN,0,EGO);ego=true}
-    car(v.d,v.lat,v.on?ONCOMING:BASE,v.on);
-    const p=pt(v.d+LEN/2,v.lat,mapbox?1.5*SMALL:1.5);g.fillStyle=DOTS[v.kind];g.beginPath();g.arc(p[0],p[1],mapbox?Math.max(2,focal*.004*DIST*SIN/UP):Math.max(2.5,focal*.006),0,7);g.fill();
+  // The nearest to the camera last
+  const far=v=>depth(v.d+LEN/2,v.lat);
+  for(const v of [...cars,{d:-LEN,lat:0,ego:true}].sort((a,b)=>far(b)-far(a))){
+    car(v.d,v.lat,v.ego?EGO:v.on?ONCOMING:BASE,v.on);
+    if(v.ego||far(v)<4)continue;
+    const p=pt(v.d+LEN/2,v.lat,mapbox?1.5*SMALL:1.5);g.fillStyle=DOTS[v.kind];g.beginPath();g.arc(p[0],p[1],mapbox?Math.max(2,focal*.004/closer/cam.zoom):Math.max(2.5,focal*.006/Math.max(cam.zoom,1)),0,7);g.fill();
   }
-  if(!ego)car(-LEN,0,EGO);
 }
 
 function accept(m){
@@ -153,6 +187,34 @@ function accept(m){
   const a=$("alert");a.hidden=!m.alert;if(m.alert){a.textContent=m.alert[0];const s=document.createElement("small");s.textContent=m.alert[1];a.append(s)}
 }
 
+// ---- Camera: one finger turns and tilts, two fingers zoom, a double tap goes back ----
+const fingers=new Map(),BACK_AFTER=10000,limit=(x,[a,b])=>Math.min(Math.max(x,a),b);
+let tap=0,moved=0;
+function choose(name){preset=name;touched=0;Object.assign(goal,VIEWS[name]);if(name==="wide")goal.zoom=wideZoom();show()}
+function show(){
+  for(const b of document.querySelectorAll("#views button"))b.className=(b.dataset.view===preset||(b.id==="auto"&&auto))?"on":"";
+  try{localStorage.setItem("view",JSON.stringify({preset,auto}))}catch(e){}
+}
+function spread(){const[a,b]=[...fingers.values()];return Math.hypot(a[0]-b[0],a[1]-b[1])}
+const glass=$("touch");
+glass.addEventListener("pointerdown",e=>{glass.setPointerCapture(e.pointerId);if(!fingers.size)moved=0;fingers.set(e.pointerId,[e.clientX,e.clientY])});
+glass.addEventListener("pointermove",e=>{
+  const p=fingers.get(e.pointerId);if(!p)return;
+  const dx=e.clientX-p[0],dy=e.clientY-p[1],before=fingers.size===2?spread():0;
+  fingers.set(e.pointerId,[e.clientX,e.clientY]);moved+=Math.hypot(dx,dy);
+  if(moved<6)return;
+  if(fingers.size===1){goal.yaw-=dx*.35;goal.pitch=limit(goal.pitch+dy*.25,PITCH)}
+  else if(before)goal.zoom=limit(goal.zoom*before/Math.max(spread(),1),ZOOM);
+  touched=performance.now();
+});
+for(const type of["pointerup","pointercancel"])glass.addEventListener(type,e=>{
+  fingers.delete(e.pointerId);if(touched)touched=performance.now();
+  if(type==="pointerup"&&!fingers.size&&moved<6){const now=performance.now();if(now-tap<350){choose("chase");tap=0}else tap=now}
+});
+glass.addEventListener("wheel",e=>{e.preventDefault();goal.zoom=limit(goal.zoom*Math.exp(e.deltaY*.001),ZOOM);touched=performance.now()},{passive:false});
+for(const b of document.querySelectorAll("#views button"))b.onclick=()=>{if(b.id==="auto"){auto=!auto;if(auto)touched=performance.now();show()}else choose(b.dataset.view)};
+try{const saved=JSON.parse(localStorage.getItem("view"));if(saved&&VIEWS[saved.preset]){preset=saved.preset;auto=saved.auto!==false}}catch(e){}
+
 // ---- Mapbox, used instead of the offline map when a token is set ----
 const SMALL=.7,VERSION="v3.37.1",EARTH=6378137,RAD=Math.PI/180;
 let map=null,mapbox=false,note="",geo=null,origin=null;
@@ -168,8 +230,8 @@ function lngLat(d,lat){
 }
 function moveMap(){
   const wide=W>H,scale=wide?Math.min(H*1.5,W*.95):W*1.75,center=lngLat(LOOK,0);
-  const metres=DIST/scale,zoom=Math.log2(2*Math.PI*EARTH*Math.cos(center[1]*RAD)/(512*metres));
-  map.jumpTo({center,zoom,bearing:view[2]/RAD,pitch:90-PITCH/RAD,padding:{top:wide?0:H*.2,bottom:0,left:0,right:0}});
+  const metres=DIST*cam.zoom/scale,zoom=Math.log2(2*Math.PI*EARTH*Math.cos(center[1]*RAD)/(512*metres));
+  map.jumpTo({center,zoom,bearing:view[2]/RAD-cam.yaw,pitch:90-cam.pitch,padding:{top:wide?0:H*.2,bottom:0,left:0,right:0}});
 }
 
 function add(tag,values){return new Promise((ok,bad)=>{const e=Object.assign(document.createElement(tag),values);e.onload=ok;e.onerror=bad;document.head.append(e)})}
@@ -214,7 +276,7 @@ function connect(){
   source.onmessage=e=>accept(JSON.parse(e.data));
   source.onerror=()=>{if(source.readyState===2)setTimeout(connect,2000)};
 }
-resize();start();
+resize();choose(preset);start();
 document.addEventListener("visibilitychange",()=>{if(document.hidden)source.close();else connect()});
 if(document.documentElement.requestFullscreen){const b=$("full");b.hidden=false;b.onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()}
 requestAnimationFrame(draw);
