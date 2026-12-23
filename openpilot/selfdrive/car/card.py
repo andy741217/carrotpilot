@@ -24,6 +24,7 @@ from openpilot.selfdrive.car.helpers import convert_to_capnp
 from openpilot.selfdrive.car.radar_points import with_points
 from openpilot.selfdrive.car.surround_objects import SurroundObjects
 from openpilot.selfdrive.car.front_state import FrontState
+from openpilot.selfdrive.car.moving import Movers, ground_speed, turn_rate
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.system.manager.ev6_research.radar_interface import (
@@ -261,6 +262,12 @@ class Car:
         else:
           now = time.monotonic()
           corner_smoother.update(tuple(RD.points), now)
+          movers = getattr(self, "ev6_corner_movers", None)
+          if movers is None:
+            movers = self.ev6_corner_movers = Movers()
+          turn = turn_rate(CS.vEgo, CS.steeringAngleDeg)
+          movers.update([((str(p.radarSource), int(p.trackId)), ground_speed(p.vRel, p.yRel, CS.vEgo, turn)) for p in RD.points
+                         if str(p.radarSource).startswith("corner")], CS.vEgo, now)
           self.ev6_other_radar_points = tuple(
             p for p in RD.points if str(p.radarSource) not in ("corner180", "corner235", "corner430"))
       except Exception:
@@ -324,8 +331,19 @@ class Car:
       except Exception:
         tracker.clear()
         fused_points, fused_radar_points, consumed = rear_points, (), set()
-      remaining_corner = tuple(p for p in corner_points if id(p) not in consumed)
-      points = getattr(self, "ev6_other_radar_points", ()) + remaining_corner + fused_points
+      # The cluster gets only vehicles that have been seen driving, otherwise a row of parked cars slides past all the
+      # time. It has a side lane tracker of its own: the fused points above also go to radarTracks and stay as they are.
+      cluster_tracker = getattr(self, "ev6_cluster_side_lane_tracker", None)
+      if cluster_tracker is None:
+        cluster_tracker = self.ev6_cluster_side_lane_tracker = SideLaneTracker()
+      try:
+        movers = getattr(self, "ev6_corner_movers", None)
+        driving = tuple(p for p in corner_points if movers is not None and (str(p.radarSource), int(p.trackId)) in movers.known)
+        cluster_fused, _, used = cluster_tracker.update(rear_points, driving, now)
+      except Exception:
+        cluster_tracker.clear()
+        driving, cluster_fused, used = (), rear_points, set()
+      points = getattr(self, "ev6_other_radar_points", ()) + tuple(p for p in driving if id(p) not in used) + cluster_fused
       self.CI.CS.ev6_cluster_radar_snapshot = (now, points)
 
       # Publish the fused side-lane track (only when a real rear-scan

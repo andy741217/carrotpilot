@@ -18,6 +18,8 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from openpilot.selfdrive.car.moving import turn_rate
+
 PORT = 8099
 RATE = 20.0
 MAX_CLIENTS = 4
@@ -128,7 +130,7 @@ class Snapshot:
       leads = [(lead.dRel, lead.yRel) for lead in (rs.leadOne, rs.leadTwo) if lead.present and (lead.radar or lead.modelProb > 0.5)]
       if len(leads) == 2 and abs(leads[0][0] - leads[1][0]) < 3.0:
         leads.pop()
-    vehicles, returns = self.filter.update(points, leads, cs.vEgo, age("radarTracks"), now)
+    vehicles, returns = self.filter.update(points, leads, cs.vEgo, age("radarTracks"), now, turn_rate(cs.vEgo, cs.steeringAngleDeg))
     out["vehicles"] = [[round(v.d, 1), round(v.lat, 2), v.kind, int(v.oncoming)] for v in vehicles]
     out["returns"] = [rounded(r, 1) for r in returns] if SHOW_STATIONARY else []
 

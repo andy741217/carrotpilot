@@ -1,18 +1,18 @@
 """Tilted bird's-eye scene: offline roads as a backdrop, model lanes and radar vehicles on top.
 
-Pure geometry, no openpilot imports. Ground coordinates are metres from the front bumper, forward and left positive.
+Pure geometry, no openpilot imports beyond what tells vehicles from parked cars. Ground coordinates are metres from the front bumper, forward and left positive.
 """
 import math
 from typing import NamedTuple
 
 import numpy as np
 
+from openpilot.selfdrive.car.moving import MOVING, Movers, ground_speed
+
 EARTH = 6378137.0
 GPS_TO_BUMPER = 1.52      # the device sits this far behind the front bumper
 CAR_LENGTH, CAR_WIDTH = 4.6, 1.86
 BEHIND, AHEAD, SIDE = -34.0, 190.0, 150.0
-MOVING = 1.5              # m/s over ground
-TRACK_MEMORY = 1.0        # s a track may drop out and still be known as a vehicle
 SURROUND_IDS = 2100       # first track id of car/surround_objects.py
 MAX_GUESSES = 5           # cycles the front radar may guess a target before it is no longer drawn, see car/front_state.py
 MAX_AGE = 0.25            # s radar may be extrapolated
@@ -43,36 +43,37 @@ class Vehicle(NamedTuple):
 
 
 class VehicleFilter:
-  """Radar also returns guard rails and signs. A track is a vehicle once it has been seen moving, or when it is a lead."""
+  """Radar also returns guard rails, signs and parked cars. A track is a vehicle once it has been seen driving, or when it is a lead."""
   def __init__(self):
-    self.known: dict[tuple[str, int], float] = {}
+    self.front = Movers(standing=math.inf)  # a car that stops ahead of us stays
+    self.corner = Movers()
 
-  def update(self, points, leads, v_ego, age, now):
-    """points: radar rows. leads: (d, lat). Returns the vehicles and the leftover stationary returns."""
+  def update(self, points, leads, v_ego, age, now, turn=0.0):
+    """points: radar rows. leads: (d, lat). turn: our own, rad/s to the left. Returns the vehicles and the leftover stationary returns."""
     age = min(max(age, 0.0), MAX_AGE)
     vehicles = [Vehicle(d, lat, "lead", False) for d, lat in leads if math.isfinite(d) and math.isfinite(lat) and 0 < d < AHEAD]
-    self.known = {key: t for key, t in self.known.items() if now - t < TRACK_MEMORY}
     returns, tracks = [], []
     # The object list behind (ids from 2100) also holds the two fused side-lane tracks, which place a car less exactly
     if any(str(p.radarSource) == "corner430" and p.trackId >= SURROUND_IDS for p in points):
       points = [p for p in points if not (str(p.radarSource) == "corner430" and p.trackId < SURROUND_IDS)]
+    rows, front, corner = [], [], []
     for p in points:
-      speed = p.vRel if math.isfinite(p.vRel) else None
       key = (str(p.radarSource), p.trackId)
       if key[0] == "frontRadar" and p.trackState:
         if p.trackState >> 3 & 0xF > MAX_GUESSES:
           continue
         key += (p.trackState >> 7,)  # another target in the same slot has to be seen moving by itself
-      # The fused side-lane tracks only ever follow vehicles, also while everyone is stopped
-      if (key[0] == "corner430" and p.trackId < SURROUND_IDS) or (speed is not None and abs(v_ego + speed) > MOVING):
-        self.known[key] = now
-      elif key in self.known:
-        self.known[key] = now
-      d = p.dRel + (speed or 0.0) * age
+      speed = ground_speed(p.vRel, p.yRel, v_ego, turn) if math.isfinite(p.vRel) else 0.0
+      rows.append((p, key, speed))
+      (corner if key[0].startswith("corner") else front).append((key, speed))
+    known = self.front.update(front, v_ego, now) | self.corner.update(corner, v_ego, now)
+    for p, key, speed in rows:
+      d = p.dRel + (p.vRel * age if math.isfinite(p.vRel) else 0.0)
       if not (BEHIND + 2 < d < AHEAD and abs(p.yRel) < 40):
         continue
-      if key in self.known:
-        tracks.append(Vehicle(d, p.yRel, "corner" if key[0].startswith("corner") else "front", speed is not None and v_ego + speed < -MOVING))
+      # The fused side-lane tracks only ever follow vehicles, also while everyone is stopped
+      if key in known or (key[0] == "corner430" and p.trackId < SURROUND_IDS):
+        tracks.append(Vehicle(d, p.yRel, "corner" if key[0].startswith("corner") else "front", speed < -MOVING))
       else:
         returns.append((d, p.yRel))
     # Several radars see the same car, and one car can return several points

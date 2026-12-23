@@ -177,15 +177,20 @@ class TestScene(unittest.TestCase):
 
   def test_vehicles(self):
     f = scene.VehicleFilter()
+
+    def watch(points, start, v_ego=10.0, seconds=1.0, leads=(), turn=0.0):
+      for i in range(round(seconds * 20) + 1):
+        out = f.update(points, leads, v_ego, 0.0, start + i / 20, turn)
+      return out
     rail = track("frontRadar", 1, 20, 6, -10)       # stationary
     car = track("frontRadar", 2, 30, 0, -2)
     same = track("corner180", 2, 31, 0.5, -2)       # same car, same number, other radar
     oncoming = track("frontRadar", 3, 40, 8, -25)
-    vehicles, returns = f.update([rail, car, same, oncoming], [], 10.0, 0.0, 1.0)
+    vehicles, returns = watch([rail, car, same, oncoming], 1.0)
     self.assertEqual([(v.kind, v.oncoming) for v in vehicles], [("front", True), ("front", False)])
     self.assertEqual(len(returns), 1)
     # a car that stops stays a car, also in a queue
-    vehicles, _ = f.update([track("frontRadar", 2, 12, 0, 0)], [], 0.0, 0.0, 1.5)
+    vehicles, _ = f.update([track("frontRadar", 2, 12, 0, 0)], [], 0.0, 0.0, 2.5)
     self.assertEqual(len(vehicles), 1)
     # a number that comes back later has to move again
     vehicles, returns = f.update([track("frontRadar", 2, 12, 0, 0)], [], 0.0, 0.0, 9.0)
@@ -194,20 +199,24 @@ class TestScene(unittest.TestCase):
     vehicles, _ = f.update([track("corner430", 2000, -20, 3.5, 0), track("corner430", 2001, -6, -3.5, 0)], [], 0.0, 0.0, 9.05)
     self.assertEqual([(v.d, v.lat) for v in vehicles], [(-6, -3.5), (-20, 3.5)])
     # with the object list present the fused tracks would only double its cars, and what never moved is not a car
-    vehicles, returns = f.update([track("corner430", 2000, -8, 3.5, 0), track("corner430", 2100, -10, 3.4, 1), track("corner430", 2101, -12, 0, -8)],
-                                 [], 8.0, 0.0, 9.08)
+    vehicles, returns = watch([track("corner430", 2000, -8, 3.5, 0), track("corner430", 2100, -10, 3.4, 1), track("corner430", 2101, -12, 0, -8)], 20.0, 8.0)
     self.assertEqual(([v.d for v in vehicles], len(returns)), ([-10], 1))
     # the front radar guesses for too long
-    f, car = scene.VehicleFilter(), track("frontRadar", 40, 30, 0, 0)
-    for guesses, seen in ((0, 1), (5, 1), (6, 0)):
+    car = track("frontRadar", 40, 30, 0, 0)
+    car.trackState = 4
+    watch([car], 30.0)
+    for guesses, seen in ((5, 1), (6, 0)):
       car.trackState = 4 | guesses << 3
-      self.assertEqual(len(f.update([car], [], 10.0, 0.0, 9.0)[0]), seen)
+      self.assertEqual(len(f.update([car], [], 10.0, 0.0, 31.0)[0]), seen)
     # the slot goes on to something that stands still
     car.trackState, car.vRel = 3 | 1 << 7, -10
-    vehicles, returns = f.update([car], [], 10.0, 0.0, 9.1)
+    vehicles, returns = watch([car], 31.1)
+    self.assertEqual((len(vehicles), len(returns)), (0, 1))
+    # parked cars seem to move while we turn
+    vehicles, returns = watch([track("corner180", 1000, 8, 6, -6.0)], 40.0, 8.0, turn=0.33)
     self.assertEqual((len(vehicles), len(returns)), (0, 1))
     # a lead is always a car and is not doubled by its track
-    vehicles, _ = f.update([track("frontRadar", 5, 12, 0, 5)], [(11.5, 0.1)], 0.0, 0.0, 9.1)
+    vehicles, _ = watch([track("frontRadar", 5, 12, 0, 5)], 50.0, 0.0, 2.0, [(11.5, 0.1)])
     self.assertEqual([v.kind for v in vehicles], ["lead"])
 
   def test_curve(self):

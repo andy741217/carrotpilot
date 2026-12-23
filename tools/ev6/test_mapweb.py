@@ -25,13 +25,16 @@ class Sm(dict):
 
 
 def car_state():
-  return Obj(vEgo=10.0, vEgoCluster=10.2, vCruiseCluster=50.0, leftBlindspot=False, rightBlindspot=True)
+  return Obj(steeringAngleDeg=0.0, vEgo=10.0, vEgoCluster=10.2, vCruiseCluster=50.0, leftBlindspot=False, rightBlindspot=True)
 
 
 class TestSnapshot(unittest.TestCase):
   def snapshot(self, sm):
     with tempfile.TemporaryDirectory() as root:
-      return json.loads(server.Snapshot(root, 1.52, True).update(sm, 10.0))
+      snapshot = server.Snapshot(root, 1.52, True)
+      for t in (9.0 + i / 20 for i in range(20)):  # radar targets have to be seen driving first
+        snapshot.filter.update(sm["radarTracks"].displayPoints if "radarTracks" in sm else [], [], 10.0, 0.0, t)
+      return json.loads(snapshot.update(sm, 10.0))
 
   def test_nothing_running(self):
     self.assertFalse(self.snapshot(Sm())["live"])
