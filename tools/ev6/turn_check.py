@@ -96,6 +96,32 @@ def judge(r):
   return n, verdicts or ["有跟上模型"]
 
 
+def find_logs(root):
+  """(time of the last write, file) of every full log. The folder's own time changes when files in it are deleted."""
+  found = []
+  for folder in Path(root).iterdir():
+    path = next((p for n in ("rlog.zst", "rlog") if (p := folder / n).is_file()), None)
+    if path is not None:
+      found.append((path.stat().st_mtime, path))
+  return sorted(found)
+
+
+def away(stamp, minutes):
+  """Minutes between a moment and a time of day in Taiwan."""
+  return abs(((stamp + TAIWAN) / 60 - minutes + 720) % 1440 - 720)
+
+
+def drives(logs):
+  """One line per stretch of logs without a gap."""
+  spans = []
+  for stamp, _ in logs:
+    if spans and stamp - spans[-1][1] < 180:
+      spans[-1][1:] = [stamp, spans[-1][2] + 1]
+    else:
+      spans.append([stamp, stamp, 1])
+  return [f"  {time.strftime('%m/%d %H:%M', time.gmtime(a - 60 + TAIWAN))} - {time.strftime('%H:%M', time.gmtime(b + TAIWAN))}  {n} 段" for a, b, n in spans]
+
+
 def main():
   parser = argparse.ArgumentParser()
   parser.add_argument("root", nargs="?")
@@ -110,21 +136,15 @@ def main():
     args.root = Paths.log_root()
   os.nice(15)
 
-  folders = sorted((p for p in Path(args.root).iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime)
+  logs = find_logs(args.root)
+  chosen = logs
   if args.at:
     hour, minute = (int(x) for x in args.at.split(":"))
-
-    def away(stamp):
-      """Minutes from the wanted time of day."""
-      return abs((stamp + TAIWAN) / 60 % 1440 - hour * 60 - minute + 720) % 1440 - 720
-    folders = [p for p in folders if abs(away(p.stat().st_mtime)) <= 4]
-  folders = folders[-args.segments:]
+    chosen = [x for x in logs if away(x[0], hour * 60 + minute) <= 5]
+  chosen = chosen[-args.segments:]
 
   lines, reader, looked = [], Reader(), 0
-  for folder in folders:
-    path = next((p for n in ("rlog.zst", "rlog") if (p := folder / n).is_file()), None)
-    if path is None:
-      continue
+  for _, path in chosen:
     reader.rows, reader.last = [], 0.0
     try:
       for e in events(path):
@@ -142,7 +162,7 @@ def main():
         continue
       stamp = r[0, 0] + (reader.clock or 0)
       clock = time.strftime("%m/%d %H:%M:%S", time.gmtime(stamp + TAIWAN)) if reader.clock else "?"
-      if args.at and reader.clock and abs((stamp + TAIWAN) / 60 % 1440 - hour * 60 - minute) > 2.5:
+      if args.at and reader.clock and away(stamp, hour * 60 + minute) > 2.5:
         continue
       lines.append(f"[{clock}] {n['speed']:.0f}km/h 模型要 {n['model']:.0f} 限制後 {n['limited']:.0f} 實際 {n['angle']:.0f} 度 " +
                    f"力道最大 {100 * n['torque']:.0f}%")
@@ -151,8 +171,11 @@ def main():
         for q in r[::max(1, int(0.5 / np.median(np.diff(r[:, 0]))))]:
           marks = ("" if q[6] else " OP關") + (" 手" if q[7] else "")
           lines.append(f"  {q[0] - r[0, 0]:4.1f}s {q[1] * 3.6:3.0f}km/h 模型{q[3]:5.0f} 限制後{q[4]:5.0f} 實際{q[2]:5.0f} 力{100 * q[5]:4.0f}%{marks}")
-  print(f"EV6TURN v1 segments={looked}")
+  print(f"EV6TURN v2 segments={looked}")
   print("\n".join(lines if args.at else lines[-30:]) or "沒有找到大彎")
+  if not lines:
+    print("車上有的紀錄：")
+    print("\n".join(drives(logs)[-12:]) or "一段都沒有")
 
 
 if __name__ == "__main__":

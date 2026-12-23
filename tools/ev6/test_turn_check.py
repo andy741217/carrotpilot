@@ -1,7 +1,9 @@
+import os
+
 import numpy as np
 import pytest
 
-from tools.ev6.turn_check import judge, turns
+from tools.ev6.turn_check import away, drives, find_logs, judge, turns
 
 
 def turn(model=150.0, limited=None, follow=1.0, late=0.3, torque=0.6, active=True, hands=False, sign=1):
@@ -28,3 +30,17 @@ def test_verdicts(change, verdict, sign):
 
 def test_straight_is_no_turn():
   assert turns(turn(model=10.0)) == []
+
+
+def test_finds_logs_by_their_own_time(tmp_path):
+  start = 1766485800  # 18:30 in Taiwan
+  for i, minutes in enumerate((0, 1, 2, 30)):
+    (tmp_path / f"r--{i}").mkdir()
+    log = tmp_path / f"r--{i}" / "rlog.zst"
+    log.write_bytes(b"")
+    os.utime(log, (start + 60 * minutes,) * 2)  # the folders have the time of now
+  (tmp_path / "boot").mkdir()
+  logs = find_logs(tmp_path)
+  assert [away(t, 18 * 60 + 31) for t, _ in logs] == pytest.approx([1, 0, 1, 29])
+  assert [line.split()[-2:] for line in drives(logs)] == [["3", "段"], ["1", "段"]]
+  assert away(start, 5) == pytest.approx(335)
