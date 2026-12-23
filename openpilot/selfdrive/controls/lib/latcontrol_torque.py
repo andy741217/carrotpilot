@@ -148,7 +148,8 @@ class LatControlTorque(LatControl):
 
     self.smooth_setpoint = is_ev6_harness(CP)
     servo_mode = ev6_angle_servo.read_mode() if is_ev6_harness(CP) else ev6_angle_servo.OFF
-    self.angle_servo = ev6_angle_servo.AngleServo(dt, ev6_servo_learning.learned_stiffness()) if servo_mode != ev6_angle_servo.OFF else None
+    self.angle_servo = ev6_angle_servo.AngleServo(dt) if servo_mode != ev6_angle_servo.OFF else None
+    self.live_stiffness = ev6_servo_learning.live_stiffness() if self.angle_servo is not None else None
     self.servo_blend_speeds = ev6_angle_servo.blend_speeds(servo_mode)
 
     self.highway_damping = ev6_highway_damping.HighwayDamping(dt) if is_ev6_harness(CP) and ev6_highway_damping.enabled() else None
@@ -181,6 +182,8 @@ class LatControlTorque(LatControl):
     self.lat_accel_request_buffer.append(future_desired_lateral_accel)
 
     if self.angle_servo is not None:
+      if self.live_stiffness is not None:
+        self.angle_servo.stiffness = self.live_stiffness.update()
       self.angle_servo.feed(math.degrees(VM.get_steer_from_curvature(-desired_curvature, CS.vEgo, params.roll)))
 
     roll_compensation = params.roll * ACCELERATION_DUE_TO_GRAVITY

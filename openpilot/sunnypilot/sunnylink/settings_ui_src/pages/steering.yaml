@@ -251,7 +251,7 @@ sections:
   - key: Ev6ServoLearning
     widget: multiple_button
     title: 自動學習 (Self-Learning)
-    description: 熄火後分析行車紀錄，學習低、中、高速（88 以下）過彎需要的力道。每段累積 60 秒彎道、資料合格就直接套用，下次發動生效，最多改 25%。
+    description: 邊開邊學低、中、高速（88 以下）過彎需要的力道。每段累積 40 秒彎道、資料合格就在行車中慢慢套用，最多改 25%。
     options:
     - value: 0
       label: 關
@@ -264,7 +264,7 @@ sections:
   - key: Ev6ServoLearningStatus
     widget: info
     title: 學習進度
-    description: 熄火後更新。
+    description: 行車中約每分鐘更新。
 - id: lane_change
   title: Lane Change
   description: Automatic lane change timing and behavior

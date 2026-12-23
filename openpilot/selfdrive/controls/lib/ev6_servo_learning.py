@@ -1,7 +1,7 @@
 """What the EV6 angle servo learns from its own drives: how much torque holds the steering in a curve, per speed range.
 
 Only the stiffness table is scaled. It is feedforward, so a wrong value costs accuracy in curves and is corrected by the
-feedback, but it cannot make the servo loop unstable. The change is limited to a quarter and only made between drives.
+feedback, but it cannot make the servo loop unstable. The change is limited to a quarter and fades in at 1 % per second.
 
 Straight driving says nothing about stiffness, so only time in curves counts. On highways the wheel turns by about a
 degree, too little to learn from, so nothing is learned above 88 km/h.
@@ -21,7 +21,8 @@ from openpilot.selfdrive.controls.lib import ev6_angle_servo as servo
 PARAM, STATUS_PARAM = "Ev6ServoLearning", "Ev6ServoLearningStatus"
 OFF, LEARN_ONLY, APPLY = 0, 1, 2
 STATE_FILE = "/data/ev6_servo_learning.json"
-VERSION = 1
+LIVE_FILE = "/dev/shm/ev6_servo_scales.json"   # only the scales, for the controller while driving
+VERSION = 2
 
 
 class Band(NamedTuple):
@@ -32,17 +33,18 @@ class Band(NamedTuple):
   nodes: tuple       # entries of the servo's tables that this range scales
 
 
-BANDS = (Band("低", 3.5, 11.0, 6.0, (0, 1, 2)), Band("中", 11.0, 17.0, 4.0, (3, 4)), Band("高", 17.0, 24.5, 3.0, (5, 6, 7)))
+BANDS = (Band("低", 3.5, 11.0, 3.0, (0, 1, 2)), Band("中", 11.0, 17.0, 3.0, (3, 4)), Band("高", 17.0, 24.5, 3.0, (5, 6, 7)))
 
 DELAY = 12                    # frames from torque to angle
 MAX_ANGLE = 90.0
 SMOOTH = 31                   # frames
-NEED_SECONDS = 60.0           # of curves in a range before anything is applied
-NEED_CHUNKS = 4               # from different minutes
+NEED_SECONDS = 40.0           # of curves in a range before anything is applied
+NEED_CHUNKS = 3               # from different minutes
 KEEP_SECONDS = 300.0          # of curves, the newest
 MAX_CHUNKS = 150
 MAX_SPREAD = 0.15             # both halves of the data have to agree this well
 LIMIT = 0.25                  # largest change of the table
+FADE = 0.01                   # per second
 
 # Unknowns: scale of stiffness, friction and viscous table, scale of roll, torque per driver torque, offset
 PRIOR = np.array([1.0, 1.0, 1.0, 1.0, -0.1, 0.0])
@@ -138,7 +140,7 @@ def estimate(chunks):
 
 
 def new_state():
-  return {"signature": signature(), "done": [], "bands": [{"chunks": [], "scale": 1.0} for _ in BANDS]}
+  return {"signature": signature(), "bands": [{"chunks": [], "scale": 1.0} for _ in BANDS]}
 
 
 def valid(state):
@@ -160,8 +162,8 @@ def load_state(path=None):
   return new_state()
 
 
-def add_minute(state, name, pieces, mode):
-  """Take in one log segment. mode: the servo setting it was driven with."""
+def add_minute(state, pieces, mode):
+  """Take in about a minute of driving. mode: the servo setting it was driven with. True if there was a curve in it."""
   for band, store in zip(BANDS, state["bands"], strict=True):
     c = chunk(pieces, band)
     if c is not None:
@@ -169,11 +171,11 @@ def add_minute(state, name, pieces, mode):
       while len(store["chunks"]) > MAX_CHUNKS or sum(x["seconds"] for x in store["chunks"][1:]) > KEEP_SECONDS:
         store["chunks"].pop(0)
       store["new"] = True
-  state["done"].append(name)
+  return any(store.get("new", False) for store in state["bands"])
 
 
 def step(state):
-  """Once after a drive with new data: each range takes over what its data says, if the data is good enough."""
+  """With new data: each range takes over what its data says, if the data is good enough."""
   changed = False
   for store in state["bands"]:
     if not store.pop("new", False):
@@ -208,15 +210,62 @@ def status(state):
   return " | ".join(parts)
 
 
-def learned_stiffness(params=None, path=None):
-  """The servo's stiffness table for this drive. Anything odd gives the original one."""
+def live_text(state):
+  return json.dumps({"signature": signature(), "scales": node_scales(state)})
+
+
+def read_scales(path):
+  """Scales from LIVE_FILE, None if there is anything odd about it."""
+  try:
+    with open(path) as f:
+      data = json.load(f)
+    scales = data["scales"]
+    if data["signature"] == signature() and len(scales) == len(servo.SPEEDS) and all(abs(float(s) - 1) <= LIMIT + 1e-9 for s in scales):
+      return [float(s) for s in scales]
+  except (OSError, ValueError, KeyError, TypeError):
+    pass
+  return None
+
+
+class LiveStiffness:
+  """The servo's stiffness table. Starts with what earlier drives have shown and follows the learner while driving."""
+  def __init__(self, state_path=None, live_path=None):
+    self.live_path = live_path or LIVE_FILE
+    self.scales = node_scales(load_state(state_path))
+    self.wanted = self.scales
+    self.stamp = self._stamp()  # what is there already is from before this drive
+    self.frame = 0
+    self.table = self._table()
+
+  def _table(self):
+    return [k * s for k, s in zip(servo.STIFFNESS, self.scales, strict=True)]
+
+  def _stamp(self):
+    try:
+      return os.stat(self.live_path).st_mtime_ns
+    except OSError:
+      return None
+
+  def update(self):
+    """Every frame of 10 ms, does something once a second."""
+    self.frame += 1
+    if self.frame % 100 == 0:
+      stamp = self._stamp()
+      if stamp != self.stamp:
+        self.stamp = stamp
+        self.wanted = read_scales(self.live_path) or self.wanted
+      if self.scales != self.wanted:
+        self.scales = [s + min(max(w - s, -FADE), FADE) for s, w in zip(self.scales, self.wanted, strict=True)]
+        self.table = self._table()
+    return self.table
+
+
+def live_stiffness(params=None, **paths):
+  """None: steer with the original table."""
   try:
     if params is None:
       from openpilot.common.params import Params
       params = Params()
-    if params.get(PARAM) != APPLY or not os.path.exists(path or STATE_FILE):
-      return servo.STIFFNESS
-    scales = node_scales(load_state(path))
-    return [k * s for k, s in zip(servo.STIFFNESS, scales, strict=True)]
+    return LiveStiffness(**paths) if params.get(PARAM) == APPLY else None
   except Exception:
-    return servo.STIFFNESS
+    return None

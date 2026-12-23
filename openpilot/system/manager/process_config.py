@@ -73,7 +73,7 @@ def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 def ev6_servo_learning(started: bool, params: Params, CP: car.CarParams) -> bool:
   try:
-    return not started and not PC and (params.get("Ev6ServoLearning") or 0) > 0
+    return started and not PC and (params.get("Ev6ServoLearning") or 0) > 0
   except Exception:  # params library from before the setting existed
     return False
 

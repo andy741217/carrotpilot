@@ -1,11 +1,13 @@
 """The EV6 angle servo's learning, against a simulated steering whose true values are known."""
 import json
 import math
+from types import SimpleNamespace
 from unittest import mock
 
 import numpy as np
 import pytest
 
+from openpilot.selfdrive.controls import ev6_servo_learner as learner
 from openpilot.selfdrive.controls.lib import ev6_angle_servo as servo
 from openpilot.selfdrive.controls.lib import ev6_servo_learning as learning
 
@@ -36,8 +38,9 @@ def drive(speed, stiffness=1.0, friction=1.0, delay=10, seconds=60, seed=0, tabl
 def learn(band, minutes, state=None, **plant):
   state = state or learning.new_state()
   speed = 0.5 * (learning.BANDS[band].low + learning.BANDS[band].high)
-  for i in range(minutes):
-    learning.add_minute(state, f"m{len(state['done'])}", [drive(speed, seed=len(state["done"]) * 7 + i, **plant)], 1)
+  for _ in range(minutes):
+    state["seed"] = state.get("seed", 0) + 1
+    learning.add_minute(state, [drive(speed, seed=state["seed"], **plant)], 1)
   return state
 
 
@@ -77,7 +80,7 @@ def test_settles():
 
 
 def test_too_little_or_straight_driving_changes_nothing():
-  state = learn(1, 2, stiffness=1.2)
+  state = learn(1, 1, stiffness=1.2)
   assert not learning.step(state) and state["bands"][1]["scale"] == 1.0
   state = learn(1, 10, stiffness=1.2, amplitude=1.5)
   assert not learning.step(state) and state["bands"][1]["scale"] == 1.0
@@ -118,40 +121,98 @@ def test_extremes_of_the_learned_range_stay_steady():
         assert np.ptp(s[-600:, 1]) < 0.5, (scale, speed, plant)
 
 
-def test_only_a_sound_file_is_used(tmp_path):
-  class Params:
-    def __init__(self, value):
-      self.value = value
+class Params:
+  def __init__(self, value):
+    self.value = value
 
-    def get(self, key):
-      assert key == learning.PARAM
-      return self.value
+  def get(self, key):
+    assert key == learning.PARAM
+    return self.value
 
-  path = tmp_path / "state.json"
+
+def test_only_sound_files_are_used(tmp_path):
+  path, live = str(tmp_path / "state.json"), str(tmp_path / "live.json")
   state = learning.new_state()
   state["bands"][1]["scale"] = 1.1
-  path.write_text(json.dumps(state))
-  used = learning.learned_stiffness(Params(learning.APPLY), str(path))
-  assert used[3] == pytest.approx(servo.STIFFNESS[3] * 1.1) and used[0] == servo.STIFFNESS[0] and used[-2:] == servo.STIFFNESS[-2:]
+  (tmp_path / "state.json").write_text(json.dumps(state))
+  table = learning.LiveStiffness(path, live).table
+  assert table[3] == pytest.approx(servo.STIFFNESS[3] * 1.1) and table[0] == servo.STIFFNESS[0] and table[-2:] == servo.STIFFNESS[-2:]
   for mode in (None, learning.OFF, learning.LEARN_ONLY):
-    assert learning.learned_stiffness(Params(mode), str(path)) == servo.STIFFNESS
+    assert learning.live_stiffness(Params(mode)) is None
+  assert learning.live_stiffness(Params(learning.APPLY), state_path=path, live_path=live).table == table
 
   broken = []
   for value in (3.0, float("nan"), "1.1", None):
     state["bands"][1]["scale"] = value
     broken.append(json.dumps(state))
   for text in (*broken, "", "{", "[]", "null", "{}"):
-    path.write_text(text)
-    assert learning.learned_stiffness(Params(learning.APPLY), str(path)) == servo.STIFFNESS, text
+    (tmp_path / "state.json").write_text(text)
+    assert learning.LiveStiffness(path, live).table == servo.STIFFNESS, text
   state["bands"][1]["scale"] = 1.1
-  path.write_text(json.dumps(state))
+  (tmp_path / "state.json").write_text(json.dumps(state))
   with mock.patch.object(servo, "FRICTION", [0.0] * len(servo.FRICTION)):  # learned for other tables
-    assert learning.learned_stiffness(Params(learning.APPLY), str(path)) == servo.STIFFNESS
+    assert learning.LiveStiffness(path, live).table == servo.STIFFNESS
+
+  for text in ("", "null", "[]", '{"scales": [1]}', learning.live_text(state).replace("1.1", "9.0"), learning.live_text(state).replace("1.1", "NaN")):
+    (tmp_path / "live.json").write_text(text)
+    assert learning.read_scales(live) is None, text
+
+
+def test_fades_in_while_driving(tmp_path):
+  path, live = str(tmp_path / "state.json"), str(tmp_path / "live.json")
+  follow = learning.LiveStiffness(path, live)
+  for _ in range(500):
+    assert follow.update() == servo.STIFFNESS
+  state = learning.new_state()
+  state["bands"][0]["scale"] = 1.12
+  learner.write(live, learning.live_text(state))
+  seen = [follow.update()[0] / servo.STIFFNESS[0] for _ in range(1600)]
+  assert max(np.diff([1.0, *seen])) <= learning.FADE + 1e-9
+  assert seen[600] < 1.08 and seen[-1] == pytest.approx(1.12)
+  learner.write(live, "nonsense")
+  assert [follow.update() for _ in range(300)][-1][0] == pytest.approx(1.12 * servo.STIFFNESS[0])
+
+
+def test_learns_and_applies_within_one_drive(tmp_path):
+  """Messages in, table out: a car that needs 20 % more is steered with about that after a few minutes."""
+  path, live, status = str(tmp_path / "state.json"), str(tmp_path / "live.json"), []
+  L, follow = learner.Learner(1, status.append, path, live), learning.LiveStiffness(path, live)
+  history = []
+  for minute in range(4):
+    rows = drive(14.0, 1.2, seed=minute + 40, table=follow.table)
+    history.append(follow.table[3] / servo.STIFFNESS[3])
+    for i, (v, angle, torque, driver, roll, _) in enumerate(rows):
+      t = int((minute * 60 + i / 100 + 1) * 1e9)
+      L.feed([message(t, "controlsState", desiredCurvature=0.0, curvature=0.0),
+              message(t - 4, "carState", vEgo=v, steeringAngleDeg=angle + 0.5, steeringTorque=driver, steeringPressed=False, steerFaultTemporary=False),
+              message(t - 3, "carOutput", actuatorsOutput=SimpleNamespace(torque=torque)),
+              message(t - 2, "carControl", latActive=True), message(t - 1, "vehicleParameters", angleOffsetDeg=0.5, roll=roll)])
+      follow.update()
+  for _ in range(2500):
+    follow.update()
+  assert history[0] == 1.0
+  assert abs(follow.table[3] / servo.STIFFNESS[3] - 1.2) < 0.08
+  assert "中速 +" in status[-1]
+  assert learning.LiveStiffness(path, live).table[3] == pytest.approx(L.state["bands"][1]["scale"] * servo.STIFFNESS[3])  # kept for the next drive
+
+
+def message(t, kind, **fields):
+  return SimpleNamespace(which=lambda: kind, logMonoTime=t, **{kind: SimpleNamespace(**fields)})
+
+
+def test_driver_steering_is_not_learned_from():
+  c = learner.Collector()
+  for i in range(1000):
+    c.feed(message(i * 10_000_000, "carState", vEgo=14.0, steeringAngleDeg=10.0, steeringTorque=300, steeringPressed=True, steerFaultTemporary=False))
+    c.feed(message(i * 10_000_000, "carControl", latActive=True))
+    c.feed(message(i * 10_000_000, "vehicleParameters", angleOffsetDeg=0.0, roll=0.0))
+    c.feed(message(i * 10_000_000 + 1, "controlsState", desiredCurvature=0.0, curvature=0.0))
+  assert c.seconds() > 9 and c.take() == [] and c.rows == []
 
 
 def test_data_is_limited_and_empty_input_is_fine():
   state = learn(1, 14, stiffness=1.0)
   assert sum(c["seconds"] for c in state["bands"][1]["chunks"]) < learning.KEEP_SECONDS + 60
   for odd in ([], [np.zeros((10, 6))], [np.full((500, 6), np.nan)]):
-    learning.add_minute(state, "x", odd, None)
+    learning.add_minute(state, odd, None)
   assert learning.valid(state)

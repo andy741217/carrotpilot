@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Reads new drives while the car is off and updates what the EV6 angle servo has learned. See lib/ev6_servo_learning.py.
+"""Learns the EV6 angle servo's stiffness table from the messages of the running drive. See lib/ev6_servo_learning.py.
 
-Status:      cd /data/openpilot && PYTHONPATH=. python3 openpilot/selfdrive/controls/ev6_servo_learner.py --status
-Start over:  the same with --reset
+Status:           cd /data/openpilot && PYTHONPATH=. python3 openpilot/selfdrive/controls/ev6_servo_learner.py --status
+Start over:       the same with --reset
+From old drives:  the same with --from-logs, car off. Not needed, saves driving the first minutes again
 """
 import argparse
 import json
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -14,61 +16,46 @@ import numpy as np
 
 from openpilot.selfdrive.controls.lib import ev6_servo_learning as learning
 
-NEWEST = 200          # minutes of driving looked at the first time
+SERVICES = ("carControl", "carState", "carOutput", "vehicleParameters", "controlsState")
+PERIOD = 0.1          # s between looks at the queues
+MINUTE = 60.0         # s of driving taken in at once
 MIN_PIECE = 3.0       # s
-IDLE = 60.0           # s between looks for new drives
-SETTLE = 30.0         # s, a log that was just written may not be complete
 TARGET_LEAD = 0.31    # s, the wanted angle is meant for this much later
 
 
-def events(path):
-  import zstandard
-  from openpilot.cereal import log
-  data = path.read_bytes()
-  if data[:4] == b"\x28\xb5\x2f\xfd":
-    data = zstandard.ZstdDecompressor().stream_reader(data, read_across_frames=True).read()
-  yield from log.Event.read_multiple_bytes(data)
+class Collector:
+  """Turns messages in the order of their time into rows for the learning."""
+  def __init__(self):
+    self.car = self.control = self.params = None
+    self.torque = self.last = 0.0
+    self.rows = []
 
-
-def has_curves(path):
-  """From the small log, to leave most of the big ones alone."""
-  active, hits = False, 0
-  for e in events(path):
+  def feed(self, e):
     kind = e.which()
-    if kind == "carControl":
-      active = e.carControl.latActive
-    elif kind == "carState":
-      cs = e.carState
-      hits += bool(active and 3.5 < cs.vEgo < 24.5 and abs(cs.steeringAngleDeg) > 3.0)
-  return hits > 5
-
-
-def read(path):
-  """(pieces, servo setting). Pieces: hands-off steering on an even 100 Hz grid, see learning.chunk."""
-  car = control = params = None
-  torque, last, mode, out = 0.0, 0.0, None, []
-  for e in events(path):
-    kind = e.which()
-    if kind == "initData":
-      for entry in e.initData.params.entries:
-        if entry.key == "Ev6AngleServo":
-          mode = int(entry.value or b"0")
-    elif kind == "carState":
-      car = e.carState
+    if kind == "carState":
+      self.car = e.carState
     elif kind == "carOutput":
-      torque = e.carOutput.actuatorsOutput.torque
+      self.torque = e.carOutput.actuatorsOutput.torque
     elif kind == "carControl":
-      control = e.carControl
+      self.control = e.carControl
     elif kind == "vehicleParameters":
-      params = e.vehicleParameters
-    elif kind == "controlsState" and None not in (car, control, params):
-      c, t = e.controlsState, e.logMonoTime / 1e9
-      if t - last < 0.005:
-        continue
-      last = t
-      ok = control.latActive and not car.steeringPressed and car.vEgo > 3.0 and not car.steerFaultTemporary
-      out.append((t, car.vEgo, car.steeringAngleDeg - params.angleOffsetDeg, torque, car.steeringTorque, params.roll, c.desiredCurvature, c.curvature, ok))
-  return pieces(np.array(out, dtype=float)), mode
+      self.params = e.vehicleParameters
+    elif kind == "controlsState" and None not in (self.car, self.control, self.params):
+      c, cs, t = e.controlsState, self.car, e.logMonoTime / 1e9
+      if t - self.last < 0.005:
+        return
+      self.last = t
+      ok = self.control.latActive and not cs.steeringPressed and cs.vEgo > 3.0 and not cs.steerFaultTemporary
+      self.rows.append((t, cs.vEgo, cs.steeringAngleDeg - self.params.angleOffsetDeg, self.torque, cs.steeringTorque, self.params.roll,
+                        c.desiredCurvature, c.curvature, ok))
+
+  def seconds(self):
+    return self.rows[-1][0] - self.rows[0][0] if self.rows else 0.0
+
+  def take(self):
+    """Hands-off steering on an even 100 Hz grid, see learning.chunk."""
+    rows, self.rows = self.rows, []
+    return pieces(np.array(rows, dtype=float))
 
 
 def pieces(data):
@@ -91,46 +78,36 @@ def pieces(data):
   return result
 
 
-def save(state, path=None):
-  from openpilot.common.utils import atomic_write
-  with atomic_write(path or learning.STATE_FILE, overwrite=True) as f:
-    json.dump(state, f)
+def write(path, text):
+  """Readers see the old or the new file, never half of one."""
+  temporary = f"{path}.tmp"
+  with open(temporary, "w") as f:
+    f.write(text)
+  os.replace(temporary, path)
 
 
-def new_segments(root, state):
-  everything = [p for p in Path(root).iterdir() if p.is_dir()]
-  done = {p.name for p in everything} & set(state["done"])  # deleted drives need no entry any more
-  state["done"] = sorted(done)
-  folders = [p for p in everything if p.name not in done]
-  ready = [p for p in folders if not (p / "rlog.lock").exists() and time.time() - p.stat().st_mtime > SETTLE  # noqa: TID251
-           and any((p / n).is_file() for n in ("rlog.zst", "rlog"))]
-  ready.sort(key=lambda p: p.stat().st_mtime)
-  state["done"] += [p.name for p in ready[:-NEWEST]]  # oldest first matters, so these are not read later
-  return ready[-NEWEST:]
+class Learner:
+  def __init__(self, mode, put_status, state_path=None, live_path=None):
+    self.state_path, self.live_path = state_path or learning.STATE_FILE, live_path or learning.LIVE_FILE
+    self.state = learning.load_state(self.state_path)
+    self.mode, self.put_status = mode, put_status
+    self.collector = Collector()
 
+  def minute(self):
+    """True if the table changed."""
+    if not learning.add_minute(self.state, self.collector.take(), self.mode):
+      return False
+    changed = learning.step(self.state)
+    write(self.state_path, json.dumps(self.state))
+    if changed:
+      write(self.live_path, learning.live_text(self.state))
+    self.put_status(learning.status(self.state))
+    return changed
 
-def take_in(folder, state):
-  small, full = ([p for n in names if (p := folder / n).is_file()] for names in (("qlog.zst", "qlog"), ("rlog.zst", "rlog")))
-  try:
-    found, mode = read(full[0]) if full and (not small or has_curves(small[0])) else ([], None)
-  except Exception:  # cut off by a power loss, or a log of another version
-    found, mode = [], None
-  learning.add_minute(state, folder.name, found, mode)
-
-
-def run_once(root, state, put_status, path=None, pause=0.5):
-  segments = new_segments(root, state)
-  for i, folder in enumerate(segments):
-    take_in(folder, state)
-    if i % 5 == 4:
-      save(state, path)
-      put_status(learning.status(state) + f" (分析中 {i + 1}/{len(segments)})")
-    time.sleep(pause)
-  if segments:
-    learning.step(state)
-    save(state, path)
-    put_status(learning.status(state))
-  return len(segments)
+  def feed(self, messages):
+    for e in sorted(messages, key=lambda e: e.logMonoTime):
+      self.collector.feed(e)
+    return self.collector.seconds() >= MINUTE and self.minute()
 
 
 def details(state):
@@ -148,36 +125,75 @@ def details(state):
   return "\n".join(lines)
 
 
+def log_events(path):
+  import zstandard
+  from openpilot.cereal import log
+  data = path.read_bytes()
+  if data[:4] == b"\x28\xb5\x2f\xfd":
+    data = zstandard.ZstdDecompressor().stream_reader(data, read_across_frames=True).read()
+  yield from log.Event.read_multiple_bytes(data)
+
+
+def from_logs(root, newest=200):
+  """A new state from the drives on the device."""
+  state = learning.new_state()
+  folders = sorted((p for p in Path(root).iterdir() if p.is_dir()), key=lambda p: p.stat().st_mtime)[-newest:]
+  for i, folder in enumerate(folders):
+    full = next((p for n in ("rlog.zst", "rlog") if (p := folder / n).is_file()), None)
+    collector, mode = Collector(), None
+    try:
+      for e in log_events(full) if full else ():
+        if e.which() == "initData":
+          mode = next((int(x.value or b"0") for x in e.initData.params.entries if x.key == "Ev6AngleServo"), None)
+        elif e.which() in SERVICES:
+          collector.feed(e)
+      learning.add_minute(state, collector.take(), mode)
+    except Exception:  # cut off by a power loss, or a log of another version
+      pass
+    if i % 10 == 9:
+      print(f"... {i + 1}/{len(folders)}  {learning.status(state)}", flush=True)
+  learning.step(state)
+  return state
+
+
 def main():
   parser = argparse.ArgumentParser()
-  parser.add_argument("--status", action="store_true")
-  parser.add_argument("--reset", action="store_true")
+  for name in ("--status", "--reset", "--from-logs"):
+    parser.add_argument(name, action="store_true")
   args, _ = parser.parse_known_args()
   if args.status:
     print(details(learning.load_state()))
     return
 
-  from openpilot.common.hardware.hw import Paths
   from openpilot.common.params import Params
-  from openpilot.common.swaglog import cloudlog
   params = Params()
-  if args.reset:
-    save(learning.new_state())
-    params.put(learning.STATUS_PARAM, "已重設", block=True)
-    print("已重設，下次熄火後重新學習")
+  if args.reset or args.from_logs:
+    if not params.get_bool("IsOffroad"):
+      sys.exit("請先熄火再執行")
+    if args.reset:
+      state = learning.new_state()
+    else:
+      from openpilot.common.hardware.hw import Paths
+      state = from_logs(Paths.log_root())
+    write(learning.STATE_FILE, json.dumps(state))
+    params.put(learning.STATUS_PARAM, learning.status(state), block=True)
+    print(details(state))
     return
 
-  os.nice(19)
-  time.sleep(1.5 * SETTLE)  # the last minute has to be complete, so that one drive is one batch
+  from openpilot.cereal import messaging
+  from openpilot.common.swaglog import cloudlog
+  os.nice(10)
+  learner = Learner(params.get("Ev6AngleServo"), lambda text: params.put(learning.STATUS_PARAM, text))
+  socks = [messaging.sub_sock(s) for s in SERVICES]
   while True:
+    time.sleep(PERIOD)
+    messages = [e for sock in socks for e in messaging.drain_sock(sock)]
     try:
-      if params.get(learning.PARAM) in (learning.LEARN_ONLY, learning.APPLY):
-        state = learning.load_state()
-        if run_once(Paths.log_root(), state, lambda text: params.put(learning.STATUS_PARAM, text)):
-          cloudlog.event("ev6_servo_learner", scales=[b["scale"] for b in state["bands"]])
+      if learner.feed(messages):
+        cloudlog.event("ev6_servo_learner", scales=[b["scale"] for b in learner.state["bands"]])
     except Exception:  # learning is optional
       cloudlog.exception("ev6_servo_learner")
-    time.sleep(IDLE)
+      learner.collector = Collector()
 
 
 if __name__ == "__main__":
