@@ -165,6 +165,9 @@ class TestScene(unittest.TestCase):
     # a number that comes back later has to move again
     vehicles, returns = f.update([track("frontRadar", 2, 12, 0, 0)], [], 0.0, 0.0, 9.0)
     self.assertEqual((len(vehicles), len(returns)), (0, 1))
+    # side-lane tracks behind are cars even when everyone stands still
+    vehicles, _ = f.update([track("corner430", 2000, -20, 3.5, 0), track("corner430", 2001, -6, -3.5, 0)], [], 0.0, 0.0, 9.05)
+    self.assertEqual([(v.d, v.lat) for v in vehicles], [(-6, -3.5), (-20, 3.5)])
     # a lead is always a car and is not doubled by its track
     vehicles, _ = f.update([track("frontRadar", 5, 12, 0, 5)], [(11.5, 0.1)], 0.0, 0.0, 9.1)
     self.assertEqual([v.kind for v in vehicles], ["lead"])

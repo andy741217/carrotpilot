@@ -10,7 +10,7 @@ import numpy as np
 EARTH = 6378137.0
 GPS_TO_BUMPER = 1.52      # the device sits this far behind the front bumper
 CAR_LENGTH, CAR_WIDTH = 4.6, 1.86
-BEHIND, AHEAD, SIDE = -24.0, 190.0, 150.0
+BEHIND, AHEAD, SIDE = -34.0, 190.0, 150.0
 MOVING = 1.5              # m/s over ground
 TRACK_MEMORY = 1.0        # s a track may drop out and still be known as a vehicle
 MAX_AGE = 0.25            # s radar may be extrapolated
@@ -21,9 +21,9 @@ MAX_BEARING_ERROR = 25.0  # degrees
 class Camera:
   """Fixed behind and above the car. Everything drawn must stay in front of it: forward > BEHIND."""
   def __init__(self, x, y, width, height):
-    self.back, self.up, pitch = -31.0, 27.0, math.radians(33)
+    self.back, self.up, pitch = -41.0, 32.0, math.radians(35)
     self.sin, self.cos = math.sin(pitch), math.cos(pitch)
-    self.focal = height * 1.42
+    self.focal = height * 1.5
     self.cx, self.cy = x + width * 0.5, y + height * 0.5
 
   def project(self, d, lat, h=0.0):
@@ -54,12 +54,13 @@ class VehicleFilter:
     for p in points:
       speed = p.vRel if math.isfinite(p.vRel) else None
       key = (str(p.radarSource), p.trackId)
-      if speed is not None and abs(v_ego + speed) > MOVING:
+      # corner430 is the fused side-lane track, which only ever follows vehicles, also while everyone is stopped
+      if key[0] == "corner430" or (speed is not None and abs(v_ego + speed) > MOVING):
         self.known[key] = now
       elif key in self.known:
         self.known[key] = now
       d = p.dRel + (speed or 0.0) * age
-      if not (BEHIND + CAR_LENGTH < d < AHEAD and abs(p.yRel) < 40):
+      if not (BEHIND + 2 < d < AHEAD and abs(p.yRel) < 40):
         continue
       if key in self.known:
         tracks.append(Vehicle(d, p.yRel, "corner" if key[0].startswith("corner") else "front", speed is not None and v_ego + speed < -MOVING))
