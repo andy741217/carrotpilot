@@ -117,6 +117,18 @@ def _migrate_torque_control_tune(_params):
     cloudlog.exception(f"Error migrating TorqueControlTune: {e}")
 
 
+def _migrate_ev6_angle_servo(_params):
+  # the servo was switched with files in /data before it moved to sunnylink
+  try:
+    from openpilot.selfdrive.controls.lib import ev6_angle_servo
+    if _params.get(ev6_angle_servo.PARAM) is None:
+      mode = ev6_angle_servo.mode_from_files()
+      _params.put(ev6_angle_servo.PARAM, mode, block=True)
+      cloudlog.info(f"params_migration: {ev6_angle_servo.PARAM} set to {mode}")
+  except Exception as e:
+    cloudlog.exception(f"Error migrating the EV6 angle servo switch: {e}")
+
+
 def run_migration(_params):
   # migrate OnroadScreenOffBrightness
   if _params.get("OnroadScreenOffBrightnessMigrated") != ONROAD_BRIGHTNESS_MIGRATION_VERSION:
@@ -158,3 +170,5 @@ def run_migration(_params):
   _migrate_model_bundle_slots(_params)
 
   _migrate_torque_control_tune(_params)
+
+  _migrate_ev6_angle_servo(_params)

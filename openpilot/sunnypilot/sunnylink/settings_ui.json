@@ -498,6 +498,45 @@
           ]
         },
         {
+          "id": "ev6_angle_servo",
+          "title": "EV6 \u89d2\u5ea6\u4f3a\u670d",
+          "description": "Steering angle servo for the Kia EV6 with an ADAS harness",
+          "visibility": [
+            {
+              "type": "capability",
+              "field": "brand",
+              "equals": "hyundai"
+            }
+          ],
+          "items": [
+            {
+              "key": "Ev6AngleServo",
+              "widget": "multiple_button",
+              "title": "\u89d2\u5ea6\u4f3a\u670d (Angle Servo)",
+              "description": "\u7184\u706b\u624d\u80fd\u6539\uff0c\u4e0b\u6b21\u767c\u52d5\u751f\u6548\u3002\u53ea\u5c0d EV6 \u6709\u4f5c\u7528\u3002\u5efa\u8b70\u300c\u5230 85\u300d\uff1b\u9ad8\u65bc\u8a2d\u5b9a\u8eca\u901f\u6642\u7531\u539f\u672c\u7684\u626d\u529b\u63a7\u5236\u63a5\u624b\u3002",
+              "options": [
+                {
+                  "value": 0,
+                  "label": "\u95dc"
+                },
+                {
+                  "value": 1,
+                  "label": "\u5230 85"
+                },
+                {
+                  "value": 2,
+                  "label": "\u5230 125"
+                }
+              ],
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
+            }
+          ]
+        },
+        {
           "id": "lane_change",
           "title": "Lane Change",
           "description": "Automatic lane change timing and behavior",

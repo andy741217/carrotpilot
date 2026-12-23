@@ -4,7 +4,7 @@ The 2022 EV6 EPS only takes torque, so the angle loop runs here: the model's cur
 turns the angle into torque with a measured model of the EPS (stiffness, viscous and dry friction) plus feedback.
 
 Identified and tuned on hands-off driving, from standstill to 85 km/h with measured values, above that in simulation only.
-It is off unless the switch file exists.
+It is off by default, the param Ev6AngleServo (sunnylink, Steering) turns it on from the next start of the car.
 """
 import functools
 import math
@@ -12,8 +12,10 @@ import os
 
 import numpy as np
 
-SWITCH = "/data/ev6_angle_servo"
-ONLY_TO_85 = "/data/ev6_servo_85"  # exists: the original controller steers from 85 km/h on
+PARAM = "Ev6AngleServo"
+OFF, TO_85, TO_125 = 0, 1, 2
+# The switches before the param existed. They set the param once, see params_migration.py
+SWITCH, ONLY_TO_85 = "/data/ev6_angle_servo", "/data/ev6_servo_85"
 
 # From 15 m/s on measured on the device over many drives (tools/ev6/steer_fit.py), with curves up to 14 degrees.
 # On highways the angle stays within about a degree, too little to measure stiffness. The last two columns are chosen in a simulation of
@@ -41,12 +43,28 @@ HALF = len(WINDOW) // 2
 BUFFER = 160
 
 
-def enabled():
-  return os.path.exists(SWITCH)
+def mode_from_files():
+  if not os.path.exists(SWITCH):
+    return OFF
+  return TO_85 if os.path.exists(ONLY_TO_85) else TO_125
 
 
-def blend_speeds():
-  return BLEND_SPEEDS_85 if os.path.exists(ONLY_TO_85) else BLEND_SPEEDS
+def read_mode(params=None):
+  """Read once when the controller starts, so it cannot change while driving."""
+  try:
+    if params is None:
+      from openpilot.common.params import Params
+      params = Params()
+    value = params.get(PARAM)
+  except Exception:  # params library from before the param existed
+    value = None
+  if value is None:
+    return mode_from_files()
+  return value if value in (TO_85, TO_125) else OFF
+
+
+def blend_speeds(mode):
+  return BLEND_SPEEDS_85 if mode == TO_85 else BLEND_SPEEDS
 
 
 def interp(x, xs, ys):

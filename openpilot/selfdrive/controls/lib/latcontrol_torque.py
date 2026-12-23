@@ -147,8 +147,9 @@ class LatControlTorque(LatControl):
     self.jerk_filter = FirstOrderFilter(0.0, 1 / (2 * np.pi * LP_FILTER_CUTOFF_HZ), self.dt)
 
     self.smooth_setpoint = is_ev6_harness(CP)
-    self.angle_servo = ev6_angle_servo.AngleServo(dt) if is_ev6_harness(CP) and ev6_angle_servo.enabled() else None
-    self.servo_blend_speeds = ev6_angle_servo.blend_speeds()
+    servo_mode = ev6_angle_servo.read_mode() if is_ev6_harness(CP) else ev6_angle_servo.OFF
+    self.angle_servo = ev6_angle_servo.AngleServo(dt) if servo_mode != ev6_angle_servo.OFF else None
+    self.servo_blend_speeds = ev6_angle_servo.blend_speeds(servo_mode)
 
     self.highway_damping = ev6_highway_damping.HighwayDamping(dt) if is_ev6_harness(CP) and ev6_highway_damping.enabled() else None
 

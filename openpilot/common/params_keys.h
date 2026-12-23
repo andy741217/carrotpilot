@@ -306,6 +306,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"TorqueParamsOverrideLatAccelFactor", {PERSISTENT | BACKUP, FLOAT, "2.5"}},
 
     // EV6 ADAS harness / Carrot cluster port
+    {"Ev6AngleServo", {PERSISTENT | BACKUP, INT, "0"}},  // 0 off, 1 up to 85 km/h, 2 up to 125 km/h
     {"CanfdHDA2", {PERSISTENT, INT, "0"}},
     {"HyundaiCameraSCC", {PERSISTENT, INT, "0"}},
     {"EnableRadarTracks", {PERSISTENT, INT, "0"}},

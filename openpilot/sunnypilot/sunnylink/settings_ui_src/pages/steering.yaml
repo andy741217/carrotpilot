@@ -227,6 +227,27 @@ sections:
         label: v0.0
       enablement:
       - $ref: '#/macros/offroad'
+- id: ev6_angle_servo
+  title: EV6 角度伺服
+  description: Steering angle servo for the Kia EV6 with an ADAS harness
+  visibility:
+  - type: capability
+    field: brand
+    equals: hyundai
+  items:
+  - key: Ev6AngleServo
+    widget: multiple_button
+    title: 角度伺服 (Angle Servo)
+    description: 熄火才能改，下次發動生效。只對 EV6 有作用。建議「到 85」；高於設定車速時由原本的扭力控制接手。
+    options:
+    - value: 0
+      label: 關
+    - value: 1
+      label: 到 85
+    - value: 2
+      label: 到 125
+    enablement:
+    - $ref: '#/macros/offroad'
 - id: lane_change
   title: Lane Change
   description: Automatic lane change timing and behavior
