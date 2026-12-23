@@ -83,7 +83,6 @@ class MapPage:
     rl.draw_rectangle_rec(rect, rl.Color(*BACKGROUND, 255))
 
     status = self._draw_roads(camera, rect, gps, gps_age, dt, model_ok)
-    self._draw_rings(camera)
     self._draw_blind(camera, blind)
     if model_ok:
       if self.path is not None:
@@ -136,17 +135,6 @@ class MapPage:
       for a, b in frame.runs:
         self.polygon(np.concatenate((l[a:b], r[a:b][::-1])), ramp, 0.0, ty, t0)
     return ""
-
-  def _draw_rings(self, camera):
-    for radius in (25, 50):
-      a = np.linspace(-math.pi / 2, math.pi / 2, 49)
-      line = camera.project(np.cos(a) * radius, np.sin(a) * radius)
-      along = np.gradient(line, axis=0)
-      # constant width on screen, the ground is foreshortened too much ahead for a width in metres
-      normal = np.column_stack((-along[:, 1], along[:, 0])) / np.hypot(along[:, 0], along[:, 1])[:, None] * 0.7
-      self.polygon(np.concatenate((line + normal, (line - normal)[::-1])), solid((150, 162, 176, 70)))
-      x, y = camera.project(radius * 0.8, -radius * 0.6)
-      self.text(f"{radius} m", float(x) + 5, float(y) - 6, 13, MUTED)
 
   def _draw_blind(self, camera, blind):
     # Only the car's own blind spot warning is shown. No warning is not drawn as "clear".
