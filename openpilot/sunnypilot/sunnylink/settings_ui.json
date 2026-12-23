@@ -564,6 +564,17 @@
               "widget": "info",
               "title": "\u5b78\u7fd2\u9032\u5ea6",
               "description": "\u884c\u8eca\u4e2d\u7d04\u6bcf\u5206\u9418\u66f4\u65b0\u3002"
+            },
+            {
+              "key": "Ev6ServoLearningReset",
+              "widget": "toggle",
+              "title": "\u6e05\u9664\u4e26\u91cd\u65b0\u5b78\u7fd2",
+              "description": "\u7184\u706b\u6642\u6253\u958b\uff0c\u5e7e\u79d2\u5167\u6e05\u9664\u5b78\u5230\u7684\u8cc7\u6599\u4e26\u81ea\u52d5\u8df3\u56de\u95dc\u3002\u4e4b\u5f8c\u5f9e\u539f\u672c\u7684\u529b\u9053\u8868\u91cd\u65b0\u5b78\u3002\u63db\u8f2a\u80ce\u6216\u5b78\u58de\u6642\u4f7f\u7528\u3002",
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
             }
           ]
         },

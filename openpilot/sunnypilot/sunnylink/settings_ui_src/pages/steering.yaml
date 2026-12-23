@@ -265,6 +265,12 @@ sections:
     widget: info
     title: 學習進度
     description: 行車中約每分鐘更新。
+  - key: Ev6ServoLearningReset
+    widget: toggle
+    title: 清除並重新學習
+    description: 熄火時打開，幾秒內清除學到的資料並自動跳回關。之後從原本的力道表重新學。換輪胎或學壞時使用。
+    enablement:
+    - $ref: '#/macros/offroad'
 - id: lane_change
   title: Lane Change
   description: Automatic lane change timing and behavior

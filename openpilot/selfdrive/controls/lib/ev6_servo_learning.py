@@ -18,7 +18,7 @@ import numpy as np
 
 from openpilot.selfdrive.controls.lib import ev6_angle_servo as servo
 
-PARAM, STATUS_PARAM = "Ev6ServoLearning", "Ev6ServoLearningStatus"
+PARAM, STATUS_PARAM, RESET_PARAM = "Ev6ServoLearning", "Ev6ServoLearningStatus", "Ev6ServoLearningReset"
 OFF, LEARN_ONLY, APPLY = 0, 1, 2
 STATE_FILE = "/data/ev6_servo_learning.json"
 LIVE_FILE = "/dev/shm/ev6_servo_scales.json"   # only the scales, for the controller while driving

@@ -210,6 +210,25 @@ def test_driver_steering_is_not_learned_from():
   assert c.seconds() > 9 and c.take() == [] and c.rows == []
 
 
+def test_start_over(tmp_path):
+  path, live, seen = str(tmp_path / "state.json"), str(tmp_path / "live.json"), {}
+  params = SimpleNamespace(put=lambda k, v, block: seen.update({k: v}), put_bool=lambda k, v, block: seen.update({k: v}))
+  learner.start_over(params, path, live)  # nothing there yet
+  state = learning.new_state()
+  state["bands"][1]["scale"] = 1.1
+  learner.write(path, json.dumps(state))
+  learner.write(live, learning.live_text(state))
+  follow = learning.LiveStiffness(path, live)
+  learner.start_over(params, path, live)
+  assert learning.LiveStiffness(path, live).table == servo.STIFFNESS
+  assert learning.load_state(path + ".old") == state
+  assert seen[learning.RESET_PARAM] is False and "已清除" in seen[learning.STATUS_PARAM]
+  assert follow.table[3] > servo.STIFFNESS[3]
+  for _ in range(2000):
+    follow.update()
+  assert follow.table == pytest.approx(servo.STIFFNESS)
+
+
 def test_data_is_limited_and_empty_input_is_fine():
   state = learn(1, 14, stiffness=1.0)
   assert sum(c["seconds"] for c in state["bands"][1]["chunks"]) < learning.KEEP_SECONDS + 60

@@ -86,6 +86,19 @@ def write(path, text):
   os.replace(temporary, path)
 
 
+def start_over(params, state_path=None, live_path=None):
+  """Forgets what was learned. The last state stays next to it as .old."""
+  state_path, live_path = state_path or learning.STATE_FILE, live_path or learning.LIVE_FILE
+  if os.path.exists(state_path):
+    os.replace(state_path, f"{state_path}.old")
+  state = learning.new_state()
+  write(state_path, json.dumps(state))
+  if os.path.exists(live_path):
+    write(live_path, learning.live_text(state))
+  params.put(learning.STATUS_PARAM, "已清除，重新學習 | " + learning.status(state), block=True)
+  params.put_bool(learning.RESET_PARAM, False, block=True)
+
+
 class Learner:
   def __init__(self, mode, put_status, state_path=None, live_path=None):
     self.state_path, self.live_path = state_path or learning.STATE_FILE, live_path or learning.LIVE_FILE
@@ -171,17 +184,22 @@ def main():
     if not params.get_bool("IsOffroad"):
       sys.exit("請先熄火再執行")
     if args.reset:
-      state = learning.new_state()
+      start_over(params)
     else:
       from openpilot.common.hardware.hw import Paths
       state = from_logs(Paths.log_root())
-    write(learning.STATE_FILE, json.dumps(state))
-    params.put(learning.STATUS_PARAM, learning.status(state), block=True)
-    print(details(state))
+      write(learning.STATE_FILE, json.dumps(state))
+      params.put(learning.STATUS_PARAM, learning.status(state), block=True)
+    print(details(learning.load_state()))
     return
 
   from openpilot.cereal import messaging
   from openpilot.common.swaglog import cloudlog
+  if params.get_bool(learning.RESET_PARAM):
+    start_over(params)
+    cloudlog.event("ev6_servo_learner reset")
+  # goes on as usual, the manager ends it if this was all there was to do
+
   os.nice(10)
   learner = Learner(params.get("Ev6AngleServo"), lambda text: params.put(learning.STATUS_PARAM, text))
   socks = [messaging.sub_sock(s) for s in SERVICES]
