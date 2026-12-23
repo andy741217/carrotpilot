@@ -14,6 +14,7 @@ BEHIND, AHEAD, SIDE = -34.0, 190.0, 150.0
 MOVING = 1.5              # m/s over ground
 TRACK_MEMORY = 1.0        # s a track may drop out and still be known as a vehicle
 SURROUND_IDS = 2100       # first track id of car/surround_objects.py
+MAX_GUESSES = 5           # cycles the front radar may guess a target before it is no longer drawn, see car/front_state.py
 MAX_AGE = 0.25            # s radar may be extrapolated
 MAX_ACCURACY = 15.0       # m
 MAX_BEARING_ERROR = 25.0  # degrees
@@ -58,6 +59,10 @@ class VehicleFilter:
     for p in points:
       speed = p.vRel if math.isfinite(p.vRel) else None
       key = (str(p.radarSource), p.trackId)
+      if key[0] == "frontRadar" and p.trackState:
+        if p.trackState >> 3 & 0xF > MAX_GUESSES:
+          continue
+        key += (p.trackState >> 7,)  # another target in the same slot has to be seen moving by itself
       # The fused side-lane tracks only ever follow vehicles, also while everyone is stopped
       if (key[0] == "corner430" and p.trackId < SURROUND_IDS) or (speed is not None and abs(v_ego + speed) > MOVING):
         self.known[key] = now

@@ -72,7 +72,7 @@ def gps(**kwargs):
 
 
 def track(source, number, d, y, v):
-  return Obj(radarSource=source, trackId=number, dRel=d, yRel=y, vRel=v)
+  return Obj(radarSource=source, trackId=number, dRel=d, yRel=y, vRel=v, trackState=0)
 
 
 class TestTiles(unittest.TestCase):
@@ -197,6 +197,15 @@ class TestScene(unittest.TestCase):
     vehicles, returns = f.update([track("corner430", 2000, -8, 3.5, 0), track("corner430", 2100, -10, 3.4, 1), track("corner430", 2101, -12, 0, -8)],
                                  [], 8.0, 0.0, 9.08)
     self.assertEqual(([v.d for v in vehicles], len(returns)), ([-10], 1))
+    # the front radar guesses for too long
+    f, car = scene.VehicleFilter(), track("frontRadar", 40, 30, 0, 0)
+    for guesses, seen in ((0, 1), (5, 1), (6, 0)):
+      car.trackState = 4 | guesses << 3
+      self.assertEqual(len(f.update([car], [], 10.0, 0.0, 9.0)[0]), seen)
+    # the slot goes on to something that stands still
+    car.trackState, car.vRel = 3 | 1 << 7, -10
+    vehicles, returns = f.update([car], [], 10.0, 0.0, 9.1)
+    self.assertEqual((len(vehicles), len(returns)), (0, 1))
     # a lead is always a car and is not doubled by its track
     vehicles, _ = f.update([track("frontRadar", 5, 12, 0, 5)], [(11.5, 0.1)], 0.0, 0.0, 9.1)
     self.assertEqual([v.kind for v in vehicles], ["lead"])

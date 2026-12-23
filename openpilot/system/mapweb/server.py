@@ -22,6 +22,7 @@ PORT = 8099
 RATE = 20.0
 MAX_CLIENTS = 4
 SERVICES = ["carState", "modelV2", "radarTracks", "radarState", "gpsLocationSP", "selfdriveState"]
+SHOW_STATIONARY = False  # radar returns that never moved: guard rails, signs, parked cars
 RADAR_ERRORS = ("canError", "radarFault", "wrongConfig", "radarUnavailableTemporary")
 PAGE = Path(__file__).with_name("index.html")
 TOKEN_FILE = Path("/data/ev6_mapbox_token")
@@ -129,7 +130,7 @@ class Snapshot:
         leads.pop()
     vehicles, returns = self.filter.update(points, leads, cs.vEgo, age("radarTracks"), now)
     out["vehicles"] = [[round(v.d, 1), round(v.lat, 2), v.kind, int(v.oncoming)] for v in vehicles]
-    out["returns"] = [rounded(r, 1) for r in returns]
+    out["returns"] = [rounded(r, 1) for r in returns] if SHOW_STATIONARY else []
 
     gps = fresh("gpsLocationSP")
     pose = scene.road_pose(gps, age("gpsLocationSP")) if gps is not None else None
