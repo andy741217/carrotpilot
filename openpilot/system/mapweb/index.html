@@ -190,7 +190,7 @@ async function openMapbox(token){
     await Promise.all([add("link",{rel:"stylesheet",href:base+"css"}),add("script",{src:base+"js"})]);
     mapboxgl.accessToken=token;
     const hour=new Date().getHours(),light=(night=hour<6||hour>=18)?"night":"day";
-    map=new mapboxgl.Map({container:"map",style:"mapbox://styles/mapbox/standard",config:{basemap:{lightPreset:light,showPointOfInterestLabels:false,showTransitLabels:false}},
+    map=new mapboxgl.Map({container:"map",style:"mapbox://styles/mapbox/standard",config:{basemap:{lightPreset:light,showPointOfInterestLabels:false,showTransitLabels:false,show3dTrees:false}},
       language:"zh-Hant",interactive:false,maxPitch:85,center:[121,23.7],zoom:16,pitch:55,fadeDuration:0});
   }catch(e){note="Mapbox 載入失敗，請確認手機網路後重新整理";return}
   map.on("style.load",()=>{
