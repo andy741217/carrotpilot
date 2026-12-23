@@ -113,6 +113,10 @@ def and_(*fns):
   return lambda *args: operator.and_(*(fn(*args) for fn in fns))
 
 procs = [
+  PythonProcess("ev6_xy", "openpilot.system.manager.ev6_research.radar_interface",
+                lambda started, params, CP: started and not PC and CP.carFingerprint == "KIA_EV6"),
+  PythonProcess("ev6_radar_log", "openpilot.system.manager.ev6_radar_log",
+                lambda started, params, CP: started and not PC and CP.carFingerprint == "KIA_EV6"),
   DaemonProcess("manage_athenad", "openpilot.system.athena.manage_athenad", "AthenadPid", always_run),
 
   NativeProcess("loggerd", "openpilot/system/loggerd", ["./loggerd"], logging),
@@ -186,6 +190,7 @@ procs += [
   NativeProcess("mapd", Paths.mapd_root(), ["bash", "-c", f"{MAPD_PATH} > /dev/null 2>&1"], mapd_ready),
   PythonProcess("mapd_manager", "openpilot.sunnypilot.mapd.mapd_manager", always_run),
 
+  PythonProcess("mapweb", "openpilot.system.mapweb.server", always_run),
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
 ]
 

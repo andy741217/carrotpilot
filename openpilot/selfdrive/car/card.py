@@ -21,8 +21,14 @@ from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
+from openpilot.selfdrive.car.radar_points import with_points
+from openpilot.selfdrive.car.surround_objects import SurroundObjects
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
+from openpilot.system.manager.ev6_research.radar_interface import (
+  CornerClusterSmoother, RearClusterSmoother, SideLaneTracker, bcw_flags_from_frame,
+  nominal_cluster_points, parser_rear_cluster_points, read_rear_cluster,
+)
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
 
 REPLAY = "REPLAY" in os.environ
@@ -71,7 +77,12 @@ class Car:
 
   def __init__(self, CI=None, RI=None) -> None:
     self.can_sock = messaging.sub_sock('can', timeout=20)
-    self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents', 'modelV2'] + ['carControlSP', 'longitudinalPlanSP'])
+    self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents', 'modelV2', 'customReservedRawData0'] + ['carControlSP', 'longitudinalPlanSP'])
+    self.ev6_rear_cluster_points = (0.0, ())  # (monotonic stamp, BCW-confirmed rear-scan points)
+    self.ev6_rear_cluster_smoother = RearClusterSmoother()
+    self.ev6_corner_cluster_smoother = CornerClusterSmoother()
+    self.ev6_side_lane_tracker = SideLaneTracker()
+    self.ev6_other_radar_points = ()
     self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks'] + ['carParamsSP', 'carStateSP'])
 
     self.can_rcv_cum_timeout_counter = 0
@@ -194,13 +205,174 @@ class Car:
     CS, CS_SP = self.CI.update(can_list)
     CS_SP = convert_to_capnp(CS_SP)
 
+    # BCW flags straight from CAN for the nominal cluster entry, so the
+    # ev6_xy payload is no longer required for the cluster track.
+    if self.CP.carFingerprint == "KIA_EV6":
+      try:
+        now = time.monotonic()
+        stamps = getattr(self, "ev6_bcw_stamps", None)
+        if stamps is None:
+          stamps = self.ev6_bcw_stamps = {}
+        for _, frames in can_list:
+          for address, dat, src in frames:
+            flags = bcw_flags_from_frame(src, address, dat)
+            if flags is not None:
+              for side, active in zip(("L", "R"), flags):
+                if active:
+                  stamps[side] = now
+                else:
+                  stamps.pop(side, None)
+      except Exception:
+        pass
+
     # Update radar tracks from CAN
+    self.RI.ego_stopped = CS.vEgo < 2.0  # rear objects are shown without BCW when (nearly) stopped
     RD: structs.RadarDataT | None = self.RI.update(can_list)
     if self.CP.carFingerprint == "KIA_EV6" and RD is not None:
-      points = tuple(RD.points) if not RD.errors.canError else ()
-      self.CI.CS.ev6_cluster_radar_snapshot = (time.monotonic(), points)
+      # Native opendbc rear-scan parser points (trackId 2000/2001,
+      # corner430 label) are the primary rear-track source; strip them
+      # from RD so the fused side-lane point is the single published
+      # track (no double injection). Payload path is fallback only.
+      try:
+        parser_points = parser_rear_cluster_points(tuple(RD.points))
+        if parser_points:
+          self.ev6_parser_rear_seen_t = time.monotonic()
+          RD = with_points(RD,
+                           [p for p in RD.points if not (str(p.radarSource) == "corner430" and p.trackId in (2000, 2001))],
+                           [p for p in RD.displayPoints if not (str(p.radarSource) == "corner430" and p.trackId in (2000, 2001))])
+        self.ev6_parser_rear_points = parser_points
+      except Exception:
+        self.ev6_parser_rear_points = ()
+      # Corner objects get the same XY + relative-velocity continuous
+      # motion as the rear-scan icon: passing vehicles glide forward,
+      # overtaken vehicles glide backward through the side to the rear
+      # quadrant instead of vanishing alongside.
+      corner_smoother = getattr(self, "ev6_corner_cluster_smoother", None)
+      if corner_smoother is None:
+        corner_smoother = self.ev6_corner_cluster_smoother = CornerClusterSmoother()
+      try:
+        if RD.errors.canError:
+          corner_smoother.clear()
+          tracker = getattr(self, "ev6_side_lane_tracker", None)
+          if tracker is not None:
+            tracker.clear()
+          self.ev6_other_radar_points = ()
+        else:
+          now = time.monotonic()
+          corner_smoother.update(tuple(RD.points), now)
+          self.ev6_other_radar_points = tuple(
+            p for p in RD.points if str(p.radarSource) not in ("corner180", "corner235", "corner430"))
+      except Exception:
+        corner_smoother.clear()
+        self.ev6_other_radar_points = ()
 
     self.sm.update(0)
+
+    # Payload fallback only while the native parser has produced no rear
+    # track recently (old opendbc / parser absent). ev6_xy remains for
+    # debug/research boxes either way.
+    parser_fresh = time.monotonic() - getattr(self, "ev6_parser_rear_seen_t", 0.0) < 1.0
+    if self.CP.carFingerprint == "KIA_EV6" and not parser_fresh and self.sm.updated['customReservedRawData0']:
+      try:
+        now = time.monotonic()
+        smoother = getattr(self, "ev6_rear_cluster_smoother", None)
+        if smoother is None:
+          smoother = self.ev6_rear_cluster_smoother = RearClusterSmoother()
+        self.ev6_rear_cluster_points = (now, read_rear_cluster(self.sm['customReservedRawData0'], smoother, now))
+      except Exception:
+        self.ev6_rear_cluster_points = (0.0, ())
+        self.ev6_rear_cluster_smoother = RearClusterSmoother()
+
+    # Extrapolate every cluster icon by its relative velocity each loop
+    # so adjacent vehicles glide continuously (forward when passing ego,
+    # backward when ego overtakes them) instead of jumping stepwise.
+    if self.CP.carFingerprint == "KIA_EV6":
+      now = time.monotonic()
+      smoother = getattr(self, "ev6_rear_cluster_smoother", None)
+      if smoother is None:
+        smoother = self.ev6_rear_cluster_smoother = RearClusterSmoother()
+      # Parser measurements + BCW nominal entry (sides without a track).
+      # Nominal is display-only and never injected into radarTracks.
+      if RD is not None and not RD.errors.canError:
+        try:
+          parser_points = getattr(self, "ev6_parser_rear_points", ())
+          stamps = getattr(self, "ev6_bcw_stamps", {})
+          bcw_sides = {side: side in stamps and now - stamps[side] < 0.15 for side in ("L", "R")}
+          nominal = nominal_cluster_points(bcw_sides, {p.trackId for p in parser_points}) \
+            if parser_points or parser_fresh else ()
+          if parser_points or nominal:
+            smoother.update(parser_points + nominal, now)
+        except Exception:
+          pass
+      rear_points = smoother.output(now)
+      self.ev6_rear_cluster_points = (now, rear_points)
+      corner_smoother = getattr(self, "ev6_corner_cluster_smoother", None)
+      corner_points = corner_smoother.output(now) if corner_smoother is not None else ()
+      # Fuse rear-scan + corner measurements into one adjacent-lane track
+      # per side (trajectory + driving state: approaching / passing /
+      # alongside / falling_behind / leaving). The fused point replaces
+      # the separate rear + absorbed corner points for the OEM cluster;
+      # other corner objects remain ordinary points.
+      tracker = getattr(self, "ev6_side_lane_tracker", None)
+      if tracker is None:
+        tracker = self.ev6_side_lane_tracker = SideLaneTracker()
+      try:
+        fused_points, fused_radar_points, consumed = tracker.update(rear_points, corner_points, now)
+        self.ev6_side_lane_tracks = tracker.snapshot(now)
+        self.CI.CS.ev6_side_lane_tracks = self.ev6_side_lane_tracks
+      except Exception:
+        tracker.clear()
+        fused_points, fused_radar_points, consumed = rear_points, (), set()
+      remaining_corner = tuple(p for p in corner_points if id(p) not in consumed)
+      points = getattr(self, "ev6_other_radar_points", ()) + remaining_corner + fused_points
+      self.CI.CS.ev6_cluster_radar_snapshot = (now, points)
+
+      # Publish the fused side-lane track (only when a real rear-scan
+      # measurement contributes; never the BCW nominal point, never a
+      # corner-only track already in radarTracks) so the C4 UI shows one
+      # continuous adjacent-lane trajectory. radard ignores dRel < 0
+      # points, so rear tracks cannot become a lead; a passing vehicle
+      # entering the front quadrant is an adjacent-lane point like the
+      # existing corner objects.
+      if RD is not None and not RD.errors.canError:
+        try:
+          injected = []
+          for point in fused_radar_points:
+            pt = structs.RadarData.RadarPoint()
+            pt.trackId = point.trackId
+            pt.dRel = point.dRel
+            pt.yRel = point.yRel
+            pt.vRel = point.vRel
+            pt.yvRel = getattr(point, "yvRel", 0.0)
+            pt.measured = True
+            # Existing enum value only: adding a rearScan RadarSource to
+            # car.capnp aborted on-device capnp rebuild/manager startup.
+            pt.radarSource = "corner430"
+            injected.append(pt)
+          if injected:
+            RD = with_points(RD, list(RD.points) + injected, list(RD.displayPoints) + injected)
+        except Exception:
+          pass
+
+      # Everything the corner radars see behind. displayPoints only: control reads points.
+      surround = getattr(self, "ev6_surround_objects", None)
+      if surround is None:
+        surround = self.ev6_surround_objects = SurroundObjects()
+      try:
+        surround.observe(can_list)
+        if RD is not None and not RD.errors.canError and can_list:
+          behind = []
+          for number, d_rel, y_rel, v_rel in surround.points(can_list[-1][0] / 1e9):
+            pt = structs.RadarData.RadarPoint()
+            pt.trackId = number
+            pt.dRel, pt.yRel, pt.vRel = d_rel, y_rel, v_rel
+            pt.measured = True
+            pt.radarSource = "corner430"
+            behind.append(pt)
+          if behind:
+            RD = with_points(RD, RD.points, list(RD.displayPoints) + behind)
+      except Exception:
+        self.ev6_surround_objects = None
 
     can_rcv_valid = len(can_strs) > 0
 

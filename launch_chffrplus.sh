@@ -85,6 +85,9 @@ function launch {
   # write tmux scrollback to a file
   tmux capture-pane -pq -S-1000 > /tmp/launch_log
 
+  # keep what is printed in tmux, see tools/ev6/console_log.py
+  [ -n "$TMUX_PANE" ] && tmux pipe-pane -t "$TMUX_PANE" "exec python3 '$DIR/tools/ev6/console_log.py'" || true
+
   # start manager
   cd openpilot/system/manager
   if [ ! -f "$DIR/prebuilt" ]; then

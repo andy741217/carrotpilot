@@ -7,6 +7,7 @@ from opendbc.car.hyundai.values import CAR, HyundaiFlags
 from opendbc.car.lateral import FRICTION_THRESHOLD, get_friction
 from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.selfdrive.controls.lib import ev6_angle_servo, ev6_highway_damping
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.common.pid import PIDController
 
@@ -35,9 +36,28 @@ JERK_GAIN = 0.3
 LAT_ACCEL_REQUEST_BUFFER_SECONDS = 1.0
 VERSION = 1
 
-def torque_kp_schedule(CP):
+# EV6 harness: the 20 Hz curvature target reaches this 100 Hz loop as steps that the high low-speed P gain
+# turns into torque jitter. The setpoint is read from the past, so the targets after it are already buffered
+# and a symmetric window can round the steps without adding delay. Two 15 frame averages, 140 ms to each side.
+EV6_SETPOINT_WEIGHTS = np.convolve(np.ones(15), np.ones(15)).tolist()
+
+
+def is_ev6_harness(CP):
   harness_flags = HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CANFD_LKA_STEER_MSG
-  if CP.carFingerprint != CAR.KIA_EV6 or CP.flags & harness_flags != harness_flags:
+  return CP.carFingerprint == CAR.KIA_EV6 and CP.flags & harness_flags == harness_flags
+
+
+def smooth_setpoint(buffer, delay_frames, weights=EV6_SETPOINT_WEIGHTS):
+  """Weighted mean around buffer[-delay_frames]. The window shrinks evenly when the delay is short, to stay centered."""
+  center = len(weights) // 2
+  half = min(center, delay_frames - 1, len(buffer) - delay_frames)
+  window = weights[center - half:center + half + 1]
+  total = sum(w * buffer[k - delay_frames] for w, k in zip(window, range(-half, half + 1), strict=True))
+  return float(total / sum(window))
+
+
+def torque_kp_schedule(CP):
+  if not is_ev6_harness(CP):
     return [INTERP_SPEEDS, KP_INTERP]
 
   # Candidate for the EV6 Camera SCC harness. Preserve the original gains at highway speed.
@@ -126,6 +146,12 @@ class LatControlTorque(LatControl):
     self.lookahead_frames = int(JERK_LOOKAHEAD_SECONDS / self.dt)
     self.jerk_filter = FirstOrderFilter(0.0, 1 / (2 * np.pi * LP_FILTER_CUTOFF_HZ), self.dt)
 
+    self.smooth_setpoint = is_ev6_harness(CP)
+    self.angle_servo = ev6_angle_servo.AngleServo(dt) if is_ev6_harness(CP) and ev6_angle_servo.enabled() else None
+    self.servo_blend_speeds = ev6_angle_servo.blend_speeds()
+
+    self.highway_damping = ev6_highway_damping.HighwayDamping(dt) if is_ev6_harness(CP) and ev6_highway_damping.enabled() else None
+
     self.extension = LatControlTorqueExt(self, CP, CP_SP, CI)
 
   def update_torque_parameters(self, latAccelFactor, latAccelOffset, friction):
@@ -143,6 +169,9 @@ class LatControlTorque(LatControl):
     if self.extension.update_override_torque_params(self.torque_params):
       self.update_limits()
 
+    if self.highway_damping is not None:
+      desired_curvature = self.highway_damping.update(desired_curvature, CS.vEgo, active)
+
     pid_log = log.ControlsState.LateralTorqueState.new_message()
     pid_log.version = VERSION
     measured_curvature = -VM.calc_curvature(math.radians(CS.steeringAngleDeg - params.angleOffsetDeg), CS.vEgo, params.roll)
@@ -150,13 +179,16 @@ class LatControlTorque(LatControl):
     future_desired_lateral_accel = desired_curvature * CS.vEgo ** 2
     self.lat_accel_request_buffer.append(future_desired_lateral_accel)
 
+    if self.angle_servo is not None:
+      self.angle_servo.feed(math.degrees(VM.get_steer_from_curvature(-desired_curvature, CS.vEgo, params.roll)))
+
     roll_compensation = params.roll * ACCELERATION_DUE_TO_GRAVITY
     curvature_deadzone = abs(VM.calc_curvature(math.radians(self.steering_angle_deadzone_deg), CS.vEgo, 0.0))
     lateral_accel_deadzone = curvature_deadzone * CS.vEgo ** 2
 
     delay_frames = int(np.clip(lat_delay / self.dt + 1, 1, self.lat_accel_request_buffer_len))
     expected_lateral_accel = self.lat_accel_request_buffer[-delay_frames]
-    setpoint = expected_lateral_accel
+    setpoint = smooth_setpoint(self.lat_accel_request_buffer, delay_frames) if self.smooth_setpoint else expected_lateral_accel
     error = setpoint - measurement
 
     lookahead_idx = int(np.clip(-delay_frames + self.lookahead_frames, -self.lat_accel_request_buffer_len+1, -2))
@@ -173,6 +205,8 @@ class LatControlTorque(LatControl):
       output_torque = 0.0
       if self.ev6_exit_rise_limit is not None:
         self.ev6_exit_rise_limit.reset()
+      if self.angle_servo is not None:
+        self.angle_servo.reset()
       pid_log.active = False
     else:
       # do error correction in lateral acceleration space, convert at end to handle non-linear torque responses correctly
@@ -188,6 +222,12 @@ class LatControlTorque(LatControl):
                                                      future_desired_lateral_accel, measurement, lateral_accel_deadzone, gravity_adjusted_future_lateral_accel,
                                                      desired_curvature, measured_curvature, steer_limited_by_safety, output_torque)
 
+      if self.angle_servo is not None:
+        freeze_servo = steer_limited_by_safety or CS.steeringPressed or CS.vEgo < 4
+        servo_torque, _ = self.angle_servo.update(CS.steeringAngleDeg - params.angleOffsetDeg, CS.vEgo, params.roll, delay_frames, freeze_servo)
+        servo_weight = ev6_angle_servo.weight(CS.vEgo, self.servo_blend_speeds)
+        output_torque = (1.0 - servo_weight) * output_torque - servo_weight * servo_torque
+
       pid_log.active = True
       pid_log.p = float(self.pid.p)
       pid_log.i = float(self.pid.i)
@@ -199,11 +239,11 @@ class LatControlTorque(LatControl):
       pid_log.saturated = bool(self._check_saturation(self.steer_max - abs(output_torque) < 1e-3, CS, steer_limited_by_safety, curvature_limited))
 
       # Preserve the original saturation check and PID diagnostics.
-      if self.ev6_exit_trial and not steer_limited_by_safety and not curvature_limited:
+      if self.angle_servo is None and self.ev6_exit_trial and not steer_limited_by_safety and not curvature_limited:
         output_torque = exit_torque(output_torque, CS.vEgo, setpoint, measurement,
                                     future_desired_lateral_accel, CS.steeringPressed)
       self.unshaped_torque_request = float(-output_torque)
-      if self.ev6_exit_rise_limit is not None:
+      if self.angle_servo is None and self.ev6_exit_rise_limit is not None:
         # The downstream request/report mismatch is expected while card is slewing.
         # This limiter only attenuates the requested magnitude; card still enforces its limits.
         eligible = not (CS.steeringPressed or CS.steerFaultTemporary or CS.steerFaultPermanent or curvature_limited)
