@@ -7,7 +7,7 @@ from opendbc.car.hyundai.values import CAR, HyundaiFlags
 from opendbc.car.lateral import FRICTION_THRESHOLD, get_friction
 from openpilot.common.constants import ACCELERATION_DUE_TO_GRAVITY
 from openpilot.common.filter_simple import FirstOrderFilter
-from openpilot.selfdrive.controls.lib import ev6_angle_servo
+from openpilot.selfdrive.controls.lib import ev6_angle_servo, ev6_highway_damping
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.common.pid import PIDController
 
@@ -149,6 +149,8 @@ class LatControlTorque(LatControl):
     self.smooth_setpoint = is_ev6_harness(CP)
     self.angle_servo = ev6_angle_servo.AngleServo(dt) if is_ev6_harness(CP) and ev6_angle_servo.enabled() else None
 
+    self.highway_damping = ev6_highway_damping.HighwayDamping(dt) if is_ev6_harness(CP) and ev6_highway_damping.enabled() else None
+
     self.extension = LatControlTorqueExt(self, CP, CP_SP, CI)
 
   def update_torque_parameters(self, latAccelFactor, latAccelOffset, friction):
@@ -165,6 +167,9 @@ class LatControlTorque(LatControl):
     # Override torque params from extension
     if self.extension.update_override_torque_params(self.torque_params):
       self.update_limits()
+
+    if self.highway_damping is not None:
+      desired_curvature = self.highway_damping.update(desired_curvature, CS.vEgo, active)
 
     pid_log = log.ControlsState.LateralTorqueState.new_message()
     pid_log.version = VERSION
