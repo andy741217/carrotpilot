@@ -16,6 +16,10 @@ from pathlib import Path
 ROUTINE = ("preLaneChange", "laneChange", "gasPressedOverride", "steerOverride", "lkasEnable", "lkasDisable", "buttonEnable", "buttonCancel",
            "pcmEnable", "pcmDisable", "pedalPressed", "startup", "reverseGear", "resumeRequired", "brakeHold", "wrongGear", "doorOpen", "seatbeltNotLatched",
            "parkBrake", "wrongCarMode", "belowEngageSpeed", "speedLimit", "silent")
+# Counted, but without details: they explain themselves
+COUNT_ONLY = ("driverDistracted", "driverUnresponsive", "bigModel", "userBookmark", "laneTurn", "fcw")
+# Messages that are only sent on demand. They are always missing and mean nothing
+ON_DEMAND = ("alertDebug", "lateralManeuverPlan")
 FOLDER = Path("/data/ev6_console")
 
 
@@ -36,7 +40,8 @@ def short_error(text):
     entry = json.loads(text)
     message = entry.get("msg", "")
     if isinstance(message, dict):
-      message = " ".join(f"{k}={v}" for k, v in message.items() if k not in ("error",) and v not in ([], None, True))
+      message = {k: [x for x in v if x not in ON_DEMAND] if isinstance(v, list) else v for k, v in message.items() if k != "error"}
+      message = " ".join(f"{k}={','.join(map(str, v)) if isinstance(v, list) else v}" for k, v in message.items() if v not in ([], None, True))
     trace = str(entry.get("exc_info") or "").strip().splitlines()
     return f"{entry.get('ctx', {}).get('daemon', '?')}: {message}" + (f" <- {trace[-1]}" if trace else "")
   except (ValueError, AttributeError):
@@ -50,13 +55,20 @@ class Watcher:
     self.speed, self.engaged, self.offset, self.last_type = 0.0, False, None, ""
     self.load, self.temperature, self.stopped, self.active = [], 0, set(), []
     self.errors = deque(maxlen=12)
+    self.start, self.version = None, ""
+
+  def new_drive(self):
+    self.open, self.offset, self.last_type, self.start = None, None, "", None
+    self.errors.clear()
 
   def clock(self, t):
     return time.strftime("%m/%d %H:%M:%S", time.localtime(t + self.offset)) if self.offset is not None else f"{t:.0f}s"
 
   def feed(self, e):
     kind, t = e.which(), e.logMonoTime / 1e9
-    if kind == "carState":
+    if kind == "initData":
+      self.version = f"{e.initData.gitBranch} {e.initData.gitCommit[:7]}"
+    elif kind == "carState":
       self.speed = e.carState.vEgo * 3.6
     elif kind == "clocks" and e.clocks.wallTimeNanos > 1.6e18:
       self.offset = e.clocks.wallTimeNanos / 1e9 - t
@@ -74,6 +86,8 @@ class Watcher:
           self.open["errors"].append(short_error(text))
     elif kind == "selfdriveState":
       s = e.selfdriveState
+      if self.start is None:
+        self.start = t
       if self.open:
         if s.alertType != self.open["type"]:
           self.open["seconds"], self.open = t - self.open["t"], None
@@ -82,7 +96,8 @@ class Watcher:
           self.open["dropped"] |= self.open["engaged"] and not s.enabled
           self.open["events"] |= set(self.active)
       if s.alertType and s.alertType != self.last_type and (self.show_all or not s.alertType.startswith(ROUTINE)):
-        self.open = {"t": t, "clock": self.clock(t), "type": s.alertType, "text": f"{s.alertText1} / {s.alertText2}".strip(" /"),
+        self.open = {"t": t, "clock": self.clock(t), "minute": (t - self.start) / 60, "version": self.version,
+                     "type": s.alertType, "text": f"{s.alertText1} / {s.alertText2}".strip(" /"),
                      "status": str(s.alertStatus), "speed": self.speed, "engaged": s.enabled, "dropped": False, "seconds": 0, "events": set(self.active),
                      "load": self.load, "temperature": self.temperature, "stopped": sorted(self.stopped),
                      "errors": [m for when, m in self.errors if t - when < 3]}
@@ -112,6 +127,7 @@ def main():
   parser = argparse.ArgumentParser()
   parser.add_argument("root", nargs="?")
   parser.add_argument("--segments", type=int, default=60, help="minutes of driving to look at, newest first")
+  parser.add_argument("--last", type=int, default=12, help="how many warnings with details")
   parser.add_argument("--all", action="store_true", help="also lane changes, pedals and buttons")
   args = parser.parse_args()
   if args.root is None:
@@ -134,8 +150,7 @@ def main():
       continue
     if folder.name.rsplit("--", 1)[0] != route:
       route = folder.name.rsplit("--", 1)[0]
-      watcher.open, watcher.offset, watcher.last_type = None, None, ""
-      watcher.errors.clear()
+      watcher.new_drive()
     if i % 10 == 9:
       print(f"... {i + 1}/{len(folders)}", file=sys.stderr, flush=True)
     looked += 1
@@ -145,11 +160,15 @@ def main():
   lines = [f"EV6ALERTS v1 minutes={looked} warnings={len(watcher.found)}"]
   for name, count in Counter(a["type"] for a in watcher.found).most_common():
     lines.append(f"  {count}x {name}")
-  for a in watcher.found[-25:]:
-    lines.append(f"[{a['clock']}] {a['speed']:.0f}km/h {'OP on' if a['engaged'] else 'OP off'}{' -> dropped' if a['dropped'] else ''} "
+  detailed = [a for a in watcher.found if args.all or not a["type"].startswith(COUNT_ONLY)]
+  version = None
+  for a in detailed[-args.last:]:
+    if a["version"] != version:
+      version = a["version"]
+      lines.append(f"== {version}")
+    lines.append(f"[{a['clock']}] min {a['minute']:.0f} {a['speed']:.0f}km/h {'OP on' if a['engaged'] else 'OP off'}{' -> dropped' if a['dropped'] else ''} "
                  + f"{a['seconds']:.1f}s {a['status']} {a['type']}")
-    lines.append(f"  {a['text']}")
-    lines.append(f"  events: {', '.join(sorted(a['events'])) or '-'}")
+    lines.append(f"  events: {', '.join(sorted(a['events'] - {'cruiseMismatch'})) or '-'}")
     stopped = f" stopped: {', '.join(a['stopped'])}" if a["stopped"] else ""
     lines.append(f"  cpu {'/'.join(str(round(x)) for x in a['load'])} {a['temperature']:.0f}C{stopped}")
     for message in list(dict.fromkeys(a["errors"]))[:3]:

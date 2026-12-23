@@ -40,3 +40,9 @@ def test_warning_with_what_was_going_on():
   assert len(watcher.found) == 1
   a = watcher.found[0]
   assert (a["speed"], a["seconds"], a["dropped"], a["stopped"], a["errors"]) == (90.0, 3.0, True, ["radard"], ["not json"])
+
+
+def test_on_demand_messages_are_left_out():
+  text = ('{"msg": {"event": "commIssue", "error": true, "not_alive": ["alertDebug"], '
+          '"not_freq_ok": ["deviceState", "alertDebug"]}, "ctx": {"daemon": "selfdrived"}}')
+  assert alerts.short_error(text) == "selfdrived: event=commIssue not_freq_ok=deviceState"
