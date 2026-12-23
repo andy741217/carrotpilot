@@ -1,0 +1,78 @@
+"""Offline tests for the EV6 steering angle servo."""
+import importlib.util
+import math
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+spec = importlib.util.spec_from_file_location("ev6_angle_servo", Path(__file__).resolve().parents[2] / "openpilot/selfdrive/controls/lib/ev6_angle_servo.py")
+servo = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(servo)
+
+
+def simulate(target, speed, seconds=12, delay=10, stiffness=1.0, viscous=2.0, friction=1.0, push=0.0):
+  """The identified EPS with other parameters than the servo assumes. Returns target and angle, both as seen `lag` later."""
+  s, angle, rate, torques, angles = servo.AngleServo(), 0.0, 0.0, [0.0] * delay, []
+  k, c, f = (np.interp(speed, servo.SPEEDS, table) * scale for table, scale in
+             ((servo.STIFFNESS, stiffness), (servo.VISCOUS, viscous), (servo.FRICTION, friction)))
+  for i in range(int(seconds * 100)):
+    s.feed(target(i / 100))
+    torque, _ = s.update(round(angle, 1), speed, 0.0, 31, False)
+    step = 10 / 384 if speed < 11 else 2 / 330
+    torques.append(float(np.clip(torque, torques[-1] - step, torques[-1] + step)))
+    for _ in range(4):
+      drag = f * math.tanh(rate / 1.5) / rate if abs(rate) > 1e-6 else f / 1.5
+      rate = (rate + 0.0025 * (torques[-1 - delay] - k * angle + push) / 0.0006) / (1 + 0.0025 * (c + drag) / 0.0006)
+      angle += 0.0025 * rate
+    angles.append(angle)
+  return np.array(angles), np.array(torques[delay:])
+
+
+class TestAngleServo(unittest.TestCase):
+  def test_off_by_default(self):
+    self.assertFalse(servo.enabled())
+
+  def test_settles_on_target_with_wrong_model(self):
+    for speed in (5, 8, 13, 19):
+      for plant in ({}, {"delay": 16, "viscous": 1.3, "friction": 0.6}, {"delay": 5, "stiffness": 1.4, "viscous": 3}, {"stiffness": 0.7, "push": 0.03}):
+        angles, _ = simulate(lambda t: 10 * min(1, max(0, t - 1)), speed, 20, **plant)
+        with self.subTest(speed=speed, plant=plant):
+          self.assertLess(abs(angles[-200:] - 10).max(), 1.5)
+          self.assertLess(angles.max(), 13)
+
+  def test_symmetric_and_bounded(self):
+    left, torque = simulate(lambda t: 200.0 * (t > 1), 13, 4)
+    right, _ = simulate(lambda t: -200.0 * (t > 1), 13, 4)
+    np.testing.assert_allclose(left, -right, atol=1e-6)
+    self.assertLessEqual(abs(torque).max(), 1.0)
+    self.assertGreater(left[-1], 0)
+
+  def test_rests_at_zero(self):
+    angles, torque = simulate(lambda t: 0.0, 15, 10)
+    self.assertEqual((abs(angles).max(), abs(torque).max()), (0, 0))
+
+  def test_integral(self):
+    s = servo.AngleServo()
+    for _ in range(20000):
+      s.feed(3.0)
+      s.update(0.0, 15, 0.0, 31, True)
+    self.assertEqual(s.integral, 0)
+    for _ in range(20000):
+      s.update(0.0, 15, 0.0, 31, False)
+    self.assertLessEqual(s.integral, servo.INTEGRAL_LIMIT)
+    s.reset()
+    self.assertEqual(s.integral, 0)
+
+  def test_any_delay(self):
+    s = servo.AngleServo()
+    for delay in (0, 1, 5, 31, 100, 10000):
+      s.feed(1.0)
+      self.assertTrue(math.isfinite(s.update(0.0, 10, 0.0, delay, False)[0]))
+
+  def test_original_controller_outside_the_data(self):
+    self.assertEqual([servo.weight(v) for v in (0, 3, 4.5, 15, 19, 22, 33)], [0, 0, 1, 1, 1, 0, 0])
+
+
+if __name__ == "__main__":
+  unittest.main()

@@ -1,0 +1,91 @@
+"""Steering angle servo for the torque controlled EV6 EPS.
+
+The 2022 EV6 EPS only takes torque, so the angle loop runs here: the model's curvature becomes a steering angle, and this
+turns the angle into torque with a measured model of the EPS (stiffness, viscous and dry friction) plus feedback.
+
+Identified and tuned on 11 minutes of hands-off driving at 3 to 20 m/s, half of the segments for tuning and half for
+checking. In simulation over six assumed plants (50 to 180 ms delay) the angle error drops about a quarter against
+LatControlTorque. Not yet proven on the road, so it is off unless the switch file exists.
+"""
+import math
+import os
+from collections import deque
+
+import numpy as np
+
+SWITCH = "/data/ev6_angle_servo"
+
+SPEEDS = [4.0, 6.5, 9.5, 12.5, 15.5, 18.5]
+STIFFNESS = [0.0026, 0.0051, 0.0061, 0.0152, 0.0167, 0.0110]   # torque per degree
+VISCOUS = [0.0025, 0.0039, 0.0040, 0.0069, 0.0066, 0.0085]     # torque per degree/s
+FRICTION = [0.025, 0.039, 0.049, 0.047, 0.0405, 0.032]         # torque
+ROLL = 2.0                                                     # torque per rad
+
+KP, KD, KI = 0.036, 0.0008, 0.02   # torque per degree, per degree/s, per degree*s
+GAIN_SPEEDS, GAIN = [4.0, 8.0, 20.0], [0.55, 1.0, 1.7]
+FRICTION_SCALE, FRICTION_RATE, FRICTION_ERROR = 0.75, 4.5, 6.0
+ACTUATOR_FRAMES = 12               # torque leads the angle by this much
+RATE_CUTOFF_HZ = 7.0
+INTEGRAL_LIMIT = 0.25
+
+# Outside the speeds in the data the original controller keeps steering
+BLEND_SPEEDS, BLEND = [3.0, 4.5, 19.0, 22.0], [0.0, 1.0, 1.0, 0.0]
+
+WINDOW = np.convolve(np.ones(15), np.ones(15))
+WINDOW /= WINDOW.sum()
+HALF = len(WINDOW) // 2
+BUFFER = 160
+
+
+def enabled():
+  return os.path.exists(SWITCH)
+
+
+def weight(speed):
+  return float(np.interp(speed, BLEND_SPEEDS, BLEND))
+
+
+class AngleServo:
+  """Angles in degrees without the sensor offset, torque in -1..1, both left positive."""
+  def __init__(self, dt=0.01):
+    self.dt = dt
+    self.targets = deque([0.0] * BUFFER, maxlen=BUFFER)
+    self.alpha = dt / (dt + 1 / (2 * math.pi * RATE_CUTOFF_HZ))
+    self.reset()
+
+  def reset(self):
+    self.integral = 0.0
+    self.rate = 0.0
+    self.previous = None
+
+  def feed(self, target):
+    """Every frame, also while inactive, so the history is right when steering starts."""
+    self.targets.append(float(target))
+
+  def _smooth(self, history, frames_ago):
+    """Average centered `frames_ago` back. The newest target stands in for those still to come."""
+    index = np.minimum(len(history) - 1, len(history) - 1 - frames_ago + np.arange(-HALF, HALF + 1))
+    return float(WINDOW @ history[index])
+
+  def update(self, angle, speed, roll, delay_frames, freeze):
+    """delay_frames: how long after the request the model expects the car to follow."""
+    delay = int(np.clip(delay_frames, 1, BUFFER - HALF - 8))
+    history = np.array(self.targets)
+    setpoint = self._smooth(history, delay)
+    setpoint_rate = (self._smooth(history, delay - 3) - self._smooth(history, delay + 3)) / (6 * self.dt)
+    ahead = delay - ACTUATOR_FRAMES
+    lead = self._smooth(history, ahead)
+    lead_rate = (self._smooth(history, ahead - 6) - self._smooth(history, ahead + 6)) / (12 * self.dt)
+
+    if self.previous is not None:
+      self.rate += ((angle - self.previous) / self.dt - self.rate) * self.alpha
+    self.previous = angle
+    error = setpoint - angle
+
+    gain = float(np.interp(speed, GAIN_SPEEDS, GAIN))
+    friction = FRICTION_SCALE * np.interp(speed, SPEEDS, FRICTION) * math.tanh((lead_rate + FRICTION_ERROR * error) / FRICTION_RATE)
+    feedforward = np.interp(speed, SPEEDS, STIFFNESS) * lead + np.interp(speed, SPEEDS, VISCOUS) * lead_rate + ROLL * roll + friction
+    feedback = gain * (KP * error + KD * (setpoint_rate - self.rate))
+    if not freeze and abs(feedforward + feedback + self.integral) < 1.0:
+      self.integral = float(np.clip(self.integral + gain * KI * error * self.dt, -INTEGRAL_LIMIT, INTEGRAL_LIMIT))
+    return float(np.clip(feedforward + feedback + self.integral, -1.0, 1.0)), setpoint
