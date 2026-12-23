@@ -7,7 +7,8 @@
 <title>鳥瞰地圖</title>
 <style>
 html,body{margin:0;height:100%;background:#0e1115;overflow:hidden;color:#fff;font-family:-apple-system,"Noto Sans TC",Roboto,sans-serif;-webkit-user-select:none;user-select:none}
-canvas{position:fixed;inset:0;width:100%;height:100%}
+#c,#map{position:fixed;inset:0;width:100%;height:100%}
+#c{pointer-events:none}
 #hud{position:fixed;left:calc(18px + env(safe-area-inset-left));top:calc(12px + env(safe-area-inset-top))}
 #speed{font-size:64px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
 #unit{font-size:18px;color:#96a0aa;margin-left:6px}
@@ -16,19 +17,23 @@ canvas{position:fixed;inset:0;width:100%;height:100%}
 #set.on{border-color:#46d670;color:#46d670}
 #notes{position:fixed;right:calc(16px + env(safe-area-inset-right));top:calc(14px + env(safe-area-inset-top));text-align:right;color:#ffb83c;font-size:15px;line-height:1.5}
 #full{position:fixed;right:calc(14px + env(safe-area-inset-right));bottom:calc(14px + env(safe-area-inset-bottom));min-width:44px;height:44px;border:1px solid #3a424c;border-radius:10px;background:#0a0d11c8;color:#c8d0d8;font-size:15px;padding:0 12px}
+.mapbox #full{bottom:calc(38px + env(safe-area-inset-bottom))}
 #alert{position:fixed;left:50%;bottom:calc(20px + env(safe-area-inset-bottom));transform:translateX(-50%);max-width:70%;background:#b3261e;border-radius:12px;padding:10px 18px;text-align:center;font-weight:700;font-size:20px}
 #alert small{display:block;font-weight:500;font-size:15px}
 #cover{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0e1115e0;font-size:22px;text-align:center;padding:24px}
 [hidden]{display:none!important}
 </style></head><body>
-<canvas id="c"></canvas>
+<div id="map"></div><canvas id="c"></canvas>
 <div id="hud"><span id="speed">--</span><span id="unit">km/h</span><br><span id="set" hidden><small>SET</small><b></b></span></div>
 <div id="notes"></div><button id="full" hidden>全螢幕</button>
 <div id="alert" hidden></div><div id="cover">連線中…</div>
 <script>
 "use strict";
 const $=id=>document.getElementById(id),canvas=$("c"),g=canvas.getContext("2d");
-const LEN=4.6,WID=1.86,BEHIND=-50,AHEAD=190,SIDE=150,BUMPER=1.52,BACK=-41,UP=32,PITCH=35*Math.PI/180,SIN=Math.sin(PITCH),COS=Math.cos(PITCH);
+const LEN=4.6,WID=1.86,BEHIND=-50,AHEAD=190,SIDE=150,BUMPER=1.52,PITCH=35*Math.PI/180,SIN=Math.sin(PITCH),COS=Math.cos(PITCH);
+// The camera looks at the ground LOOK m ahead of the bumper from DIST m away
+const DIST=32/SIN,LOOK=-41+DIST*COS,MAPBOX_FOCAL=1.5;
+let UP=32,BACK=-41;
 const BASE={shadow:"rgba(0,0,0,.35)",side:"#80868e",rear:"#969ca4",top:"#ced3d9",roof:"#b0b6bd",glass:"#1e232a",lamp:"#e23a34"};
 const EGO={...BASE,side:"#b0b8c2",rear:"#cdd3db",top:"#fafcff",roof:"#e8edf3"};
 const ONCOMING={...BASE,side:"#546c92",rear:"#6882aa",top:"#92b0dc",roof:"#7a96c0",lamp:"#f5f5e1"};
@@ -39,8 +44,11 @@ function resize(){
   const r=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;canvas.width=W*r;canvas.height=H*r;g.setTransform(r,0,0,r,0,0);
   if(W>H){focal=Math.min(H*1.5,W*.95);cy=H*.5}else{focal=W*1.75;cy=H*.6}
   cx=W/2;
+  // Mapbox has a fixed focal length, so there the camera moves instead to show the same piece of road
+  let dist=DIST;if(mapbox){dist*=MAPBOX_FOCAL*H/focal;focal=MAPBOX_FOCAL*H}
+  UP=dist*SIN;BACK=LOOK-dist*COS;
 }
-addEventListener("resize",resize);resize();
+addEventListener("resize",()=>{resize();if(map)map.resize()});
 
 function pt(d,lat,h=0){const x=d-BACK,z=UP-h,q=x*COS+z*SIN;return[cx-focal*lat/q,cy-focal*(x*SIN-z*COS)/q]}
 function poly(points,fill){g.beginPath();for(let i=0;i<points.length;i++)i?g.lineTo(points[i][0],points[i][1]):g.moveTo(points[i][0],points[i][1]);g.closePath();g.fillStyle=fill;g.fill()}
@@ -105,9 +113,9 @@ function draw(now){
   const stale=now-received>1500,cover=$("cover");
   cover.hidden=!!state&&state.live&&!stale;
   if(!cover.hidden)cover.textContent=!state||stale?"連線中斷，重新連線中…":"等待車輛啟動";
-  g.fillStyle="#0e1115";g.fillRect(0,0,W,H);
+  if(map)g.clearRect(0,0,W,H);else{g.fillStyle="#0e1115";g.fillRect(0,0,W,H)}
   if(!state||!state.live||stale)return;
-  drawRoads();
+  if(!mapbox)drawRoads();else if(map&&view&&view[5]==="geo")moveMap();
   state.blind.forEach((on,i)=>{if(on){const s=i?-1:1;poly([pt(-14,s*1.4),pt(2,s*1.4),pt(2,s*4.7),pt(-14,s*4.7)],"rgba(226,60,60,.5)")}});
   if(state.path)band(state.path,1.7,state.engaged?"rgba(52,190,104,.42)":"rgba(150,160,172,.24)");
   for(const[edge,curve]of state.lines)band(curve,edge?.18:.14,edge?"#78828e":"#e8eef6");
@@ -124,11 +132,12 @@ function draw(now){
 
 function accept(m){
   const now=performance.now();state=m;received=now;
+  const pose=mapbox?geo&&local(geo):m.pose;
   if(pending&&m.pose&&m.pose[5]===pending.id){
-    if(view&&target){const old=ahead(target,0),dx=view[0]-old[0],dy=view[1]-old[1];view=[m.pose[0]+(Math.hypot(dx,dy)<15?dx:0),m.pose[1]+(Math.hypot(dx,dy)<15?dy:0),view[2],m.pose[3],view[4],m.pose[5]]}
+    if(!mapbox&&view&&target){const old=ahead(target,0),dx=view[0]-old[0],dy=view[1]-old[1];view=[m.pose[0]+(Math.hypot(dx,dy)<15?dx:0),m.pose[1]+(Math.hypot(dx,dy)<15?dy:0),view[2],m.pose[3],view[4],m.pose[5]]}
     roads=pending;pending=null;
   }
-  target=m.pose;
+  target=pose;
   const left=cars,next=[];
   for(const[d,lat,kind,on]of m.vehicles){
     let best=-1,gap=4;left.forEach((v,i)=>{const e=Math.abs(v.to[0]-d)+2*Math.abs(v.to[1]-lat);if(v.on===on&&e<gap){gap=e;best=i}});
@@ -137,19 +146,72 @@ function accept(m){
   cars=next;
   $("speed").textContent=m.live?m.speed:"--";$("unit").textContent=m.metric?"km/h":"mph";
   const set=$("set");set.hidden=!m.live||m.set==null;set.className=m.engaged?"on":"";set.lastChild.textContent=m.set??"";
-  $("notes").innerHTML="";for(const n of m.notes){const e=document.createElement("div");e.textContent=n;$("notes").append(e)}
+  $("notes").innerHTML="";for(const n of note?[...m.notes,note]:m.notes){const e=document.createElement("div");e.textContent=n;$("notes").append(e)}
   const a=$("alert");a.hidden=!m.alert;if(m.alert){a.textContent=m.alert[0];const s=document.createElement("small");s.textContent=m.alert[1];a.append(s)}
+}
+
+// ---- Mapbox, used instead of the offline map when a token is set ----
+const VERSION="v3.37.1",EARTH=6378137,RAD=Math.PI/180;
+let map=null,mapbox=false,note="",geo=null,origin=null;
+
+// Position as metres from the first one, in the form of a pose, so that the smoothing works for both maps
+function local([lat,lon,bearing,speed,shift]){
+  if(!origin||Math.abs(lat-origin[0])>.2||Math.abs(lon-origin[1])>.2)origin=[lat,lon];
+  return[(lon-origin[1])*RAD*EARTH*Math.cos(origin[0]*RAD),(lat-origin[0])*RAD*EARTH,bearing,speed,shift,"geo"];
+}
+function lngLat(d,lat){
+  const[x,y,b,,shift]=view,f=d+BUMPER,l=lat-shift,s=Math.sin(b),c=Math.cos(b);
+  return[origin[1]+(x+s*f-c*l)/(RAD*EARTH*Math.cos(origin[0]*RAD)),origin[0]+(y+c*f+s*l)/(RAD*EARTH)];
+}
+function moveMap(){
+  const wide=W>H,scale=wide?Math.min(H*1.5,W*.95):W*1.75,center=lngLat(LOOK,0);
+  const metres=DIST/scale,zoom=Math.log2(2*Math.PI*EARTH*Math.cos(center[1]*RAD)/(512*metres));
+  map.jumpTo({center,zoom,bearing:view[2]/RAD,pitch:90-PITCH/RAD,padding:{top:wide?0:H*.2,bottom:0,left:0,right:0}});
+}
+
+function add(tag,values){return new Promise((ok,bad)=>{const e=Object.assign(document.createElement(tag),values);e.onload=ok;e.onerror=bad;document.head.append(e)})}
+async function openMapbox(token){
+  try{
+    const base="https://api.mapbox.com/mapbox-gl-js/"+VERSION+"/mapbox-gl.";
+    await Promise.all([add("link",{rel:"stylesheet",href:base+"css"}),add("script",{src:base+"js"})]);
+    mapboxgl.accessToken=token;
+    const hour=new Date().getHours(),light=hour<6||hour>=18?"night":"day";
+    map=new mapboxgl.Map({container:"map",style:"mapbox://styles/mapbox/standard",config:{basemap:{lightPreset:light,showPointOfInterestLabels:false,showTransitLabels:false}},
+      language:"zh-Hant",interactive:false,maxPitch:85,center:[121,23.7],zoom:16,pitch:55,fadeDuration:0});
+  }catch(e){note="Mapbox 載入失敗，請確認手機網路後重新整理";return}
+  map.on("style.load",()=>{
+    map.addSource("traffic",{type:"vector",url:"mapbox://mapbox.mapbox-traffic-v1"});
+    map.addLayer({id:"traffic",type:"line",source:"traffic","source-layer":"traffic",slot:"middle",layout:{"line-join":"round","line-cap":"round"},
+      filter:["match",["get","congestion"],["moderate","heavy","severe"],true,false],
+      paint:{"line-width":["interpolate",["linear"],["zoom"],14,3,19,9],"line-opacity":.75,"line-emissive-strength":1,"line-offset":["interpolate",["linear"],["zoom"],14,1,19,5],
+        "line-color":["match",["get","congestion"],"moderate","#ffb83c","heavy","#f0643c","#c8281e"]}});
+  });
+  map.on("error",e=>{
+    const code=e.error&&e.error.status;
+    if(code===401||code===403)note="Mapbox 金鑰無效";
+    else if(code===undefined&&/fetch|load|network/i.test(e.error&&e.error.message||""))note="手機沒有網路，地圖不更新";
+  });
+  map.on("data",e=>{if(e.dataType==="source"&&e.tile&&e.tile.state==="loaded")note=""});
+}
+async function start(){
+  let token=null;
+  try{token=(await(await fetch("/config")).json()).mapbox}catch(e){}
+  mapbox=!!token;document.body.className=mapbox?"mapbox":"";
+  resize();connect();
+  if(mapbox)openMapbox(token);
 }
 
 let source;
 function connect(){
   if(source)source.close();
-  source=new EventSource("/feed");
+  geo=null;
+  source=new EventSource(mapbox?"/feed?geo=1":"/feed");
+  source.addEventListener("geo",e=>{geo=JSON.parse(e.data)});
   source.addEventListener("roads",e=>{pending=JSON.parse(e.data)});
   source.onmessage=e=>accept(JSON.parse(e.data));
   source.onerror=()=>{if(source.readyState===2)setTimeout(connect,2000)};
 }
-connect();
+resize();start();
 document.addEventListener("visibilitychange",()=>{if(document.hidden)source.close();else connect()});
 if(document.documentElement.requestFullscreen){const b=$("full");b.hidden=false;b.onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()}
 requestAnimationFrame(draw);

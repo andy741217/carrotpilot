@@ -9,6 +9,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as Obj
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location("mapweb_server", Path(__file__).resolve().parents[2] / "openpilot/system/mapweb/server.py")
 server = importlib.util.module_from_spec(spec)
@@ -54,7 +55,13 @@ class TestServer(unittest.TestCase):
 
     def make():
       self.made += 1
-      return lambda: (b'{"live":true}', (1, b'{"id":1,"roads":[]}'))
+      return lambda: (b'{"live":true}', (1, b'{"id":1,"roads":[]}'), b"[23.0,120.2,1.5,10.0,0.3]")
+    folder = tempfile.TemporaryDirectory()
+    self.addCleanup(folder.cleanup)
+    self.token = Path(folder.name) / "token"
+    patcher = mock.patch.object(server, "TOKEN_FILE", self.token)
+    patcher.start()
+    self.addCleanup(patcher.stop)
     self.feed = server.Feed(make)
     self.http = server.Server(("127.0.0.1", 0), server.make_handler(self.feed))
     threading.Thread(target=self.http.serve_forever, daemon=True).start()
@@ -72,6 +79,24 @@ class TestServer(unittest.TestCase):
     self.assertEqual(self.get("/../server.py").status, 404)
     self.assertEqual(self.get("/", "example.com").status, 403)
     self.assertEqual(self.made, 0)  # looking at the page alone reads nothing from the car
+
+  def test_mapbox_only_with_a_public_token(self):
+    good = "pk." + "a1B-_." * 8
+    for text, token in ((None, None), ("", None), ("sk." + "a" * 60, None), (good + '"<', None), (good + "\n", good)):
+      if text is not None:
+        self.token.write_text(text)
+      self.assertEqual(json.loads(self.get("/config").read())["mapbox"], token)
+      self.assertEqual("api.mapbox.com" in self.get("/").getheader("Content-Security-Policy"), token is not None)
+
+  def test_position_is_sent_only_for_mapbox(self):
+    def first_lines(path):
+      stream = self.get(path)
+      self.addCleanup(stream.close)
+      return b"".join(stream.readline() for _ in range(9))
+    self.assertNotIn(b"120.2", first_lines("/feed?geo=1"))  # no token
+    self.token.write_text("pk." + "a" * 40)
+    self.assertNotIn(b"120.2", first_lines("/feed"))
+    self.assertIn(b"event: geo\ndata: [23.0,120.2,1.5,10.0,0.3]\n", first_lines("/feed?geo=1"))
 
   def test_feed_shares_one_reader(self):
     streams = [self.get("/feed") for _ in range(server.MAX_CLIENTS)]

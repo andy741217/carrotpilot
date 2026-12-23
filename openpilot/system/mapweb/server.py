@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """The tilted map as a web page for phones on the same network: http://<device ip>:8099
 
-Read only. The phone does the drawing, the device sends geometry relative to the car and never a position on earth.
+Read only. The phone does the drawing, the device sends geometry relative to the car.
+
+With a Mapbox public token in TOKEN_FILE the page draws the car on a Mapbox map instead of the offline one, which the phone loads over its own
+internet connection. Only then, and only for a page showing that map, the position is sent to the phone.
 """
 import importlib.util
 import ipaddress
 import json
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -20,6 +24,12 @@ MAX_CLIENTS = 4
 SERVICES = ["carState", "modelV2", "radarTracks", "radarState", "gpsLocationSP", "selfdriveState"]
 RADAR_ERRORS = ("canError", "radarFault", "wrongConfig", "radarUnavailableTemporary")
 PAGE = Path(__file__).with_name("index.html")
+TOKEN_FILE = Path("/data/ev6_mapbox_token")
+POLICY = "default-src 'self' 'unsafe-inline'; img-src data:; frame-ancestors 'none'"
+MAPBOX_POLICY = "; ".join((
+  "default-src 'none'", "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://api.mapbox.com/mapbox-gl-js/",
+  "style-src 'self' 'unsafe-inline' https://api.mapbox.com/mapbox-gl-js/", "worker-src blob:", "img-src data: blob:",
+  "connect-src 'self' https://api.mapbox.com https://events.mapbox.com", "frame-ancestors 'none'"))
 
 
 def load(name):
@@ -33,6 +43,15 @@ def load(name):
 
 
 tiles, scene = load("map_tiles"), load("map_scene")
+
+
+def mapbox_token():
+  """Public tokens only: every phone that opens the page gets to see it."""
+  try:
+    token = TOKEN_FILE.read_text().strip()
+  except (OSError, ValueError):
+    return None
+  return token if re.fullmatch(r"pk\.[A-Za-z0-9._-]{20,300}", token) else None
 
 
 def rounded(values, digits=2):
@@ -54,6 +73,7 @@ class Snapshot:
     self.roads = None
     self.roads_id = 0
     self.roads_json = b""
+    self.geo_json = b""
     self.last = 0.0
 
   def curve(self, line):
@@ -63,6 +83,7 @@ class Snapshot:
   def update(self, sm, now) -> bytes:
     """now: monotonic seconds, the clock of logMonoTime."""
     dt, self.last = min(max(now - self.last, 0.0), 0.2), now
+    self.geo_json = b""
 
     def fresh(name):
       return sm[name] if sm.seen[name] and sm.alive[name] and sm.valid[name] else None
@@ -115,6 +136,11 @@ class Snapshot:
     if pose is None:
       out["notes"].append("NO GPS")
       return dumps(out)
+    speed = round(max(float(cs.vEgo), 0.0), 2)
+
+    def geo(shift):
+      return dumps([round(pose[0], 7), round(pose[1], 7), round(pose[2], 4), speed, round(shift, 2)])
+    self.geo_json = geo(0.0)
     self.loader.update(pose[0], pose[1])
     roads = self.loader.roads
     if roads is None:
@@ -127,7 +153,8 @@ class Snapshot:
     self.placer.place(roads, pose, dt, lanes)
     degree = math.radians(1) * scene.EARTH
     out["pose"] = [round((pose[1] - roads.lon) * degree * math.cos(math.radians(roads.lat)), 2), round((pose[0] - roads.lat) * degree, 2),
-                   round(pose[2], 4), round(max(float(cs.vEgo), 0.0), 2), round(self.placer.shift, 2), self.roads_id]
+                   round(pose[2], 4), speed, round(self.placer.shift, 2), self.roads_id]
+    self.geo_json = geo(self.placer.shift)
     return dumps(out)
 
 
@@ -144,6 +171,7 @@ class Feed:
     self.sequence = 0
     self.state = b""
     self.roads = (0, b"")
+    self.geo = b""
     threading.Thread(target=self._run, daemon=True).start()
 
   def join(self) -> bool:
@@ -161,7 +189,7 @@ class Feed:
   def wait(self, sequence, timeout):
     with self.condition:
       self.condition.wait_for(lambda: self.sequence != sequence, timeout)
-      return self.sequence, self.state, self.roads
+      return self.sequence, self.state, self.roads, self.geo
 
   def _run(self):
     source = None
@@ -172,10 +200,10 @@ class Feed:
       try:
         if source is None:
           source = self.make_source()
-        state, roads = source()
+        state, roads, geo = source()
         with self.condition:
           self.sequence += 1
-          self.state, self.roads = state, roads
+          self.state, self.roads, self.geo = state, roads, geo
           self.condition.notify_all()
       except Exception as e:  # keep serving, the page shows stale data as disconnected
         self.log(f"mapweb: {e!r}")
@@ -207,7 +235,7 @@ def make_handler(feed):
       self.send_header("Content-Type", kind)
       self.send_header("Cache-Control", "no-store")
       self.send_header("X-Content-Type-Options", "nosniff")
-      self.send_header("Content-Security-Policy", "default-src 'self' 'unsafe-inline'; img-src data:; frame-ancestors 'none'")
+      self.send_header("Content-Security-Policy", MAPBOX_POLICY if mapbox_token() else POLICY)
       if kind != "text/event-stream":
         self.send_header("Content-Length", str(len(body)))
       self.end_headers()
@@ -218,12 +246,16 @@ def make_handler(feed):
         self._reply(403, "text/plain")
       elif self.path == "/":
         self._reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
+      elif self.path == "/config":
+        self._reply(200, "application/json", dumps({"mapbox": mapbox_token()}))
       elif self.path == "/feed":
-        self._feed()
+        self._feed(False)
+      elif self.path == "/feed?geo=1":
+        self._feed(mapbox_token() is not None)
       else:
         self._reply(404, "text/plain")
 
-    def _feed(self):
+    def _feed(self, with_geo):
       if not feed.join():
         self._reply(503, "text/plain", b"too many viewers")
         return
@@ -231,13 +263,15 @@ def make_handler(feed):
         self._reply(200, "text/event-stream")
         sequence, sent = -1, 0
         while True:
-          last, (sequence, state, roads) = sequence, feed.wait(sequence, 2.0)
+          last, (sequence, state, roads, geo) = sequence, feed.wait(sequence, 2.0)
           if sequence == last:
             self.wfile.write(b": waiting\n\n")
             continue
           if roads[0] != sent and roads[1]:
             self.wfile.write(b"event: roads\ndata: " + roads[1] + b"\n\n")
             sent = roads[0]
+          if with_geo:
+            self.wfile.write(b"event: geo\ndata: " + (geo or b"null") + b"\n\n")
           if state:
             self.wfile.write(b"data: " + state + b"\n\n")
           self.wfile.flush()
@@ -272,7 +306,7 @@ def main():
 
     def source():
       sm.update(0)
-      return snapshot.update(sm, time.monotonic()), (snapshot.roads_id, snapshot.roads_json)
+      return snapshot.update(sm, time.monotonic()), (snapshot.roads_id, snapshot.roads_json), snapshot.geo_json
     return source
 
   feed = Feed(make_source, cloudlog.warning)
