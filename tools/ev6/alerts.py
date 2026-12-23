@@ -52,6 +52,7 @@ class Watcher:
   def __init__(self, show_all):
     self.show_all = show_all
     self.found, self.open = [], None
+    self.stalls = []
     self.speed, self.engaged, self.offset, self.last_type = 0.0, False, None, ""
     self.load, self.temperature, self.stopped, self.active = [], 0, set(), []
     self.errors = deque(maxlen=12)
@@ -80,6 +81,8 @@ class Watcher:
       self.active = [str(x.name) for x in e.onroadEvents]
     elif kind in ("errorLogMessage", "logMessage"):
       text = getattr(e, kind)
+      if kind == "errorLogMessage" and "deviceState" in text and "commIssue" not in text:
+        self.stalls.append(f"[{self.clock(t)}] {short_error(text)}")
       if kind == "errorLogMessage" or "commIssue" in text or "process_not_running" in text:
         self.errors.append((t, short_error(text)))
         if self.open and t - self.open["t"] < 3:
@@ -173,6 +176,8 @@ def main():
     lines.append(f"  cpu {'/'.join(str(round(x)) for x in a['load'])} {a['temperature']:.0f}C{stopped}")
     for message in list(dict.fromkeys(a["errors"]))[:3]:
       lines.append(f"  log: {message[:220]}")
+  if watcher.stalls:
+    lines += ["deviceState stalls (bridged, no warning):"] + [f"  {line[:230]}" for line in watcher.stalls[-12:]]
   crashes = tracebacks(FOLDER)
   if crashes:
     lines.append("tmux crashes:")
