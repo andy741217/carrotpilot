@@ -160,7 +160,7 @@ def main():
   if args.root is None:
     from openpilot.common.hardware.hw import Paths
     from openpilot.common.params import Params
-    if Params().get_bool("IsOnroad"):
+    if not Params().get_bool("IsOffroad"):
       sys.exit("請先熄火再執行")
     args.root = Paths.log_root()
   os.nice(15)
