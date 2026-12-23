@@ -3,7 +3,8 @@
 The 2022 EV6 EPS only takes torque, so the angle loop runs here: the model's curvature becomes a steering angle, and this
 turns the angle into torque with a measured model of the EPS (stiffness, viscous and dry friction) plus feedback.
 
-Identified and tuned on 11 minutes of hands-off driving at 3 to 20 m/s, extended to 23.5 m/s with a fit of older drives, half of the segments for tuning and half for
+Identified and tuned on 11 minutes of hands-off driving at 3 to 20 m/s, extended to standstill and to 23.5 m/s with
+fits of more drives, half of the segments for tuning and half for
 checking. In simulation over six assumed plants (50 to 180 ms delay) the angle error drops about a quarter against
 LatControlTorque. Not yet proven on the road, so it is off unless the switch file exists.
 """
@@ -23,14 +24,15 @@ FRICTION = [0.025, 0.039, 0.049, 0.047, 0.0405, 0.035, 0.040, 0.045]           #
 ROLL = 2.0                                                                     # torque per rad
 
 KP, KD, KI = 0.036, 0.0008, 0.02   # torque per degree, per degree/s, per degree*s
-GAIN_SPEEDS, GAIN = [4.0, 8.0, 14.0, 19.0, 23.0], [0.55, 1.0, 1.3, 1.15, 0.95]  # above 1.2 it hunts at speed if the EPS is slow
+GAIN_SPEEDS, GAIN = [4.0, 8.0, 14.0, 19.0, 23.0], [0.7, 1.0, 1.3, 1.15, 0.95]  # above 1.2 it hunts at speed if the EPS is slow
+MAX_TARGET_RATE = 100.0            # degree/s, a guard against a jumping target while creeping
 FRICTION_SCALE, FRICTION_RATE, FRICTION_ERROR = 0.75, 4.5, 6.0
 ACTUATOR_FRAMES = 12               # torque leads the angle by this much
 RATE_CUTOFF_HZ = 7.0
 INTEGRAL_LIMIT = 0.25
 
-# Outside the speeds in the data the original controller keeps steering
-BLEND_SPEEDS, BLEND = [3.0, 4.5, 23.5, 25.0], [0.0, 1.0, 1.0, 0.0]
+# Above the speeds in the data the original controller keeps steering. Below 4 m/s the values of 4 m/s fit as well
+BLEND_SPEEDS, BLEND = [23.5, 25.0], [1.0, 0.0]
 
 WINDOW = np.convolve(np.ones(15), np.ones(15))
 WINDOW /= WINDOW.sum()
@@ -77,6 +79,8 @@ class AngleServo:
     ahead = delay - ACTUATOR_FRAMES
     lead = self._smooth(history, ahead)
     lead_rate = (self._smooth(history, ahead - 6) - self._smooth(history, ahead + 6)) / (12 * self.dt)
+
+    lead_rate = float(np.clip(lead_rate, -MAX_TARGET_RATE, MAX_TARGET_RATE))
 
     if self.previous is not None:
       self.rate += ((angle - self.previous) / self.dt - self.rate) * self.alpha
