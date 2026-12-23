@@ -21,7 +21,9 @@ EARTH = 6378137.0
 LANE = 3.2
 
 # mapd's HighwayClass order. Older tiles do not carry a class.
-CLASS_LANES = {1: 3, 2: 1, 3: 3, 4: 1, 5: 4, 6: 1, 7: 3, 8: 1, 9: 2, 10: 1, 11: 2, 12: 2, 13: 1}
+CLASS_LANES = {1: 4, 2: 1, 3: 4, 4: 1, 5: 4, 6: 1, 7: 3, 8: 1, 9: 2, 10: 1, 11: 2, 12: 2, 13: 1}
+ONE_WAY_LANES = {1: 3, 3: 2, 5: 2, 7: 2}  # one carriageway of a divided road, otherwise a single lane
+OVERLAP = 1.5  # m each road runs past its ends, closing the wedge where two meet at an angle
 
 
 class Roads(NamedTuple):
@@ -104,7 +106,7 @@ class Tile:
     return struct.unpack_from("<Q", self.data, target)[0], target + 8
 
   def near(self, lat: float, lon: float, dlat: float, dlon: float):
-    """(lat / lon nodes, lanes, highway class) of every way whose box touches the window."""
+    """(lat / lon nodes, lanes, highway class, one way) of every way whose box touches the window."""
     if not self.count:
       return
     b = self.boxes
@@ -119,7 +121,7 @@ class Tile:
       if tag >> 32 != 2 or count < 2:  # two doubles, no pointers
         continue
       flags = int(self.flags[i])
-      yield np.frombuffer(self.data, dtype="<f8", offset=start, count=count * 2).reshape(count, 2), flags & 0xff, flags >> 16 & 0xffff
+      yield np.frombuffer(self.data, dtype="<f8", offset=start, count=count * 2).reshape(count, 2), flags & 0xff, flags >> 16 & 0xffff, bool(flags >> 8 & 1)
 
 
 def ribbon(points: np.ndarray, half: float) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
@@ -129,6 +131,8 @@ def ribbon(points: np.ndarray, half: float) -> tuple[np.ndarray, np.ndarray, np.
   points = points[keep]
   if len(points) < 2:
     return None
+  first, last = points[0] - points[1], points[-1] - points[-2]
+  points = np.vstack((points[0] + first / np.hypot(*first) * OVERLAP, points[1:-1], points[-1] + last / np.hypot(*last) * OVERLAP))
   s = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(points, axis=0).T))))
   at = np.union1d(s, np.arange(0.0, s[-1], SPACING))
   points = np.column_stack((np.interp(at, s, points[:, 0]), np.interp(at, s, points[:, 1])))
@@ -153,12 +157,13 @@ def gather(tiles, lat: float, lon: float, radius: float = RADIUS) -> Roads:
   center, left, right, half, spans, seen = [], [], [], [], [], set()
   total = 0
   for tile in tiles:
-    for nodes, lanes, kind in tile.near(lat, lon, radius / north, radius / east):
+    for nodes, lanes, kind, one_way in tile.near(lat, lon, radius / north, radius / east):
       key = nodes.tobytes()
       if key in seen:  # ways crossing a border are in both tiles
         continue
       seen.add(key)
-      width = (min(lanes, 8) or CLASS_LANES.get(kind, 2)) * LANE / 2 + 0.4
+      guess = ONE_WAY_LANES.get(kind, 1) if one_way else CLASS_LANES.get(kind, 2)
+      width = (min(lanes, 8) or guess) * LANE / 2 + 0.4
       points = np.column_stack(((nodes[:, 1] - lon) * east, (nodes[:, 0] - lat) * north))
       if not (np.abs(points) < 1e5).all():  # damaged: also catches NaN
         continue

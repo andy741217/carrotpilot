@@ -82,8 +82,8 @@ class TestTiles(unittest.TestCase):
     self.assertEqual(tiles.tile_path(Path("/o"), 22.9, 121.9), Path("/o/22/120/22.750000_121.750000_23.000000_122.000000"))
 
   def test_both_formats(self):
-    ways = [(4, 5, [(0, -100), (0, 100)]), (0, 1, [(-50, 20), (50, 20)]), (2, 7, [(5000, 0), (5100, 0)])]
-    for extra, unknown in (("", 2), (NEWER, 3)):
+    ways = [(4, 5, [(0, -100), (0, 100)]), (0, 5, [(-50, 20), (50, 20)]), (2, 7, [(5000, 0), (5100, 0)])]
+    for extra, unknown in (("", 1), (NEWER, 2)):  # one way, no lane count
       with tempfile.TemporaryDirectory() as root:
         write_tile(Path(root), extra, ways)
         loader = tiles.RoadLoader(Path(root))
@@ -92,7 +92,7 @@ class TestTiles(unittest.TestCase):
         self.assertEqual(len(loader.roads.spans), 2)  # the third road is out of range
         a, _ = loader.roads.spans[0]
         self.assertAlmostEqual(loader.roads.half[a], 4 * tiles.LANE / 2 + 0.4)
-        np.testing.assert_allclose(loader.roads.center[a], (0, -100), atol=0.01)
+        np.testing.assert_allclose(loader.roads.center[a], (0, -100 - tiles.OVERLAP), atol=0.01)
         a, _ = loader.roads.spans[1]
         self.assertAlmostEqual(loader.roads.half[a], unknown * tiles.LANE / 2 + 0.4)
 
