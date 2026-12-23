@@ -109,7 +109,9 @@ class SelfdriveD:
                                    'controlsState', 'carControl', 'driverAssistance', 'alertDebug', 'userBookmark',
                                    'lateralManeuverPlan', 'modelDataV2SP', 'longitudinalPlanSP'] + \
                                    self.camera_packets + self.sensor_packets + self.gps_packets,
-                                  ignore_alive=ignore, ignore_avg_freq=ignore,
+                                  # deviceState (temperatures, storage) once stalled 3 s when Wi-Fi connected. That alone is no reason to hand over
+                                  # control. It must still be valid and is still reported when missing for 5 s
+                                  ignore_alive=ignore, ignore_avg_freq=ignore + ['deviceState'],
                                   ignore_valid=ignore, frequency=int(1/DT_CTRL))
 
     # read params
