@@ -339,7 +339,7 @@ for(const b of document.querySelectorAll("#views button"))b.onclick=()=>{if(b.id
 try{const saved=JSON.parse(localStorage.getItem("view"));if(saved&&VIEWS[saved.preset]){preset=saved.preset;auto=saved.auto!==false}}catch(e){}
 
 // ---- Mapbox, used instead of the offline map when a token is set ----
-const SMALL=.7,VERSION="v3.37.1",STYLE="mapbox://styles/mapbox/standard",EARTH=6378137,RAD=Math.PI/180;
+const SMALL=.77,VERSION="v3.37.1",STYLE="mapbox://styles/mapbox/standard",EARTH=6378137,RAD=Math.PI/180;
 let map=null,mapbox=false,note="",geo=null,origin=null;
 
 // Position as metres from the first one, in the form of a pose, so that the smoothing works for both maps
