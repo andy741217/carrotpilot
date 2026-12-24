@@ -21,6 +21,7 @@ class Sm(dict):
   def __init__(self, **messages):
     super().__init__(messages)
     self.seen = self.alive = self.valid = {name: name in messages for name in server.SERVICES}
+    self.updated = self.seen
     self.logMonoTime = dict.fromkeys(server.SERVICES, int(9.98e9))
 
 
@@ -54,13 +55,27 @@ class TestSnapshot(unittest.TestCase):
     self.assertEqual(out["returns"], [])  # the stationary one is not sent
 
 
+class Params(dict):
+  def put(self, key, value, block=False):
+    self[key] = json.loads(json.dumps(value))
+
+  def remove(self, key):
+    self.pop(key, None)
+
+
+def a_route(**changes):
+  step = {"distance": 80.0, "duration": 9.0, "geometry": {"coordinates": [[120.2, 23.0], [120.201, 23.0]], "type": "LineString"}, "intersections": [1],
+          "bannerInstructions": [{"distanceAlongGeometry": 80.0, "primary": {"text": "左轉", "type": "turn", "modifier": "left", "components": []}, "secondary": None}]}
+  return {"name": "家", "longitude": 120.3, "latitude": 23.1, "assist": 1, "steps": [step]} | changes
+
+
 class TestServer(unittest.TestCase):
   def setUp(self):
     self.made = 0
 
     def make():
       self.made += 1
-      return lambda: (b'{"live":true}', (1, b'{"id":1,"roads":[]}'), b"[23.0,120.2,1.5,10.0,0.3]")
+      return lambda: (b'{"live":true}', (1, b'{"id":1,"roads":[]}'), b"[23.0,120.2,1.5,10.0,0.3]", (1, b"[[120.2,23.0]]"))
     folder = tempfile.TemporaryDirectory()
     self.addCleanup(folder.cleanup)
     self.token = Path(folder.name) / "token"
@@ -68,7 +83,8 @@ class TestServer(unittest.TestCase):
     patcher.start()
     self.addCleanup(patcher.stop)
     self.feed = server.Feed(make)
-    self.http = server.Server(("127.0.0.1", 0), server.make_handler(self.feed))
+    self.params = Params()
+    self.http = server.Server(("127.0.0.1", 0), server.make_handler(self.feed, server.Trip(self.params)))
     threading.Thread(target=self.http.serve_forever, daemon=True).start()
     self.addCleanup(self.http.server_close)
     self.addCleanup(self.http.shutdown)
@@ -97,11 +113,52 @@ class TestServer(unittest.TestCase):
     def first_lines(path):
       stream = self.get(path)
       self.addCleanup(stream.close)
-      return b"".join(stream.readline() for _ in range(9))
+      return b"".join(stream.readline() for _ in range(12))
     self.assertNotIn(b"120.2", first_lines("/feed?geo=1"))  # no token
     self.token.write_text("pk." + "a" * 40)
     self.assertNotIn(b"120.2", first_lines("/feed"))
     self.assertIn(b"event: geo\ndata: [23.0,120.2,1.5,10.0,0.3]\n", first_lines("/feed?geo=1"))
+
+  def post(self, path, data, **headers):
+    connection = http.client.HTTPConnection("127.0.0.1", self.http.server_port, timeout=3)
+    self.addCleanup(connection.close)
+    host = "192.168.1.108:8099"
+    connection.request("POST", path, data if isinstance(data, bytes) else json.dumps(data),
+                       {"Host": host, "Origin": f"http://{host}", "Content-Type": "application/json"} | headers)
+    return connection.getresponse()
+
+  def test_route(self):
+    self.token.write_text("pk." + "a" * 40)
+    answer = json.loads(self.post("/route", a_route()).read())
+    self.assertEqual(answer, {"trip": {"name": "家", "assist": 1}})
+    self.assertEqual(json.loads(self.get("/config").read())["trip"], answer["trip"])
+    saved = self.params["NavDestination"]
+    self.assertEqual(sorted(saved["steps"][0]), ["bannerInstructions", "distance", "duration", "geometry"])
+    self.assertEqual(json.loads(self.post("/assist", {"assist": 2}).read())["trip"]["assist"], 2)
+    self.assertEqual(self.params["NavDestination"], saved | {"assist": 2})
+    self.post("/stop", {}).read()
+    self.assertNotIn("NavDestination", self.params)
+
+  def test_route_is_checked(self):
+    self.token.write_text("pk." + "a" * 40)
+    step = a_route()["steps"][0]
+    for bad in (b"{", b"[]", a_route(assist=3), a_route(assist=True), a_route(steps=[]), a_route(latitude=100), a_route(longitude="1"), a_route(latitude=float("nan")),
+                a_route(steps=[step | {"distance": -1}]), a_route(steps=[step | {"geometry": {"coordinates": [[1, 2]]}}])):
+      self.assertEqual(self.post("/route", bad).status, 400, bad)
+    self.assertEqual(self.post("/other", {}).status, 404)
+    self.assertEqual(self.params, {})
+
+  def test_other_sites_cannot_set_a_route(self):
+    self.assertEqual(self.post("/route", a_route()).status, 403)  # no Mapbox
+    self.token.write_text("pk." + "a" * 40)
+    for headers in ({"Origin": "http://example.com"}, {"Host": "example.com", "Origin": "http://example.com"}, {"Content-Type": "text/plain"}):
+      self.assertEqual(self.post("/route", a_route(), **headers).status, 403)
+    self.assertEqual(self.params, {})
+
+  def test_only_short_map_links_are_followed(self):
+    self.token.write_text("pk." + "a" * 40)
+    for url in ("http://maps.app.goo.gl/x", "https://192.168.1.1/", "https://maps.app.goo.gl@example.com/x", "file:///data", 5):
+      self.assertEqual(self.post("/link", {"url": url}).status, 400)
 
   def test_feed_shares_one_reader(self):
     streams = [self.get("/feed") for _ in range(server.MAX_CLIENTS)]

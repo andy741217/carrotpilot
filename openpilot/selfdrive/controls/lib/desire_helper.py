@@ -11,6 +11,7 @@ TurnDirection = custom.ModelDataV2SP.TurnDirection
 LANE_CHANGE_SPEED_MIN = 20 * CV.MPH_TO_MS
 LANE_CHANGE_TIME_MAX = 10.
 LANE_CHANGE_START_TIME = 0.5
+NAV_TURN_HOLD = 4.  # s that a turn of the route goes on after the route counts the next one, while the blinker is still on
 
 TURN_DESIRES = {
   TurnDirection.none: log.Desire.none,
@@ -32,12 +33,15 @@ class DesireHelper:
     self.lane_turn_direction = TurnDirection.none
     self.turn_frames = 0
     self.turn_repulse = 98
+    self.nav_turn = None
+    self.nav_turn_timer = 0.0
 
   @staticmethod
   def get_lane_change_direction(CS):
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
 
-  def update(self, carstate, lateral_active, lane_change_prob, left_edge_detected=False, right_edge_detected=False):
+  def update(self, carstate, lateral_active, lane_change_prob, left_edge_detected=False, right_edge_detected=False, nav_turn=None):
+    """nav_turn: 'left' or 'right' where the route turns, see selfdrive/navigation/route.py"""
     self.alc.update_params()
     self.lane_turn_controller.update_params()
     v_ego = carstate.vEgo
@@ -52,6 +56,18 @@ class DesireHelper:
     self.lane_turn_controller.update_lane_turn(blindspot_left=carstate.leftBlindspot, blindspot_right=carstate.rightBlindspot,
                                                left_blinker=carstate.leftBlinker, right_blinker=carstate.rightBlinker, v_ego=v_ego)
     self.lane_turn_direction = self.lane_turn_controller.get_turn_direction()
+    # The route only asks for a turn, the driver's blinker is the go-ahead for each one
+    blinker = ('left' if carstate.leftBlinker else 'right') if one_blinker and lateral_active and below_lane_change_speed else None
+    if nav_turn is not None and nav_turn == blinker:
+      self.nav_turn, self.nav_turn_timer = nav_turn, 0.0
+    elif nav_turn is not None or blinker != self.nav_turn or self.nav_turn_timer > NAV_TURN_HOLD:
+      self.nav_turn = None
+    self.nav_turn_timer += DT_MDL
+    if self.nav_turn is not None and self.lane_turn_direction == TurnDirection.none:
+      if self.nav_turn == 'left' and not carstate.leftBlindspot:
+        self.lane_turn_direction = TurnDirection.turnLeft
+      elif self.nav_turn == 'right' and not carstate.rightBlindspot:
+        self.lane_turn_direction = TurnDirection.turnRight
 
     if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or self.alc.lane_change_set_timer == AutoLaneChangeMode.OFF:
       self.lane_change_state = LaneChangeState.off

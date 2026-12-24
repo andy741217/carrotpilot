@@ -1,0 +1,164 @@
+"""Offline tests for following a route: slowing down, asking the model to turn, and the blinker as the go-ahead."""
+import importlib.util
+import sys
+import types
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as Obj
+from unittest import mock
+
+import numpy as np
+
+from openpilot.cereal import custom, log
+
+ROOT = Path(__file__).resolve().parents[2] / "openpilot"
+
+
+def load(name, path, **modules):
+  stand_ins = {key: types.ModuleType(key) for key in modules}
+  for key, values in modules.items():
+    stand_ins[key].__dict__.update(values)
+  spec = importlib.util.spec_from_file_location(name, ROOT / path)
+  module = importlib.util.module_from_spec(spec)
+  with mock.patch.dict(sys.modules, stand_ins):
+    spec.loader.exec_module(module)
+  return module
+
+
+class Alc:
+  lane_change_set_timer, auto_lane_change_allowed, lane_change_blocked = 0, False, False
+
+  def __init__(self, dh=None):
+    pass
+
+  def update_params(self):
+    pass
+
+  def update_state(self):
+    pass
+
+  def update_lane_change(self, *args):
+    pass
+
+
+class NoLaneTurn(Alc):
+  def update_lane_turn(self, **kwargs):
+    pass
+
+  def get_turn_direction(self):
+    return custom.ModelDataV2SP.TurnDirection.none
+
+
+route = load("nav_route", "selfdrive/navigation/route.py")
+desire = load("nav_desire", "selfdrive/controls/lib/desire_helper.py", **{
+  "openpilot.common.realtime": {"DT_MDL": 0.05},
+  "openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change": {"AutoLaneChangeController": Alc, "AutoLaneChangeMode": Obj(OFF=-1)},
+  "openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_desire": {"LaneTurnController": NoLaneTurn}})
+
+
+class Sm(dict):
+  def __init__(self, distance, kind="turn", modifier="left", assist="turn", v=8.0, steer=0.0, valid=True):
+    maneuvers = [Obj(type=assist)] if assist is not None else []
+    super().__init__(navInstruction=Obj(maneuverDistance=distance, maneuverType=kind, maneuverModifier=modifier, allManeuvers=maneuvers),
+                     carState=Obj(vEgo=v, steeringAngleDeg=steer))
+    self.seen = self.alive = {"navInstruction": True}
+    self.valid = {"navInstruction": valid}
+    self.logMonoTime = {"navInstruction": int(100e9)}
+
+
+class TestRoute(unittest.TestCase):
+  def ask(self, now=100.0, stopping=False, **kwargs):
+    sm = Sm(**({"distance": 20.0} | kwargs))
+    turn = route.next_turn(sm, now)
+    return route.requested_turn(turn, sm["carState"].vEgo, stopping), route.approach_speed(turn)
+
+  def test_only_what_the_driver_chose(self):
+    self.assertEqual(self.ask(), ("left", route.TURN_SPEED["left"]))
+    self.assertEqual(self.ask(assist="slow"), (None, route.TURN_SPEED["left"]))
+    for assist in (None, "", "else"):
+      self.assertEqual(self.ask(assist=assist), (None, None))
+
+  def test_nothing_without_a_current_route(self):
+    self.assertEqual(self.ask(valid=False), (None, None))
+    self.assertEqual(self.ask(now=103.0), (None, None))
+    self.assertIsNone(route.TurnSpeed().update({}, 100.0))  # the maneuver tests feed the planner a plain dict
+
+  def test_kinds(self):
+    self.assertEqual(self.ask(modifier="sharp right")[0], "right")
+    for kind, modifier in (("turn", "straight"), ("turn", "slight left"), ("turn", "uturn"), ("fork", "left"), ("off ramp", "right"), ("arrive", "left"), ("", "")):
+      self.assertEqual(self.ask(kind=kind, modifier=modifier), (None, None), kind)
+    self.assertEqual(self.ask(kind="roundabout", modifier="right"), (None, route.ROUNDABOUT_SPEED))
+
+  def test_window(self):
+    self.assertEqual(self.ask(distance=39.0)[0], "left")
+    self.assertIsNone(self.ask(distance=41.0)[0])
+    self.assertEqual(self.ask(distance=45.0, now=101.0)[0], "left")  # we drove on since the message
+    self.assertIsNone(self.ask(distance=-11.0)[0])
+    self.assertIsNone(self.ask(v=0.5)[0])
+    self.assertIsNone(self.ask(stopping=True)[0])
+
+  def test_speed_is_kept_through_the_turn(self):
+    speed = route.TurnSpeed()
+    self.assertGreater(speed.update(Sm(100.0), 100.0), 10.0)
+    slow = speed.update(Sm(5.0), 100.0)
+    self.assertEqual(speed.update(Sm(400.0, steer=200.0), 100.5), slow)   # navd is at the next one already
+    self.assertGreater(speed.update(Sm(400.0, steer=10.0), 101.0), 20.0)
+    speed.update(Sm(5.0), 100.0)
+    self.assertIsNone(speed.update(Sm(400.0, steer=200.0, assist=None), 100.5))
+
+
+class TestDesire(unittest.TestCase):
+  def setUp(self):
+    self.dh = desire.DesireHelper()
+
+  def step(self, nav_turn, blinker, v=5.0, active=True, frames=1, **blind):
+    for _ in range(frames):
+      self.dh.update(Obj(vEgo=v, leftBlinker="l" in blinker, rightBlinker="r" in blinker, steeringPressed=False, steeringTorque=0.0, brakePressed=False,
+                         leftBlindspot=blind.get("left", False), rightBlindspot=blind.get("right", False)), active, 0.0, nav_turn=nav_turn)
+    return self.dh.desire
+
+  def test_the_blinker_is_the_go_ahead(self):
+    self.step(None, "", frames=200)
+    self.assertEqual(self.step("left", ""), log.Desire.none)
+    self.assertEqual(self.step("left", "r"), log.Desire.none)
+    self.assertEqual(self.step("left", "lr"), log.Desire.none)
+    self.assertEqual(self.step("left", "l"), log.Desire.turnLeft)
+    self.assertEqual(self.step("right", "r"), log.Desire.turnRight)
+
+  def test_a_blinker_alone_does_nothing(self):
+    self.assertEqual(self.step(None, "l", frames=50), log.Desire.none)
+
+  def test_blocked(self):
+    self.assertEqual(self.step("left", "l", left=True), log.Desire.none)
+    self.assertEqual(self.step("left", "l", active=False), log.Desire.none)
+    self.assertEqual(self.step("left", "l", v=9.5), log.Desire.none)
+
+  def test_goes_on_while_the_route_moves_to_the_next_step(self):
+    self.step("left", "l")
+    self.assertEqual(self.step(None, "l", frames=40), log.Desire.turnLeft)
+    self.assertEqual(self.step(None, "", frames=1), log.Desire.none)
+    self.assertEqual(self.step(None, "l", frames=1), log.Desire.none)
+    self.step("left", "l")
+    self.assertEqual(self.step(None, "l", frames=90), log.Desire.none)
+
+
+class TestSteps(unittest.TestCase):
+  """The car cuts a corner of a line with few points, as Mapbox sends them, 200 m before and after it."""
+  def test_next_step_after_a_turn(self):
+    names = ("openpilot.cereal.messaging", "openpilot.common.api", "openpilot.common.params", "openpilot.common.realtime", "openpilot.common.swaglog")
+    navd = load("nav_navd", "selfdrive/navigation/navd.py", **{name: {"API_HOST": "", "Api": None, "Params": None, "Ratekeeper": None, "cloudlog": None}
+                                                               for name in names})
+    meter = np.array([1 / (111319.49 * np.cos(np.radians(25))), 1 / 111319.49])
+    place = lambda *points: (np.array([121.0, 25.0]) + np.array(points) * meter).tolist()
+    engine = navd.RouteEngine.__new__(navd.RouteEngine)
+    engine.set_route([{"distance": 200.0, "geometry": {"coordinates": place((0, -200), (0, 0))}}, {"distance": 200.0, "geometry": {"coordinates": place((0, 0), (-200, 0))}}])
+
+    def done(x, y):
+      engine.last_position = place((x, y))[0]
+      along, off = route.along_path(engine.route_geometry[0], engine.last_position)
+      return engine.on_next_step(200.0 - along, off)
+    self.assertEqual([done(*p) for p in ((1, -100), (1, -20), (1, -9), (-3, -5), (-9, -2), (-25, 1))], [False] * 4 + [True] * 2)
+
+
+if __name__ == "__main__":
+  unittest.main()

@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """The tilted map as a web page for phones on the same network: http://<device ip>:8099
 
-Read only. The phone does the drawing, the device sends geometry relative to the car.
+The phone does the drawing, the device sends geometry relative to the car.
 
 With a Mapbox public token in TOKEN_FILE the page draws the car on a Mapbox map instead of the offline one, which the phone loads over its own
 internet connection. Only then, and only for a page showing that map, the position is sent to the phone.
+
+The page can also choose a route. It asks Mapbox for one itself, and the only thing that this server ever writes is NavDestination: the route
+and how much openpilot does with it. selfdrive/navigation/navd.py follows it. The car turns only where the driver also uses the blinker.
 """
 import importlib.util
 import ipaddress
@@ -15,6 +18,9 @@ import re
 import sys
 import threading
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -23,7 +29,7 @@ from openpilot.selfdrive.car.moving import STEER_TO_CURVE, turn_rate
 PORT = 8099
 RATE = 20.0
 MAX_CLIENTS = 4
-SERVICES = ["carState", "modelV2", "radarTracks", "radarState", "gpsLocationSP", "selfdriveState"]
+SERVICES = ["carState", "modelV2", "radarTracks", "radarState", "gpsLocationSP", "selfdriveState", "navInstruction", "navRoute"]
 WHEELBASE = 2.9
 MAX_NOSE = 0.35  # rad
 SHOW_STATIONARY = False  # radar returns that never moved: guard rails, signs, parked cars
@@ -35,6 +41,8 @@ MAPBOX_POLICY = "; ".join((
   "default-src 'none'", "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://api.mapbox.com/mapbox-gl-js/",
   "style-src 'self' 'unsafe-inline' https://api.mapbox.com/mapbox-gl-js/", "worker-src blob:", "img-src data: blob:",
   "connect-src 'self' https://api.mapbox.com https://events.mapbox.com", "frame-ancestors 'none'"))
+MAX_BODY = 4_000_000  # bytes, a route across the island has about a tenth of this
+SHORT_LINKS = ("maps.app.goo.gl", "goo.gl")
 
 
 def load(name):
@@ -67,6 +75,61 @@ def dumps(value) -> bytes:
   return json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
 
 
+def number(value, low, high):
+  if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+    raise ValueError("number")
+  return value
+
+
+def text(value, longest=200):
+  return value[:longest] if isinstance(value, str) else ""
+
+
+def clean_banner(part):
+  return {key: text(part.get(key)) for key in ("text", "type", "modifier")}
+
+
+def clean_route(data) -> dict:
+  """What navd needs of the route that the phone sent, everything checked. Raises when something is off."""
+  steps = []
+  for step in data["steps"]:
+    line = [[number(lon, -180, 180), number(lat, -90, 90)] for lon, lat in step["geometry"]["coordinates"]]
+    if len(line) < 2:
+      raise ValueError("step without a line")
+    banners = [{"distanceAlongGeometry": number(b["distanceAlongGeometry"], 0, 1e7), "primary": clean_banner(b["primary"]),
+                "secondary": clean_banner(b["secondary"]) if b.get("secondary") else None} for b in step["bannerInstructions"]]
+    steps.append({"distance": number(step["distance"], 0, 1e7), "duration": number(step["duration"], 0, 1e7), "geometry": {"coordinates": line},
+                  "bannerInstructions": banners})
+  if not steps:
+    raise ValueError("empty route")
+  return {"id": time.monotonic_ns(), "name": text(data.get("name"), 80), "assist": clean_assist(data), "steps": steps,
+          "longitude": number(data["longitude"], -180, 180), "latitude": number(data["latitude"], -90, 90)}
+
+
+def clean_assist(data) -> int:
+  assist = data["assist"]
+  if assist not in (0, 1, 2) or isinstance(assist, bool):
+    raise ValueError("assist")
+  return int(assist)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+  def redirect_request(self, *args):
+    return None
+
+
+def follow_link(url) -> str:
+  """Where a short Google Maps link leads. Only the address is read, the page finds the coordinates in it."""
+  parts = urllib.parse.urlsplit(text(url, 500))
+  if parts.scheme != "https" or parts.netloc not in SHORT_LINKS:
+    raise ValueError("not a short map link")
+  try:
+    urllib.request.build_opener(NoRedirect).open(urllib.request.Request(url, method="GET"), timeout=6).close()
+  except urllib.error.HTTPError as e:
+    return e.headers.get("Location") or ""
+  return ""
+
+
 class Snapshot:
   """Turns the latest messages into what the page draws."""
   def __init__(self, map_root, camera_to_bumper, metric, log=lambda message: None):
@@ -80,11 +143,28 @@ class Snapshot:
     self.roads_id = 0
     self.roads_json = b""
     self.geo_json = b""
+    self.route = []
+    self.route_id = 0
+    self.route_json = b""
     self.last = 0.0
 
   def curve(self, line):
     clipped = scene.clip_curve(line.x, line.y, self.camera_to_bumper, 100.0)
     return None if clipped is None else [rounded(clipped[0], 1), rounded(clipped[1])]
+
+  def navigation(self, sm, fresh):
+    """The next maneuver, and the line of the route whenever it changes."""
+    if sm.seen["navRoute"]:
+      route = [[round(c.longitude, 6), round(c.latitude, 6)] for c in sm["navRoute"].coordinates] if sm.updated["navRoute"] else self.route
+      if route != self.route:
+        self.route = route
+        self.route_id += 1
+        self.route_json = dumps(route)
+    nav = fresh("navInstruction")
+    if nav is None:
+      return None
+    return [round(nav.maneuverDistance), nav.maneuverType, nav.maneuverModifier, nav.maneuverPrimaryText, round(nav.distanceRemaining),
+            round(nav.timeRemaining)]
 
   def update(self, sm, now) -> bytes:
     """now: monotonic seconds, the clock of logMonoTime."""
@@ -102,6 +182,8 @@ class Snapshot:
     out["live"] = cs is not None
     if cs is None:
       return dumps(out)
+
+    out["nav"] = self.navigation(sm, fresh)
 
     scale = 3.6 if self.metric else 2.2369363
     out["speed"] = round(max(0.0, cs.vEgoCluster or cs.vEgo) * scale)
@@ -185,6 +267,7 @@ class Feed:
     self.state = b""
     self.roads = (0, b"")
     self.geo = b""
+    self.route = (0, b"")
     threading.Thread(target=self._run, daemon=True).start()
 
   def join(self) -> bool:
@@ -202,7 +285,7 @@ class Feed:
   def wait(self, sequence, timeout):
     with self.condition:
       self.condition.wait_for(lambda: self.sequence != sequence, timeout)
-      return self.sequence, self.state, self.roads, self.geo
+      return self.sequence, self.state, self.roads, self.geo, self.route
 
   def _run(self):
     source = None
@@ -213,10 +296,10 @@ class Feed:
       try:
         if source is None:
           source = self.make_source()
-        state, roads, geo = source()
+        state, roads, geo, route = source()
         with self.condition:
           self.sequence += 1
-          self.state, self.roads, self.geo = state, roads, geo
+          self.state, self.roads, self.geo, self.route = state, roads, geo, route
           self.condition.notify_all()
       except Exception as e:  # keep serving, the page shows stale data as disconnected
         self.log(f"mapweb: {e!r}")
@@ -236,7 +319,32 @@ def local_host(header) -> bool:
     return False
 
 
-def make_handler(feed):
+class Trip:
+  """The route that the phone chose, in NavDestination. Gone when the car is switched off."""
+  def __init__(self, params):
+    self.params = params
+
+  def show(self) -> dict | None:
+    trip = self.params.get("NavDestination")
+    return None if not trip else {"name": trip.get("name", ""), "assist": trip.get("assist", 0)}
+
+  def handle(self, path, data) -> dict | None:
+    if path == "/route":
+      self.params.put("NavDestination", clean_route(data), block=True)
+    elif path == "/assist":
+      trip = self.params.get("NavDestination")
+      if trip:
+        self.params.put("NavDestination", trip | {"assist": clean_assist(data)}, block=True)
+    elif path == "/stop":
+      self.params.remove("NavDestination")
+    elif path == "/link":
+      return {"url": follow_link(data["url"])}
+    else:
+      return None
+    return {"trip": self.show()}
+
+
+def make_handler(feed, trip):
   class Handler(BaseHTTPRequestHandler):
     timeout = 10
 
@@ -260,7 +368,7 @@ def make_handler(feed):
       elif self.path == "/":
         self._reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
       elif self.path == "/config":
-        self._reply(200, "application/json", dumps({"mapbox": mapbox_token()}))
+        self._reply(200, "application/json", dumps({"mapbox": mapbox_token(), "trip": trip.show()}))
       elif self.path == "/feed":
         self._feed(False)
       elif self.path == "/feed?geo=1":
@@ -268,21 +376,43 @@ def make_handler(feed):
       else:
         self._reply(404, "text/plain")
 
+    def do_POST(self):
+      # JSON from our own page only: another web site can neither set this type nor hide where it comes from
+      host, origin = self.headers.get("Host"), self.headers.get("Origin")
+      if not local_host(host) or origin != f"http://{host}" or self.headers.get("Content-Type") != "application/json" or not mapbox_token():
+        self._reply(403, "text/plain")
+        return
+      try:
+        size = int(self.headers.get("Content-Length") or 0)
+        if not 0 < size <= MAX_BODY:
+          raise ValueError("size")
+        answer = trip.handle(self.path, json.loads(self.rfile.read(size)))
+      except (ValueError, KeyError, TypeError, AttributeError, OSError):
+        self._reply(400, "text/plain")
+        return
+      if answer is None:
+        self._reply(404, "text/plain")
+      else:
+        self._reply(200, "application/json", dumps(answer))
+
     def _feed(self, with_geo):
       if not feed.join():
         self._reply(503, "text/plain", b"too many viewers")
         return
       try:
         self._reply(200, "text/event-stream")
-        sequence, sent = -1, 0
+        sequence, sent, sent_route = -1, 0, 0
         while True:
-          last, (sequence, state, roads, geo) = sequence, feed.wait(sequence, 2.0)
+          last, (sequence, state, roads, geo, route) = sequence, feed.wait(sequence, 2.0)
           if sequence == last:
             self.wfile.write(b": waiting\n\n")
             continue
           if roads[0] != sent and roads[1]:
             self.wfile.write(b"event: roads\ndata: " + roads[1] + b"\n\n")
             sent = roads[0]
+          if with_geo and route[0] != sent_route:
+            self.wfile.write(b"event: route\ndata: " + route[1] + b"\n\n")
+            sent_route = route[0]
           if with_geo:
             self.wfile.write(b"event: geo\ndata: " + (geo or b"null") + b"\n\n")
           if state:
@@ -319,13 +449,14 @@ def main():
 
     def source():
       sm.update(0)
-      return snapshot.update(sm, time.monotonic()), (snapshot.roads_id, snapshot.roads_json), snapshot.geo_json
+      return snapshot.update(sm, time.monotonic()), (snapshot.roads_id, snapshot.roads_json), snapshot.geo_json, (snapshot.route_id, snapshot.route_json)
     return source
 
   feed = Feed(make_source, cloudlog.warning)
+  trip = Trip(Params())
   while True:
     try:
-      with Server(("0.0.0.0", PORT), make_handler(feed)) as server:
+      with Server(("0.0.0.0", PORT), make_handler(feed, trip)) as server:
         server.serve_forever()
     except OSError:
       cloudlog.exception("mapweb: cannot listen")

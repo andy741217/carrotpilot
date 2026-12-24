@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
+"""Follows a route. The phone page (system/mapweb) puts the route that the driver chose into NavDestination, together with how much
+openpilot does with it. With only a destination, and after leaving the route, the way comes from Mapbox."""
 import os
+from pathlib import Path
 
 import numpy as np
 import requests
@@ -10,13 +13,22 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
-from openpilot.selfdrive.navigation.route import along_path, local_meters
+from openpilot.selfdrive.navigation.route import ASSIST, along_path, local_meters
 
 REROUTE_DISTANCE = 25
 MANEUVER_TRANSITION_THRESHOLD = 10
 REROUTE_COUNTER_MIN = 3
+NEXT_STEP_NEAR, NEXT_STEP_ALONG = 30, 8  # m from the maneuver, m along the step after it: then that one is followed
 ROUTE_RESEND_PERIOD = 10  # updates (seconds); a restarted mapsd gets the route within this
 RECOMPUTE_HOLD = 10  # updates (seconds) between route requests
+TOKEN_FILE = Path("/data/ev6_mapbox_token")  # the one of the phone map
+
+
+def mapbox_token():
+  try:
+    return os.environ.get("MAPBOX_TOKEN") or TOKEN_FILE.read_text().strip() or None
+  except OSError:
+    return None
 
 
 def set_banner(instruction, banners, distance_to_maneuver):
@@ -50,7 +62,9 @@ class RouteEngine:
     self.recompute_hold = 0
     self.reroute_counter = 0
 
-    self.mapbox_token = os.environ.get("MAPBOX_TOKEN")
+    self.chosen = None  # the NavDestination whose own route is in use
+    self.assist = 0
+    self.mapbox_token = mapbox_token()
     self.api = Api(self.params.get("DongleId")) if self.mapbox_token is None else None
     self.mapbox_host = "https://api.mapbox.com" if self.mapbox_token is not None else API_HOST.rstrip('/') + '/v1/nav'
 
@@ -77,10 +91,18 @@ class RouteEngine:
 
     destination = self.params.get("NavDestination")
     if destination is None:
+      self.chosen = None
       self.clear_route()
       self.recompute_hold = 0
       return
     new_destination = (destination['longitude'], destination['latitude'])
+    self.assist = destination.get('assist', 0)
+    if destination.get('steps') and destination.get('id') != self.chosen:
+      self.chosen = destination.get('id')
+      self.nav_destination = new_destination
+      self.set_route(destination['steps'])
+      self.reroute_counter = 0
+      return
 
     # Don't recompute when GPS drifts in tunnels
     if not gps_ok and self.step_idx is not None:
@@ -99,7 +121,7 @@ class RouteEngine:
 
     lang = self.params.get('LanguageSetting')
     if lang is not None:
-      lang = lang.replace('main_', '')
+      lang = lang.replace('main_', '').replace('zh-CHT', 'zh-TW').replace('zh-CHS', 'zh-Hans')
 
     token = self.mapbox_token
     if self.api is not None:
@@ -127,9 +149,7 @@ class RouteEngine:
 
       r = resp.json()
       if len(r['routes']):
-        self.route = r['routes'][0]['legs'][0]['steps']
-        self.route_geometry = [np.array(step['geometry']['coordinates'], dtype=np.float64).reshape((-1, 2)) for step in self.route]
-        self.step_idx = 0
+        self.set_route(r['routes'][0]['legs'][0]['steps'])
       else:
         cloudlog.warning("Got empty route response")
         self.clear_route()
@@ -137,6 +157,11 @@ class RouteEngine:
     except requests.exceptions.RequestException:
       cloudlog.exception("failed to get route")
       self.clear_route()
+
+  def set_route(self, steps):
+    self.route = steps
+    self.route_geometry = [np.array(step['geometry']['coordinates'], dtype=np.float64).reshape((-1, 2)) for step in steps]
+    self.step_idx = 0
 
   def send_instruction(self):
     msg = messaging.new_message('navInstruction', valid=True)
@@ -148,7 +173,7 @@ class RouteEngine:
 
     assert self.route is not None and self.route_geometry is not None and self.last_position is not None
     step = self.route[self.step_idx]
-    along_geometry, _ = along_path(self.route_geometry[self.step_idx], self.last_position)
+    along_geometry, off_step = along_path(self.route_geometry[self.step_idx], self.last_position)
     distance_to_maneuver_along_geometry = step['distance'] - along_geometry
 
     # Banner instructions are for the following maneuver step, don't use empty last step
@@ -160,6 +185,11 @@ class RouteEngine:
     msg.navInstruction.maneuverDistance = distance_to_maneuver_along_geometry
     set_banner(msg.navInstruction, banner_step['bannerInstructions'], distance_to_maneuver_along_geometry)
 
+    # How much openpilot may do with it
+    if self.assist and msg.navInstruction.maneuverType:
+      msg.navInstruction.allManeuvers = [{'distance': msg.navInstruction.maneuverDistance, 'type': ASSIST[self.assist],
+                                          'modifier': msg.navInstruction.maneuverModifier}]
+
     # Total remaining distance and time: the rest of this step, then every step after it
     remaining = 1.0 - along_geometry / max(step['distance'], 1)
     future = self.route[self.step_idx + 1:]
@@ -169,7 +199,7 @@ class RouteEngine:
     self.pm.send('navInstruction', msg)
 
     # Transition to next route segment
-    if distance_to_maneuver_along_geometry < -MANEUVER_TRANSITION_THRESHOLD:
+    if distance_to_maneuver_along_geometry < -MANEUVER_TRANSITION_THRESHOLD or self.on_next_step(distance_to_maneuver_along_geometry, off_step):
       if self.step_idx + 1 < len(self.route):
         self.step_idx += 1
         self.recompute_hold = 0
@@ -180,6 +210,13 @@ class RouteEngine:
         if np.linalg.norm(local_meters(self.last_position, self.nav_destination)) > REROUTE_DISTANCE:
           self.params.remove("NavDestination")
           self.clear_route()
+
+  def on_next_step(self, distance_to_maneuver, off_step) -> bool:
+    """After a turn the car moves away from the old step sideways, so the distance along it hardly shows that the turn is done."""
+    if distance_to_maneuver > NEXT_STEP_NEAR or self.step_idx + 1 >= len(self.route):
+      return False
+    along, off = along_path(self.route_geometry[self.step_idx + 1], self.last_position)
+    return along > NEXT_STEP_ALONG and off < off_step
 
   def send_route(self):
     coords = np.concatenate(self.route_geometry) if self.route_geometry is not None else np.empty((0, 2))

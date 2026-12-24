@@ -28,13 +28,44 @@ html,body{margin:0;height:100%;background:#0e1115;overflow:hidden;color:#fff;fon
 #alert{position:fixed;left:50%;bottom:calc(92px + env(safe-area-inset-bottom));transform:translateX(-50%);max-width:70%;background:#b3261e;border-radius:12px;padding:10px 18px;text-align:center;font-weight:700;font-size:20px}
 #alert small{display:block;font-weight:500;font-size:15px}
 #cover{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0e1115e0;font-size:22px;text-align:center;padding:24px}
+#go{position:fixed;right:calc(14px + env(safe-area-inset-right));bottom:calc(92px + env(safe-area-inset-bottom));height:52px;border:0;border-radius:26px;background:#2f7bf6;color:#fff;font-size:17px;font-weight:700;padding:0 22px;box-shadow:0 2px 10px #0008}
+#turn{position:fixed;right:calc(12px + env(safe-area-inset-right));top:calc(10px + env(safe-area-inset-top));width:min(100vw - 196px,330px);box-sizing:border-box;background:#1457c8;border-radius:14px;padding:10px 14px;display:flex;align-items:center;gap:12px;pointer-events:none}
+#turn svg{width:40px;height:40px;flex:none;margin-left:-4px}#turn b{display:block;font-size:26px;line-height:1.1;font-variant-numeric:tabular-nums}
+#turn span{display:block;font-size:15px;line-height:1.3;margin-top:3px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+#turn em{display:block;font-style:normal;font-size:13px;font-weight:700;margin-top:4px;color:#ffe08a}
+.driving #speed{font-size:52px}
+.driving #notes{top:calc(116px + env(safe-area-inset-top))}
+#trip{position:fixed;left:calc(12px + env(safe-area-inset-left));right:calc(12px + env(safe-area-inset-right));bottom:calc(92px + env(safe-area-inset-bottom));max-width:520px;margin:auto;box-sizing:border-box;background:#0a0d11e8;border-radius:14px;padding:10px 12px;display:flex;align-items:center;gap:8px;justify-content:space-between}
+#trip div{font-size:15px;color:#96a0aa;line-height:1.35;white-space:nowrap}#trip b{font-size:21px;color:#fff}
+#trip button{height:44px;border-radius:10px;font-size:15px;padding:0 13px;border:1px solid #3a424c;background:#1a2028;color:#c8d0d8;white-space:nowrap}#trip #stop{background:#b3261e;border-color:#b3261e;color:#fff}
+@media(orientation:landscape){#trip{left:auto;margin:0;width:350px}}
+.driving #alert{bottom:calc(166px + env(safe-area-inset-bottom))}
+#sheet{position:fixed;left:0;right:0;bottom:0;max-width:560px;margin:auto;max-height:88%;overflow:auto;box-sizing:border-box;background:#12171d;border-radius:18px 18px 0 0;padding:16px calc(16px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));box-shadow:0 -4px 24px #000a}
+#sheet h2{font-size:18px;margin:0 0 12px;display:flex;justify-content:space-between;align-items:center}
+#sheet button{font:inherit;color:inherit;-webkit-tap-highlight-color:transparent}
+#sheet .x{border:0;background:none;color:#96a0aa;font-size:16px;height:44px;padding:0 4px;margin:-12px 0}
+#find{width:100%;box-sizing:border-box;height:50px;font-size:17px;border-radius:12px;border:1px solid #3a424c;background:#0a0d11;color:#fff;padding:0 14px;-webkit-user-select:text;user-select:text}
+#say{color:#96a0aa;font-size:14px;line-height:1.5;margin:10px 2px}#say.bad{color:#ffb83c}
+.row{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid #232a33;background:none;padding:12px 2px;min-height:52px}
+.row b{display:block;font-size:17px;font-weight:600}.row small{color:#96a0aa;font-size:14px}
+.pick{width:100%;height:50px;border:1px solid #3a424c;border-radius:12px;background:#1a2028;font-size:16px!important;margin-top:12px}
+.ways{display:flex;gap:8px;margin-bottom:14px}.ways button{flex:1;min-width:0;border:2px solid #3a424c;border-radius:12px;background:#0a0d11;padding:9px 6px;text-align:center}
+.ways button.on{border-color:#2f7bf6;background:#13284d}.ways b{display:block;font-size:19px}.ways small{display:block;color:#96a0aa;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seg{display:flex;border:1px solid #3a424c;border-radius:12px;overflow:hidden}.seg button{flex:1;height:48px;border:0;background:#0a0d11;font-size:15px!important;color:#c8d0d8}.seg button.on{background:#2f7bf6;color:#fff;font-weight:700}
+.start{width:100%;height:54px;border:0;border-radius:14px;background:#2f7bf6;font-size:18px!important;font-weight:700;margin-top:4px}
+@media(orientation:landscape){
+#sheet{left:auto;top:0;width:min(50vw,420px);max-height:none;margin:0;border-radius:18px 0 0 18px;padding-left:16px}
+.ways{margin-bottom:10px}#sheet .seg button{height:44px}#say{margin:8px 2px}
+}
 [hidden]{display:none!important}
 </style></head><body>
 <div id="map"></div><canvas id="c"></canvas><div id="touch"></div>
 <div id="hud"><span id="speed">--</span><span id="unit">km/h</span><br><span id="set" hidden><small>SET</small><b></b></span></div>
 <div id="notes"></div><button id="full" hidden>全螢幕</button>
 <div id="views"><button data-view="chase">追車</button><button data-view="wide">全景</button><button data-view="top">俯視</button><button id="auto">自動回正</button></div>
-<div id="alert" hidden></div><div id="cover">連線中…</div>
+<div id="turn" hidden><svg viewBox="0 0 48 48"><path fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b></b><span></span><em hidden></em></div></div>
+<button id="go" hidden>導航</button><div id="trip" hidden><div><b></b><br><span></span></div><button id="mode"></button><button id="stop">結束</button></div>
+<div id="alert" hidden></div><div id="sheet" hidden></div><div id="cover">連線中…</div>
 <script>
 "use strict";
 const $=id=>document.getElementById(id),canvas=$("c"),g=canvas.getContext("2d");
@@ -69,7 +100,7 @@ function wideZoom(){
   let z=1;for(;z<ZOOM[1];z+=.05){aim({...VIEWS.wide,zoom:z});if(pt(REAR,0)[1]<H-20)break}
   aim();return z;
 }
-addEventListener("resize",()=>{resize();if(map)map.resize()});
+addEventListener("resize",()=>{resize();if(map)map.resize();if(plan)lookAt(plan.routes?plan.routes.flatMap(r=>r.geometry.coordinates):[here()])});
 
 const depth=(d,lat)=>((d-LOOK)*YC+lat*YS-BACK)*COS+UP*SIN;
 function pt(d,lat,h=0){const u=d-LOOK,x=u*YC+lat*YS-BACK,z=UP-h,q=Math.max(x*COS+z*SIN,.5);return[cx-focal*(lat*YC-u*YS)/q,cy-focal*(x*SIN-z*COS)/q]}
@@ -149,6 +180,7 @@ function step(now){
 
 function draw(now){
   requestAnimationFrame(draw);step(now);
+  if(plan&&map){g.clearRect(0,0,W,H);$("cover").hidden=true;return}
   const stale=now-received>1500,cover=$("cover");
   cover.hidden=!!state&&state.live&&!stale;
   if(!cover.hidden)cover.textContent=!state||stale?"連線中斷，重新連線中…":"等待車輛啟動";
@@ -156,15 +188,16 @@ function draw(now){
   if(!state||!state.live||stale)return;
   if(!mapbox)drawRoads();else if(map&&view&&view[5]==="geo")moveMap();
   state.blind.forEach((on,i)=>{if(on){const s=i?-1:1;poly([pt(-14,s*1.4),pt(2,s*1.4),pt(2,s*4.7),pt(-14,s*4.7)],"rgba(226,60,60,.5)")}});
+  drawRoute();
   if(state.path)band(state.path,mapbox?1.7*SMALL:1.7,state.engaged?"rgba(52,190,104,.42)":"rgba(150,160,172,.24)");
   for(const[edge,curve]of state.lines)band(curve,edge?.18:.14,edge?"#78828e":"#e8eef6");
   g.fillStyle="rgba(86,150,190,.65)";
   for(const[d,lat]of state.returns){const p=pt(d,lat);g.beginPath();g.arc(p[0],p[1],2.5,0,7);g.fill()}
   // The nearest to the camera last
-  const far=v=>depth(v.d+LEN/2,v.lat);
-  for(const v of [...cars,{d:-LEN,lat:0,ego:true,angle:nose}].sort((a,b)=>far(b)-far(a))){
+  const away=v=>depth(v.d+LEN/2,v.lat);
+  for(const v of [...cars,{d:-LEN,lat:0,ego:true,angle:nose}].sort((a,b)=>away(b)-away(a))){
     car(v.d,v.lat,v.ego?EGO:v.on?ONCOMING:BASE,v.on,v.angle);
-    if(v.ego||far(v)<4)continue;
+    if(v.ego||away(v)<4)continue;
     const p=pt(v.d+LEN/2,v.lat,mapbox?1.5*SMALL:1.5);g.fillStyle=DOTS[v.kind];g.beginPath();g.arc(p[0],p[1],mapbox?Math.max(2,focal*.004/closer/cam.zoom):Math.max(2.5,focal*.006/Math.max(cam.zoom,1)),0,7);g.fill();
   }
 }
@@ -186,6 +219,7 @@ function accept(m){
   $("speed").textContent=m.live?m.speed:"--";$("unit").textContent=m.metric?"km/h":"mph";
   const set=$("set");set.hidden=!m.live||m.set==null;set.className=m.engaged?"on":"";set.lastChild.textContent=m.set??"";
   $("notes").innerHTML="";for(const n of note?[...m.notes,note]:m.notes){const e=document.createElement("div");e.textContent=n;$("notes").append(e)}
+  guide(m);
   const a=$("alert");a.hidden=!m.alert;if(m.alert){a.textContent=m.alert[0];const s=document.createElement("small");s.textContent=m.alert[1];a.append(s)}
 }
 
@@ -218,7 +252,7 @@ for(const b of document.querySelectorAll("#views button"))b.onclick=()=>{if(b.id
 try{const saved=JSON.parse(localStorage.getItem("view"));if(saved&&VIEWS[saved.preset]){preset=saved.preset;auto=saved.auto!==false}}catch(e){}
 
 // ---- Mapbox, used instead of the offline map when a token is set ----
-const SMALL=.7,VERSION="v3.37.1",EARTH=6378137,RAD=Math.PI/180;
+const SMALL=.7,VERSION="v3.37.1",STYLE="mapbox://styles/mapbox/standard",EARTH=6378137,RAD=Math.PI/180;
 let map=null,mapbox=false,note="",geo=null,origin=null;
 
 // Position as metres from the first one, in the form of a pose, so that the smoothing works for both maps
@@ -243,10 +277,16 @@ async function openMapbox(token){
     await Promise.all([add("link",{rel:"stylesheet",href:base+"css"}),add("script",{src:base+"js"})]);
     mapboxgl.accessToken=token;
     const hour=new Date().getHours(),light=hour<6||hour>=18?"night":"day";
-    map=new mapboxgl.Map({container:"map",style:"mapbox://styles/mapbox/standard",config:{basemap:{lightPreset:light,showPointOfInterestLabels:false,showTransitLabels:false}},
-      language:"zh-Hant",interactive:false,maxPitch:85,center:[121,23.7],zoom:16,pitch:55,fadeDuration:0});
+    map=new mapboxgl.Map({container:"map",style:STYLE,config:{basemap:{lightPreset:light,showPointOfInterestLabels:false,showTransitLabels:false}},
+      language:"zh-Hant",maxPitch:85,center:[121,23.7],zoom:16,pitch:55,fadeDuration:0});
   }catch(e){note="Mapbox 載入失敗，請確認手機網路後重新整理";return}
   map.on("style.load",()=>{
+    map.addSource("plan",{type:"geojson",data:NOTHING});
+    const wide=["interpolate",["linear"],["zoom"],8,5,16,10];
+    for(const[id,on,color]of[["other",false,"#7d8ea6"],["chosen",true,"#2f7bf6"]])map.addLayer({id,type:"line",source:"plan",slot:"top",filter:["==",["get","on"],on],
+      layout:{"line-join":"round","line-cap":"round"},paint:{"line-width":wide,"line-color":color,"line-emissive-strength":1}});
+    map.addLayer({id:"goal",type:"circle",source:"plan",slot:"top",filter:["==",["geometry-type"],"Point"],
+      paint:{"circle-radius":["case",["get","car"],7,10],"circle-color":["case",["get","car"],"#46d670","#e23a34"],"circle-stroke-color":"#fff","circle-stroke-width":3,"circle-emissive-strength":1}});
     map.addSource("traffic",{type:"vector",url:"mapbox://mapbox.mapbox-traffic-v1"});
     map.addLayer({id:"traffic",type:"line",source:"traffic","source-layer":"traffic",slot:"middle",layout:{"line-join":"round","line-cap":"round"},
       filter:["match",["get","congestion"],["moderate","heavy","severe"],true,false],
@@ -258,14 +298,156 @@ async function openMapbox(token){
     if(code===401||code===403)note="Mapbox 金鑰無效";
     else if(code===undefined&&/fetch|load|network/i.test(e.error&&e.error.message||""))note="手機沒有網路，地圖不更新";
   });
+  map.on("click",e=>{if(plan&&plan.picking)choosePlace("地圖上的點",e.lngLat.lng,e.lngLat.lat,true)});
   map.on("data",e=>{if(e.dataType==="source"&&e.tile&&e.tile.state==="loaded")note=""});
 }
 async function start(){
   let token=null;
-  try{token=(await(await fetch("/config")).json()).mapbox}catch(e){}
+  try{const c=await(await fetch("/config")).json();token=c.mapbox;trip=c.trip;TOKEN=token}catch(e){}
   mapbox=!!token;document.body.className=mapbox?"mapbox":"";
-  resize();connect();
+  resize();connect();$("go").hidden=!mapbox||!!trip;
   if(mapbox)openMapbox(token);
+}
+
+// ---- Navigation: this page finds the way with Mapbox, the device follows it ----
+const NOTHING={type:"FeatureCollection",features:[]},API="https://api.mapbox.com/",MODES=["只顯示","減速","減速＋轉彎"];
+const EXPLAIN=["只在手機顯示路線，車子照平常開。","轉彎和圓環前會先慢下來。踩油門可以蓋過。","會先慢下來；到路口時，你打了同方向的方向燈才會請模型轉彎。請手扶方向盤，注意對向車、機車和行人。"];
+const ARROWS={straight:"M24 42V8M13 19 24 8 35 19","slight left":"M30 42V26L14 10M14 23V10H27","slight right":"M18 42V26L34 10M34 23V10H21",
+  left:"M35 42V20H10M21 9 10 20 21 31",right:"M13 42V20H38M27 9 38 20 27 31","sharp left":"M34 42V10L12 30M12 16V30H26","sharp right":"M14 42V10L36 30M36 16V30H22",
+  uturn:"M34 42V18A10 10 0 0 0 14 18V34M5 25 14 34 23 25",round:"M24 44V34M24 34A11 11 0 1 1 35 23M29 17 35 23 41 17",arrive:"M24 42S38 27 38 18A14 14 0 0 0 10 18C10 27 24 42 24 42ZM24 18V18.1"};
+let TOKEN=null,trip=null,route=[],plan=null,typing=0,mode=0;
+try{mode=+localStorage.getItem("mode")||0;if(!MODES[mode])mode=0}catch(e){}
+const far=m=>m<950?Math.max(0,Math.round(m/10)*10)+" 公尺":(m/1000).toFixed(m<9950?1:0)+" 公里";
+const long=s=>{const m=Math.max(1,Math.round(s/60));return m<60?m+" 分鐘":Math.floor(m/60)+" 小時 "+m%60+" 分"};
+const el=(tag,values={},...kids)=>{const e=Object.assign(document.createElement(tag),values);e.append(...kids);return e};
+async function post(path,data){
+  const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+  if(!r.ok)throw Error(r.status);return r.json();
+}
+function setTrip(t){trip=t;if(!t)route=[];$("go").hidden=!mapbox||!!trip||!!plan}
+
+// The route on the ground, from a little behind us as far as it can be seen
+function drawRoute(){
+  if(!trip||!view||view[5]!=="geo"||route.length<2)return;
+  const[px,py,b,,shift]=view,s=Math.sin(b),c=Math.cos(b),k=RAD*EARTH,e=k*Math.cos(origin[0]*RAD);
+  const at=([lon,lat])=>{const x=(lon-origin[1])*e-px,y=(lat-origin[0])*k-py;return[x*s+y*c-BUMPER,-x*c+y*s+shift]};
+  let run=[[],[]];const end=()=>{if(run[0].length>1)band(run,2.6,"rgba(47,123,246,.8)");run=[[],[]]};
+  for(let i=1;i<route.length;i++){
+    const p=at(route[i-1]),q=at(route[i]);
+    if(Math.min(Math.hypot(...p),Math.hypot(...q))>1500){end();continue}
+    const n=Math.max(1,Math.ceil(Math.hypot(q[0]-p[0],q[1]-p[1])/6));
+    for(let j=run[0].length?1:0;j<=n;j++){
+      const d=p[0]+(q[0]-p[0])*j/n,l=p[1]+(q[1]-p[1])*j/n;
+      if(d>-60&&d<500&&Math.abs(l)<300&&depth(d,l)>4){run[0].push(d);run[1].push(l)}else end();
+    }
+  }
+  end();
+}
+function guide(m){
+  const n=trip&&!plan?m.nav:null,on=!!trip&&!plan;
+  document.body.classList.toggle("driving",on);$("turn").hidden=!on;$("trip").hidden=!on;
+  if(!on)return;
+  const[,box]=$("turn").children,[b,span,em]=box.children;$("mode").textContent=MODES[trip.assist];
+  if(!n){b.textContent="等待路線";span.textContent="C4 正在對準位置";em.hidden=true;$("turn").querySelector("path").setAttribute("d",ARROWS.straight);$("trip").querySelector("b").textContent=trip.name;$("trip").querySelector("span").textContent="";return}
+  const[d,type,side,words,left,time]=n,round=/roundabout|rotary/.test(type);
+  $("turn").querySelector("path").setAttribute("d",type==="arrive"?ARROWS.arrive:round?ARROWS.round:ARROWS[side]||ARROWS.straight);
+  b.textContent=far(d);span.textContent=words;
+  const hand=/left/.test(side)?"左":/right/.test(side)?"右":"",turns=["turn","end of road","continue"].includes(type)&&hand&&!/slight/.test(side);
+  em.hidden=!(trip.assist===2&&turns&&d<200);em.textContent=`要轉請打${hand}方向燈`;
+  const eta=new Date(Date.now()+time*1000);
+  $("trip").querySelector("b").textContent=long(time);
+  $("trip").querySelector("span").textContent=`${far(left)}　${eta.getHours()}:${String(eta.getMinutes()).padStart(2,"0")} 到`;
+}
+$("mode").onclick=async()=>{const next=(trip.assist+1)%3;try{setTrip((await post("/assist",{assist:next})).trip)}catch(e){}};
+$("stop").onclick=async()=>{try{setTrip((await post("/stop",{})).trip)}catch(e){}};
+$("go").onclick=()=>openPlan();
+
+function say(words,bad){const s=$("say");if(s){s.textContent=words;s.className=bad?"bad":""}}
+function closePlan(){plan=null;$("sheet").hidden=true;$("touch").hidden=false;$("views").hidden=false;showPlan();setTrip(trip)}
+function head(title,back){return el("h2",{},title,el("button",{className:"x",textContent:back?"返回":"關閉",onclick:back||closePlan}))}
+function saved(){try{return JSON.parse(localStorage.getItem("places"))||[]}catch(e){return[]}}
+function openPlan(){
+  plan={};$("go").hidden=true;$("views").hidden=true;$("touch").hidden=true;$("sheet").hidden=false;
+  const find=el("input",{id:"find",type:"search",placeholder:"地址，或貼上 Google 地圖座標、連結",autocomplete:"off",enterKeyHint:"search"}),list=el("div");
+  const recent=()=>list.replaceChildren(...saved().map(p=>el("button",{className:"row",onclick:()=>choosePlace(p.name,p.lon,p.lat)},el("b",{textContent:p.name}),el("small",{textContent:`${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}`}))));
+  find.oninput=()=>{clearTimeout(typing);const q=find.value.trim();if(!q){recent();say("");return}typing=setTimeout(()=>search(q,list),450)};
+  $("sheet").replaceChildren(head("要去哪裡？"),find,el("div",{id:"say"}),list,el("button",{className:"pick",textContent:"在地圖上選",onclick:pickOnMap}));
+  recent();showPlan();lookAt([here()]);
+}
+// "25.0330, 121.5654", or a Google Maps address: the place itself (!3d!4d) before the middle of the screen (@)
+function coordinates(q){
+  for(const r of[/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/,/[?&](?:q|query|destination|ll)=(-?\d+\.\d+)(?:,|%2C)\+?(-?\d+\.\d+)/i,/\/(?:search|dir\/[^/]*|place)\/(-?\d+\.\d+),\+?(-?\d+\.\d+)/,/@(-?\d+\.\d+),(-?\d+\.\d+)/,/^\(?(-?\d+\.\d+)[,，\s]+(-?\d+\.\d+)\)?$/]){
+    const m=q.match(r);if(m&&Math.abs(m[1])<=90&&Math.abs(m[2])<=180)return[+m[2],+m[1]];
+  }
+  return null;
+}
+async function search(q,list){
+  const mine=plan,link=q.match(/https:\/\/\S+/);
+  list.replaceChildren();
+  try{
+    let spot=coordinates(q),name="貼上的位置";
+    if(!spot&&link){
+      say("讀取連結中…");const url=(await post("/link",{url:link[0]})).url;spot=coordinates(url);
+      const m=url.match(/\/place\/([^/@]+)/);if(m&&!/^-?\d/.test(m[1]))name=decodeURIComponent(m[1].replace(/\+/g," ")).slice(0,60);
+      if(!spot){say("這個連結裡沒有座標。請在 Google 地圖長按地點，複製上面的座標貼過來。",true);return}
+    }
+    if(plan!==mine)return;
+    if(spot){say("");choosePlace(name,...spot,true);return}
+    if(q.length<2)return;
+    say("搜尋中…");const near=here();
+    const r=await fetch(API+"search/geocode/v6/forward?"+new URLSearchParams({q,country:"tw",language:"zh-Hant",limit:6,access_token:TOKEN,...(near?{proximity:near.join()}:{})}));
+    if(!r.ok)throw Error(r.status);
+    const found=(await r.json()).features;
+    if(plan!==mine||$("find").value.trim()!==q)return;
+    say(found.length?"":"找不到這個地址。店名和地標請從 Google 地圖複製座標貼過來，或在地圖上選。",!found.length);
+    list.replaceChildren(...found.map(f=>el("button",{className:"row",onclick:()=>choosePlace(f.properties.name,...f.geometry.coordinates)},el("b",{textContent:f.properties.name}),el("small",{textContent:f.properties.place_formatted||""}))));
+  }catch(e){if(plan===mine)say("連不上網路，請再試一次。",true)}
+}
+function here(){return geo?[geo[1],geo[0]]:null}
+function pickOnMap(){
+  plan.picking=true;$("sheet").replaceChildren(head("點一下目的地",openPlan),el("div",{id:"say",textContent:"可以拖動和縮放地圖。"}));
+}
+async function choosePlace(name,lon,lat,keep){
+  const from=here(),mine=plan={name,lon,lat,keep};
+  $("sheet").replaceChildren(head(name,openPlan),el("div",{id:"say",textContent:"規劃路線中…"}));showPlan();lookAt([from,[lon,lat]]);
+  if(!from){say("還沒有 GPS 位置，等車子定位後再試。",true);return}
+  try{
+    const heading=Math.round((geo[2]/RAD%360+360)%360);
+    const q=new URLSearchParams({geometries:"geojson",overview:"full",steps:"true",banner_instructions:"true",alternatives:"true",language:"zh-TW",access_token:TOKEN,...(geo[3]>2?{bearings:heading+",90;"}:{})});
+    const r=await fetch(API+`directions/v5/mapbox/driving-traffic/${from.join()};${lon},${lat}?`+q),answer=await r.json();
+    if(plan!==mine)return;
+    if(!r.ok||!answer.routes||!answer.routes.length){say("找不到開得到的路線。",true);return}
+    plan.routes=answer.routes.slice(0,3);plan.on=0;showRoutes();
+  }catch(e){if(plan===mine)say("連不上網路，請再試一次。",true)}
+}
+function showRoutes(){
+  const{routes,on,name}=plan,start=el("button",{className:"start",textContent:"開始導航",onclick:begin});
+  const ways=el("div",{className:"ways"},...routes.map((r,i)=>el("button",{className:i===on?"on":"",onclick:()=>{plan.on=i;showRoutes()}},el("b",{textContent:long(r.duration)}),el("small",{textContent:far(r.distance)}),el("small",{textContent:r.legs[0].summary||""}))));
+  const seg=el("div",{className:"seg"},...MODES.map((m,i)=>el("button",{className:i===mode?"on":"",textContent:m,onclick:()=>{mode=i;try{localStorage.setItem("mode",i)}catch(e){}showRoutes()}})));
+  $("sheet").replaceChildren(head(name,openPlan),ways,seg,el("div",{id:"say",textContent:EXPLAIN[mode]}),start);
+  showPlan();lookAt(routes.flatMap(r=>r.geometry.coordinates));
+}
+async function begin(){
+  const{routes,on,name,lon,lat,keep}=plan,steps=routes[on].legs[0].steps.map(s=>({distance:s.distance,duration:s.duration,geometry:{coordinates:s.geometry.coordinates},bannerInstructions:s.bannerInstructions||[]}));
+  try{
+    const t=(await post("/route",{name,longitude:lon,latitude:lat,assist:mode,steps})).trip;
+    // Only places that the driver gave: Mapbox lets nobody keep what its search finds
+    if(keep)try{localStorage.setItem("places",JSON.stringify([{name,lon,lat},...saved().filter(p=>Math.hypot(p.lon-lon,p.lat-lat)>1e-4)].slice(0,8)))}catch(e){}
+    route=routes[on].geometry.coordinates;trip=t;closePlan();
+  }catch(e){say("送不到 C4，請確認連線。",true)}
+}
+function showPlan(){
+  const data=map&&map.getSource&&map.getSource("plan");if(!data)return;
+  const line=(r,on)=>({type:"Feature",properties:{on},geometry:r.geometry}),dot=(p,car)=>({type:"Feature",properties:{car},geometry:{type:"Point",coordinates:p}}),f=[];
+  if(plan){if(plan.routes)plan.routes.forEach((r,i)=>f.push(line(r,i===plan.on)));if(here())f.push(dot(here(),true));if(plan.lon!==undefined)f.push(dot([plan.lon,plan.lat],false))}
+  data.setData({type:"FeatureCollection",features:f});
+}
+// From straight above, clear of the sheet
+function lookAt(points){
+  points=points.filter(Boolean);if(!map||!points.length)return;
+  const lons=points.map(p=>p[0]),lats=points.map(p=>p[1]),wide=W>H,sheet=$("sheet"),bottom=wide?30:Math.min(sheet.offsetHeight,H*.6)+30,right=wide?sheet.offsetWidth+30:40;
+  map.setPadding({top:0,bottom:0,left:0,right:0});
+  map.fitBounds([[Math.min(...lons),Math.min(...lats)],[Math.max(...lons),Math.max(...lats)]],{padding:{top:50,left:40,right,bottom},maxZoom:15,pitch:0,bearing:0,duration:0});
 }
 
 let source;
@@ -274,6 +456,7 @@ function connect(){
   geo=null;
   source=new EventSource(mapbox?"/feed?geo=1":"/feed");
   source.addEventListener("geo",e=>{geo=JSON.parse(e.data)});
+  source.addEventListener("route",e=>{route=JSON.parse(e.data)});
   source.addEventListener("roads",e=>{pending=JSON.parse(e.data)});
   source.onmessage=e=>accept(JSON.parse(e.data));
   source.onerror=()=>{if(source.readyState===2)setTimeout(connect,2000)};
