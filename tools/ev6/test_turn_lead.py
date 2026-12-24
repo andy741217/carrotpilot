@@ -1,4 +1,4 @@
-"""Low-speed leads in turns: a target that only the radar sees has to be near the planned path (radard, Ev6TurnLeadCheck)."""
+"""Low-speed leads in turns: a target that only the radar sees has to be near the planned path (radard)."""
 import ast
 import math
 import unittest
@@ -61,10 +61,8 @@ class TestTurnLead(unittest.TestCase):
   def test_speed(self):
     self.assertFalse(lead(8.0, 0.0, v=4.1))
 
-  def test_off_by_default(self):
-    keys = (Path(__file__).resolve().parents[2] / "openpilot/common/params_keys.h").read_text()
-    self.assertIn('{"Ev6TurnLeadCheck", {PERSISTENT | BACKUP, BOOL, "0"}}', keys)
-    self.assertIn("turn_lead_check: bool = False", SOURCE)
+  def test_ev6_only(self):
+    self.assertIn('self.turn_lead_check = CP.carFingerprint == "KIA_EV6"', SOURCE)
 
 
 if __name__ == "__main__":

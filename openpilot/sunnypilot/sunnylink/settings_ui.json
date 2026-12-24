@@ -1094,31 +1094,6 @@
               ]
             }
           ]
-        },
-        {
-          "id": "ev6_turn_lead_check",
-          "title": "EV6 \u8f49\u5f4e\u524d\u8eca\u5224\u65b7",
-          "description": "Low-speed lead selection in turns for the Kia EV6",
-          "visibility": [
-            {
-              "type": "capability",
-              "field": "brand",
-              "equals": "hyundai"
-            }
-          ],
-          "items": [
-            {
-              "key": "Ev6TurnLeadCheck",
-              "widget": "toggle",
-              "title": "\u8f49\u5f4e\u6642\u5ffd\u7565\u8def\u7dda\u5916\u7684\u6771\u897f",
-              "description": "\u7184\u706b\u624d\u80fd\u6539\uff0c\u4e0b\u6b21\u767c\u52d5\u751f\u6548\u3002\u53ea\u5c0d EV6 \u6709\u4f5c\u7528\u3002\u4f4e\u901f\u8f49\u5f4e\u6642\uff0c\u53ea\u6709\u96f7\u9054\u770b\u5230\u3001\u53c8\u4e0d\u5728\u8f49\u5f4e\u8def\u7dda\u4e0a\u7684\u6771\u897f\uff0c\u4e0d\u518d\u7576\u6210\u524d\u8eca\u800c\u6e1b\u901f\u3002",
-              "enablement": [
-                {
-                  "type": "offroad_only"
-                }
-              ]
-            }
-          ]
         }
       ]
     },

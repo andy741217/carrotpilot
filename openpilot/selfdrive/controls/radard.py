@@ -30,8 +30,7 @@ V_EGO_STATIONARY = 4.   # no stationary object flag below this speed
 RADAR_TO_CAMERA = 1.52  # RADAR is ~ 1.5m ahead from center of mesh frame
 
 # In a turn, what stands straight ahead is beside the road: a radar target that the model does not see also has to be
-# near the planned path to count as a lead. EV6 only, sunnylink (Cruise) turns it on from the next start of the car.
-TURN_LEAD_PARAM = "Ev6TurnLeadCheck"
+# near the planned path to count as a lead. EV6 only.
 TURN_LEAD_MAX_OFFSET = 1.5  # m
 SCC_TRACK_ID = 0            # the car's own choice of lead, its lateral position is always 0
 
@@ -231,10 +230,10 @@ def get_custom_yrel(CP: structs.CarParams, CP_SP: structs.CarParamsSP, lead_dict
 
 
 class RadarD:
-  def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParams, delay: float = 0.0, turn_lead_check: bool = False):
+  def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParams, delay: float = 0.0):
     self.CP = CP
     self.CP_SP = CP_SP
-    self.turn_lead_check = turn_lead_check
+    self.turn_lead_check = CP.carFingerprint == "KIA_EV6"
 
     self.current_time = 0.0
     self.tracks: dict[int, Track] = {}
@@ -337,12 +336,7 @@ def main() -> None:
   sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'], poll='modelV2')
   pm = messaging.PubMaster(['radarState'])
 
-  try:
-    turn_lead_check = CP.carFingerprint == "KIA_EV6" and Params().get_bool(TURN_LEAD_PARAM)
-  except Exception:  # params library from before the setting existed
-    turn_lead_check = False
-
-  RD = RadarD(CP, CP_SP, CP.radarDelay, turn_lead_check)
+  RD = RadarD(CP, CP_SP, CP.radarDelay)
 
   while 1:
     sm.update()
