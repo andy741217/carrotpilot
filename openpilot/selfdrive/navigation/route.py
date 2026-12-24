@@ -73,22 +73,37 @@ class RouteTracker:
 
 # ---- What openpilot does with the next turn of a route. The phone chooses per trip how much, see navd ----
 SHOW, SLOW, TURN = 0, 1, 2         # only show the way, also slow down for turns, also ask the model to turn
-ASSIST = ('', 'slow', 'turn')      # NavInstruction.allManeuvers[0].type
+ASSIST = ('', 'slow', 'turn')      # NavInstruction.allManeuvers[0].type, its modifier is the angle of the corner in degrees
 INSTRUCTION_AGE = 2.5              # s
 PASSED = -10.0                     # m, navd goes on to the next step here
 TURN_KINDS = ('turn', 'end of road', 'continue')  # a 'continue' to the left or right is a bend of the same street at a junction
 SIDES = {'left': 'left', 'sharp left': 'left', 'right': 'right', 'sharp right': 'right'}
 TURN_SPEED = {'left': 6.3, 'right': 6.3, 'sharp left': 4.5, 'sharp right': 4.5}  # m/s
+CORNER = 15.0                      # m of the route on both sides that show the angle
+CORNER_SPEEDS = 4.5, 10.0          # m/s
 ROUNDABOUT_SPEED = 5.4             # m/s
 SLOW_DECEL, SLOW_BRAKE = 0.7, -1.0  # m/s^2 of the planned approach, and the most that it may ask for
 SETTLE = 20.0                      # m before the turn where its speed is reached
 TURN_WINDOW, TURN_WINDOW_TIME = 30.0, 5.0  # m, s: how early the model is asked to turn
 TURN_MIN_SPEED = 1.0               # m/s
 TURNING, TURN_TIME = 45.0, 8.0     # steering wheel deg, s: how long the speed of a turn is kept once the route counts the next one
+IN_TURN, IN_TURN_NEAR = 25.0, 60.0  # steering wheel deg, m from the turn: too late to brake for it, only keep the speed
+
+
+def corner_angle(before, after) -> float:
+  """Degrees between the way into a maneuver and the way out of it, both lines of [longitude, latitude]."""
+  corner = after[0]
+  ways = []
+  for line in (before[::-1], after):
+    points = local_meters(line, corner)
+    far = np.linalg.norm(points, axis=1) >= CORNER
+    ways.append(points[np.argmax(far)] if far.any() else points[-1])
+  into, out = -ways[0], ways[1]
+  return float(np.degrees(np.abs(np.arctan2(into[0] * out[1] - into[1] * out[0], into @ out))))
 
 
 def next_turn(sm, now: float):
-  """(m to the next maneuver, type, modifier, assist) while a route is being followed, else None. now: monotonic seconds."""
+  """(m to the next maneuver, type, modifier, assist, corner angle or None) while a route is being followed, else None. now: monotonic seconds."""
   if not (getattr(sm, 'seen', {}).get('navInstruction') and sm.alive['navInstruction'] and sm.valid['navInstruction']):
     return None
   age = now - sm.logMonoTime['navInstruction'] / 1e9
@@ -96,18 +111,22 @@ def next_turn(sm, now: float):
     return None
   nav = sm['navInstruction']
   assist = ASSIST.index(nav.allManeuvers[0].type) if len(nav.allManeuvers) and nav.allManeuvers[0].type in ASSIST else SHOW
+  angle = float(nav.allManeuvers[0].modifier) if assist and nav.allManeuvers[0].modifier.isdigit() else None
   # navd sends once a second
-  return float(nav.maneuverDistance) - max(sm['carState'].vEgo, 0.0) * age, nav.maneuverType, nav.maneuverModifier, assist
+  return float(nav.maneuverDistance) - max(sm['carState'].vEgo, 0.0) * age, nav.maneuverType, nav.maneuverModifier, assist, angle
 
 
 def approach_speed(turn) -> float | None:
   """The most speed that still suits the next turn, None when there is no reason to slow down."""
   if turn is None or turn[3] < SLOW:
     return None
-  distance, kind, modifier, _ = turn
+  distance, kind, modifier, _, angle = turn
   speed = None
   if kind in TURN_KINDS:
     speed = TURN_SPEED.get(modifier)
+    if speed is not None and angle:
+      # the same corner cut the same way has a radius that goes with 1 / tan(angle / 2)
+      speed = float(np.clip(TURN_SPEED['left'] / np.sqrt(np.tan(np.radians(min(angle, 170.0)) / 2)), *CORNER_SPEEDS))
   elif 'roundabout' in kind or 'rotary' in kind:
     speed = ROUNDABOUT_SPEED
   if speed is None or distance < PASSED:
@@ -119,7 +138,7 @@ def requested_turn(turn, v_ego: float, stopping: bool) -> str | None:
   """'left' or 'right' when the model is to turn here. DesireHelper still waits for the driver's blinker on that side."""
   if turn is None or turn[3] < TURN or stopping or v_ego < TURN_MIN_SPEED:
     return None
-  distance, kind, modifier, _ = turn
+  distance, kind, modifier = turn[:3]
   if kind not in TURN_KINDS or not PASSED <= distance <= max(TURN_WINDOW, TURN_WINDOW_TIME * v_ego):
     return None
   return SIDES.get(modifier)
@@ -138,6 +157,8 @@ class TurnSpeed:
       self.held, self.until = speed, now + TURN_TIME
     elif turn is None or turn[3] < SLOW or now > self.until or abs(sm['carState'].steeringAngleDeg) < TURNING:
       self.held = None
-    if self.held is None:
-      return speed
-    return self.held if speed is None else min(speed, self.held)
+    if self.held is not None:
+      speed = self.held if speed is None else min(speed, self.held)
+    if speed is not None and abs(sm['carState'].steeringAngleDeg) > IN_TURN and (self.held is not None or turn[0] < IN_TURN_NEAR):
+      speed = max(speed, float(sm['carState'].vEgo))
+    return speed

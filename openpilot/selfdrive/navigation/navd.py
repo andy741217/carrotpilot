@@ -13,7 +13,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
-from openpilot.selfdrive.navigation.route import ASSIST, along_path, local_meters
+from openpilot.selfdrive.navigation.route import ASSIST, along_path, corner_angle, local_meters
 
 REROUTE_DISTANCE = 25
 MANEUVER_TRANSITION_THRESHOLD = 10
@@ -188,7 +188,7 @@ class RouteEngine:
     # How much openpilot may do with it
     if self.assist and msg.navInstruction.maneuverType:
       msg.navInstruction.allManeuvers = [{'distance': msg.navInstruction.maneuverDistance, 'type': ASSIST[self.assist],
-                                          'modifier': msg.navInstruction.maneuverModifier}]
+                                          'modifier': self.next_corner()}]
 
     # Total remaining distance and time: the rest of this step, then every step after it
     remaining = 1.0 - along_geometry / max(step['distance'], 1)
@@ -210,6 +210,11 @@ class RouteEngine:
         if np.linalg.norm(local_meters(self.last_position, self.nav_destination)) > REROUTE_DISTANCE:
           self.params.remove("NavDestination")
           self.clear_route()
+
+  def next_corner(self) -> str:
+    if self.step_idx + 1 >= len(self.route):
+      return ''
+    return str(round(corner_angle(self.route_geometry[self.step_idx], self.route_geometry[self.step_idx + 1])))
 
   def on_next_step(self, distance_to_maneuver, off_step) -> bool:
     """After a turn the car moves away from the old step sideways, so the distance along it hardly shows that the turn is done."""

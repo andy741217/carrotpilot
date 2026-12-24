@@ -57,8 +57,8 @@ desire = load("nav_desire", "selfdrive/controls/lib/desire_helper.py", **{
 
 
 class Sm(dict):
-  def __init__(self, distance, kind="turn", modifier="left", assist="turn", v=8.0, steer=0.0, valid=True):
-    maneuvers = [Obj(type=assist)] if assist is not None else []
+  def __init__(self, distance, kind="turn", modifier="left", assist="turn", v=8.0, steer=0.0, valid=True, angle=""):
+    maneuvers = [Obj(type=assist, modifier=angle)] if assist is not None else []
     super().__init__(navInstruction=Obj(maneuverDistance=distance, maneuverType=kind, maneuverModifier=modifier, allManeuvers=maneuvers),
                      carState=Obj(vEgo=v, steeringAngleDeg=steer))
     self.seen = self.alive = {"navInstruction": True}
@@ -97,11 +97,29 @@ class TestRoute(unittest.TestCase):
     self.assertIsNone(self.ask(v=0.5)[0])
     self.assertIsNone(self.ask(stopping=True)[0])
 
+  def test_speed_goes_with_the_corner(self):
+    speeds = [self.ask(angle=a)[1] for a in ("30", "57", "90", "120", "180")]
+    self.assertEqual(speeds, sorted(speeds, reverse=True))
+    self.assertAlmostEqual(speeds[2], route.TURN_SPEED["left"], places=2)
+    self.assertAlmostEqual(speeds[1] * 3.6, 30.8, delta=0.5)
+    self.assertEqual((speeds[0], speeds[4]), (10.0, 4.5))
+
+  def test_corner_angle(self):
+    meter = 1 / 111319.49
+    line = lambda *points: np.array([121.0, 0.0]) + np.array(points) * meter
+    self.assertAlmostEqual(route.corner_angle(line((-100, 0), (0, 0)), line((0, 0), (0, 80))), 90, delta=0.1)
+    self.assertAlmostEqual(route.corner_angle(line((-100, 0), (-2, 0), (0, 0), (0, 0)), line((0, 0), (5, 0), (50, -45))), 34, delta=12)
+    self.assertEqual(route.corner_angle(line((0, 0), (0, 0)), line((0, 0), (0, 0))), 0)
+
+  def test_no_braking_once_the_wheel_is_turned(self):
+    self.assertEqual(route.TurnSpeed().update(Sm(5.0, v=9.0, steer=40.0), 100.0), 9.0)
+    self.assertEqual(route.TurnSpeed().update(Sm(5.0, v=9.0, steer=5.0), 100.0), route.TURN_SPEED["left"])
+
   def test_speed_is_kept_through_the_turn(self):
     speed = route.TurnSpeed()
     self.assertGreater(speed.update(Sm(100.0), 100.0), 10.0)
     slow = speed.update(Sm(5.0), 100.0)
-    self.assertEqual(speed.update(Sm(400.0, steer=200.0), 100.5), slow)   # navd is at the next one already
+    self.assertEqual(speed.update(Sm(400.0, steer=200.0, v=5.0), 100.5), slow)   # navd is at the next one already
     self.assertGreater(speed.update(Sm(400.0, steer=10.0), 101.0), 20.0)
     speed.update(Sm(5.0), 100.0)
     self.assertIsNone(speed.update(Sm(400.0, steer=200.0, assist=None), 100.5))
