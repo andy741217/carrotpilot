@@ -251,7 +251,7 @@ sections:
   - key: Ev6ServoLearning
     widget: multiple_button
     title: 自動學習 (Self-Learning)
-    description: 邊開邊學低、中、高速（88 以下）過彎需要的力道。每段累積 40 秒彎道、資料合格就在行車中慢慢套用，最多改 25%。
+    description: 邊開邊學低、中低、中、高速（88 以下）過彎需要的力道。每段累積 40 秒彎道、資料合格就在行車中慢慢套用，最多改 25%。
     options:
     - value: 0
       label: 關

@@ -22,7 +22,7 @@ PARAM, STATUS_PARAM, RESET_PARAM = "Ev6ServoLearning", "Ev6ServoLearningStatus",
 OFF, LEARN_ONLY, APPLY = 0, 1, 2
 STATE_FILE = "/data/ev6_servo_learning.json"
 LIVE_FILE = "/dev/shm/ev6_servo_scales.json"   # only the scales, for the controller while driving
-VERSION = 2
+VERSION = 3
 
 
 class Band(NamedTuple):
@@ -33,7 +33,9 @@ class Band(NamedTuple):
   nodes: tuple       # entries of the servo's tables that this range scales
 
 
-BANDS = (Band("低", 3.5, 11.0, 3.0, (0, 1, 2)), Band("中", 11.0, 17.0, 3.0, (3, 4)), Band("高", 17.0, 24.5, 3.0, (5, 6, 7)))
+# 13 to 40 km/h used to be one range, but its lower half can need less torque while the upper half needs more
+BANDS = (Band("低", 3.5, 7.5, 3.0, (0, 1, 2)), Band("中低", 7.5, 11.0, 3.0, (3, 4)), Band("中", 11.0, 17.0, 3.0, (5, 6, 7)),
+         Band("高", 17.0, 24.5, 3.0, (8, 9, 10)))
 
 DELAY = 12                    # frames from torque to angle
 MAX_ANGLE = 90.0

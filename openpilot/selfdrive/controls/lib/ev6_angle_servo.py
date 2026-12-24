@@ -20,10 +20,11 @@ SWITCH, ONLY_TO_85 = "/data/ev6_angle_servo", "/data/ev6_servo_85"
 # From 15 m/s on measured on the device over many drives (tools/ev6/steer_fit.py), with curves up to 14 degrees.
 # On highways the angle stays within about a degree, too little to measure stiffness. The last two columns are chosen in a simulation of
 # model, car and EPS that reproduces the wobble measured at 107 and 115 km/h with and without damping: as steady as the original controller
-SPEEDS = [4.0, 6.5, 9.5, 12.5, 15.5, 18.5, 21.0, 23.3, 26.5, 30.0]
-STIFFNESS = [0.0026, 0.0051, 0.0061, 0.0152, 0.0170, 0.0193, 0.0211, 0.0263, 0.036, 0.045]   # torque per degree
-VISCOUS = [0.0025, 0.0039, 0.0040, 0.0069, 0.0066, 0.0060, 0.0040, 0.0040, 0.0040, 0.0040]     # torque per degree/s
-FRICTION = [0.025, 0.039, 0.049, 0.047, 0.0405, 0.035, 0.040, 0.045, 0.050, 0.055]           # torque
+# Below 12 m/s the stiffness was fitted again on 31 drives, with curves to both sides up to 140 degrees and an offset. It goes 60 % of the way
+SPEEDS = [4.0, 6.5, 7.5, 8.6, 9.5, 11.0, 12.5, 15.5, 18.5, 21.0, 23.3, 26.5, 30.0]
+STIFFNESS = [0.0022, 0.0047, 0.0051, 0.0064, 0.0078, 0.0110, 0.0152, 0.0170, 0.0193, 0.0211, 0.0263, 0.036, 0.045]   # torque per degree
+VISCOUS = [0.0025, 0.0039, 0.0039, 0.0040, 0.0040, 0.0055, 0.0069, 0.0066, 0.0060, 0.0040, 0.0040, 0.0040, 0.0040]   # torque per degree/s
+FRICTION = [0.025, 0.039, 0.042, 0.046, 0.049, 0.048, 0.047, 0.0405, 0.035, 0.040, 0.045, 0.050, 0.055]              # torque
 ROLL = 2.0                                                                     # torque per rad
 
 KP, KD, KI = 0.036, 0.0008, 0.02   # torque per degree, per degree/s, per degree*s
