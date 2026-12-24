@@ -120,8 +120,6 @@ def and_(*fns):
   return lambda *args: operator.and_(*(fn(*args) for fn in fns))
 
 procs = [
-  PythonProcess("ev6_xy", "openpilot.system.manager.ev6_research.radar_interface",
-                lambda started, params, CP: started and not PC and CP.carFingerprint == "KIA_EV6"),
   PythonProcess("ev6_servo_learner", "openpilot.selfdrive.controls.ev6_servo_learner",
                 ev6_servo_learning),
   PythonProcess("ev6_radar_log", "openpilot.system.manager.ev6_radar_log",
