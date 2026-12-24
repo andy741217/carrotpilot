@@ -23,7 +23,6 @@ from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 from openpilot.selfdrive.car.radar_points import with_points
 from openpilot.selfdrive.car.surround_objects import SurroundObjects
-from openpilot.selfdrive.car.front_state import FrontState
 from openpilot.selfdrive.car.moving import Movers, ground_speed, turn_rate
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
@@ -392,27 +391,6 @@ class Car:
             RD = with_points(RD, RD.points, list(RD.displayPoints) + behind)
       except Exception:
         self.ev6_surround_objects = None
-
-      # How sure the front radar is of its targets, on copies in displayPoints. Control reads points, which stay as they are.
-      front = getattr(self, "ev6_front_state", None)
-      if front is None:
-        front = self.ev6_front_state = FrontState()
-      try:
-        front.observe(can_list)
-        if RD is not None and not RD.errors.canError and can_list:
-          shown = []
-          for p in RD.displayPoints:
-            if str(p.radarSource) == "frontRadar":
-              pt = structs.RadarData.RadarPoint()
-              pt.trackId, pt.measured, pt.radarSource = p.trackId, p.measured, "frontRadar"
-              pt.dRel, pt.yRel, pt.vRel, pt.aRel = p.dRel, p.yRel, p.vRel, p.aRel
-              pt.yvRel, pt.vLead, pt.aLead, pt.jLead = p.yvRel, p.vLead, p.aLead, p.jLead
-              pt.trackState = front.get(p.trackId, can_list[-1][0] / 1e9)
-              p = pt
-            shown.append(p)
-          RD = with_points(RD, RD.points, shown)
-      except Exception:
-        self.ev6_front_state = None
 
     can_rcv_valid = len(can_strs) > 0
 
