@@ -149,6 +149,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"ParallaxAssistUndamped", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"ParallaxDownload", {CLEAR_ON_MANAGER_START, STRING}},
     {"ParallaxLaneAssist", {PERSISTENT | BACKUP, BOOL, "1"}},
+    {"ParallaxLongOnly", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"ParallaxModel", {PERSISTENT | BACKUP, BOOL, "1"}},
     {"PairingProvider", {PERSISTENT, STRING}},
     {"Version", {PERSISTENT, STRING}},

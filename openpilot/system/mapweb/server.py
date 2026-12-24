@@ -137,8 +137,9 @@ def follow_link(url) -> str:
 
 class Snapshot:
   """Turns the latest messages into what the page draws."""
-  def __init__(self, map_root, camera_to_bumper, metric, log=lambda message: None, model_status=lambda: ""):
+  def __init__(self, map_root, camera_to_bumper, metric, log=lambda message: None, model_status=lambda: "", long_only=lambda: False):
     self.model_status = model_status
+    self.long_only = long_only
     self.loader = tiles.RoadLoader(Path(map_root) / "offline", log)
     self.placer = scene.RoadPlacer()
     self.filter = scene.VehicleFilter()
@@ -192,7 +193,9 @@ class Snapshot:
 
     out["nav"] = self.navigation(sm, fresh)
     head = getattr(model, "parallaxHead", "") if model is not None else ""
-    if head:
+    if head and self.long_only():
+      out["notes"].append(f"PARALLAX {head} 只管加減速")  # the model that steers does not see the route
+    elif head:
       # what the driver has to know: whether the model itself sees the route now
       out["sees"] = int(model.parallaxNav)
       out["notes"].append(f"PARALLAX {head}")
@@ -518,12 +521,20 @@ def main():
   def make_source():
     sm = messaging.SubMaster(SERVICES)
     params, status = Params(), ["", -10.0]
+    try:  # like modeld, which reads it once at the start of the drive: it can be changed only while the car is off
+      params.check_key("ParallaxLongOnly")
+      has_long_only = True
+    except Exception:  # params library from before the setting existed
+      has_long_only = False
 
     def model_status():
       if time.monotonic() - status[1] > 2.0:
         status[:] = [(params.get("ParallaxDownload") or "") if params.get_bool("ParallaxModel") else "", time.monotonic()]
       return status[0]
-    snapshot = Snapshot(Paths.mapd_root(), 1.52, params.get_bool("IsMetric"), cloudlog.warning, model_status)
+
+    def long_only():
+      return has_long_only and params.get_bool("ParallaxLongOnly")
+    snapshot = Snapshot(Paths.mapd_root(), 1.52, params.get_bool("IsMetric"), cloudlog.warning, model_status, long_only)
 
     def source():
       sm.update(0)

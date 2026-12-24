@@ -156,8 +156,13 @@ def fill_plan(model_v2, plan):
   fill_xyzt(model_v2.orientationRate, times, zero, zero, np.gradient(psi, ts))
 
 
-def parallax_output(runner, model_v2):
-  """The head's command. Call it only while the head drives."""
+def parallax_output(runner, model_v2, steering=None):
+  """The head's command. Call it only while the head drives. steering: the action of Big, when the driver wants the head for the speed only.
+  Then the steering and the path in modelV2, which shows where the car goes, stay those of Big."""
+  if steering is not None:
+    action = log.ModelDataV2.Action(**runner.last_action)
+    action.desiredCurvature = steering.desiredCurvature
+    return action
   if runner.last_plan is not None:
     fill_plan(model_v2, runner.last_plan)
   return log.ModelDataV2.Action(**runner.last_action)

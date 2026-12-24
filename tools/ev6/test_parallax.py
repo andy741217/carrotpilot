@@ -177,7 +177,7 @@ def state():
   return s
 
 
-def drive(feature=None, frames=60, left=False, right=False, speed=8.0, skip=()):
+def drive(feature=None, frames=60, left=False, right=False, speed=8.0, skip=(), long_only=False):
   """modeld's steps on made-up camera outputs, returns the messages"""
   s, publish, out = state(), modeld.PublishState(), []
   row = np.zeros(WIDTH, np.float32)
@@ -195,7 +195,7 @@ def drive(feature=None, frames=60, left=False, right=False, speed=8.0, skip=()):
     modeld.fill_model_msg(msg, outputs, action, publish, i, i, i, 0., i * 50_000_000, 0., True)
     drives = live.parallax_step(s.parallax_runner, msg.modelV2, s.parallax_row, valid, early)
     if drives:
-      action = live.parallax_output(s.parallax_runner, msg.modelV2)
+      action = live.parallax_output(s.parallax_runner, msg.modelV2, action if long_only else None)
     msg.modelV2.action = action
     out.append((drives, msg.modelV2))
   return out
@@ -233,6 +233,15 @@ class TestDrive(unittest.TestCase):
     self.assertLess(mean["left"], -8)
     self.assertGreater(mean["right"], 8)
     self.assertLess(abs(mean[None]), 2)
+
+  def test_the_speed_only(self):
+    both, speed, off = drive()[-1], drive(long_only=True)[-1], drive(frames=1)[-1]
+    self.assertTrue(both[0] and speed[0] and not off[0])
+    self.assertEqual((speed[1].action.desiredAcceleration, speed[1].action.shouldStop), (both[1].action.desiredAcceleration, both[1].action.shouldStop))
+    self.assertAlmostEqual(speed[1].action.desiredCurvature, 0.123, places=6)  # that of Big
+    self.assertNotAlmostEqual(both[1].action.desiredCurvature, 0.123, places=3)
+    np.testing.assert_array_equal(speed[1].orientationRate.z, off[1].orientationRate.z)  # and its path
+    self.assertFalse(np.array_equal(both[1].orientationRate.z, off[1].orientationRate.z))
 
   def test_a_skipped_frame_is_bridged_and_a_longer_gap_is_not(self):
     self.assertTrue(all(drives for drives, _ in drive(frames=50, skip=(45, 46))[40:]))
@@ -273,7 +282,7 @@ class Camera:
 
 
 class TestLoop(unittest.TestCase):
-  def run_loop(self, big_fails_at=None, **car):
+  def run_loop(self, big_fails_at=None, long_only=False, asked=None, **car):
     sent, desires = [], []
     big, small = state(), state()
     small.parallax_runner = None
@@ -292,6 +301,12 @@ class TestLoop(unittest.TestCase):
       s.run, s.warmup = run, lambda: None
       return s
 
+    stock_update = modeld.DesireHelper.update
+
+    def update(helper, *args):
+      stock_update(helper, *args)
+      helper.desire = helper.desire if asked is None else asked
+
     now = time.monotonic()
     values = {"carState": log.Event.new_message().init("carState"), "carControl": Obj(latActive=True), "controlsState": Obj(curvature=0.0),
               "driverMonitoringState": Obj(isRHD=False), "narrowRoadCameraState": Obj(frameId=1, sensor="os04c10"), "lateralDelay": Obj(lateralDelay=0.2),
@@ -302,7 +317,8 @@ class TestLoop(unittest.TestCase):
     yes = mock.MagicMock(__getitem__=lambda self, key: True)
     sm = mock.MagicMock(__getitem__=lambda self, key: values[key], updated=yes, seen={"navInstruction": False} | dict.fromkeys(values, True),
                         logMonoTime=dict.fromkeys(values, int(now * 1e9)))
-    settings = mock.MagicMock(get_bool=lambda key: False, get=lambda key, **kwargs: b"" if key == "CarParams" else 0.0 if key == "CameraOffset" else 1)
+    settings = mock.MagicMock(get_bool=lambda key: False, get=lambda key, **kwargs:
+                              b"" if key == "CarParams" else 0.0 if key == "CameraOffset" else long_only if key == "ParallaxLongOnly" else 1)
     with mock.patch.multiple(
         modeld, ModelState=lambda w, h, chestnut: make(big if chestnut else small, chestnut), VisionIpcClient=Camera, SubMaster=lambda *a, **k: sm,
         PubMaster=lambda names: Obj(send=lambda name, msg: sent.append((name, msg))), Params=lambda: settings, chestnut_compiled=lambda: True,
@@ -312,6 +328,7 @@ class TestLoop(unittest.TestCase):
         mock.patch("openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change.Params", lambda: settings, create=True), \
         mock.patch("openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_desire.Params", lambda: settings, create=True), \
         mock.patch("openpilot.sunnypilot.selfdrive.controls.lib.relc.Params", lambda: settings, create=True), \
+        mock.patch.object(modeld.DesireHelper, "update", update), \
         mock.patch.object(modeld.messaging, "sub_sock"), mock.patch.object(modeld.messaging, "drain_sock", return_value=[]), \
         mock.patch.object(live.messaging, "recv_one_or_none", return_value=None), self.assertRaises(Stop):
       modeld.main(demo=True)
@@ -325,8 +342,19 @@ class TestLoop(unittest.TestCase):
     self.assertTrue(models[-1].action.laneAssistOn)
 
   def test_big_is_never_asked_to_turn(self):
-    _, desires = self.run_loop(leftBlinker=True, vEgo=5.0)
+    _, desires = self.run_loop(asked=log.Desire.turnLeft)
     self.assertNotIn(int(log.Desire.turnLeft), desires)
+    _, desires = self.run_loop(asked=log.Desire.laneChangeLeft)
+    self.assertIn(int(log.Desire.laneChangeLeft), desires)
+
+  def test_the_speed_only(self):
+    models, _ = self.run_loop(long_only=True)
+    action = models[-1].action
+    self.assertEqual((models[-1].parallaxHead, action.laneAssistOn), ("V4.2.14", False))
+    self.assertEqual(action.desiredCurvature, action.headCurvature)  # nothing is added to the steering of Big
+    _, desires = self.run_loop(long_only=True, asked=log.Desire.turnLeft)
+    self.assertIn(int(log.Desire.turnLeft), desires)  # Big steers, so it is asked to turn like without Parallax
+    self.assertEqual(self.run_loop(long_only=True, big_fails_at=30)[0][-1].parallaxHead, "")
 
   def test_the_small_model_goes_on_without_the_chestnut(self):
     models, _ = self.run_loop(big_fails_at=30)

@@ -90,6 +90,12 @@ sections:
     description: 熄火才能改，下次發動生效。需要 Chestnut，模型（767 MB）會在停車連 Wi-Fi 時自動下載，下載完成前仍用原本的模型。實驗模型：可能突然轉彎、偏離車道，或看到行人不停。請隨時準備接手。
     enablement:
     - $ref: '#/macros/offroad'
+  - key: ParallaxLongOnly
+    widget: toggle
+    title: Parallax 只管加減速
+    description: 熄火才能改，下次發動生效。開：Parallax 只控制加減速和停車，方向由它底下的 Springbock 大模型決定，不會照導航路線打方向盤。關：方向也由 Parallax 控制。第一次用建議打開。
+    enablement:
+    - $ref: '#/macros/offroad'
   - key: ParallaxLaneAssist
     widget: toggle
     title: Parallax 高速車道置中

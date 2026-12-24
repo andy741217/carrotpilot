@@ -392,6 +392,8 @@ def main(demo=False):
   lane_assist = LaneAssist()
   lane_switch = LaneAssistSwitch(params)
   lane_x = np.array(ModelConstants.X_IDXS)
+  # the head for the speed only, Big steers. Read once: which model steers does not change on the road
+  long_only = model.parallax_runner is not None and bool(params.get("ParallaxLongOnly", return_default=True))
   nav_reader = NavReader() if model.parallax_runner is not None else None
   # the head hears the last 1.6 s of the microphone; every message is kept, so the sockets are not conflated
   audio_sock = messaging.sub_sock('rawAudioData', conflate=False) if model.parallax_runner is not None else None
@@ -441,7 +443,7 @@ def main(demo=False):
       except Exception:
         pass
     desire = DH.desire
-    if runner is not None and desire in (log.Desire.turnLeft, log.Desire.turnRight):
+    if runner is not None and not long_only and desire in (log.Desire.turnLeft, log.Desire.turnRight):
       desire = log.Desire.none  # the head reads the blinkers and the route itself. As in its training, Big is asked for lane changes only
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["narrowRoadCameraState"].frameId
@@ -565,10 +567,11 @@ def main(demo=False):
 
       parallax_drives = runner is not None and parallax_step(runner, modelv2_send.modelV2, model.parallax_row, parallax_valid and modelv2_send.valid, early)
       if parallax_drives:
-        action = parallax_output(runner, modelv2_send.modelV2)
+        action = parallax_output(runner, modelv2_send.modelV2, action if long_only else None)
       if runner is not None:
         lane_change = DH.lane_change_state in (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing)
-        action = lane_assist_step(action, lane_assist, lane_switch.update(time.monotonic()), parallax_drives, model_output, v_ego, lane_x,
+        assist_on = lane_switch.update(time.monotonic()) and not long_only  # it corrects the steering of the head only
+        action = lane_assist_step(action, lane_assist, assist_on, parallax_drives and not long_only, model_output, v_ego, lane_x,
                                   sm['carState'].leftBlinker or sm['carState'].rightBlinker, lane_change, sm['carControl'].latActive)
         prev_action = action
         modelv2_send.modelV2.action = action
