@@ -37,6 +37,8 @@ SHOW_STATIONARY = False  # radar returns that never moved: guard rails, signs, p
 RADAR_ERRORS = ("canError", "radarFault", "wrongConfig", "radarUnavailableTemporary")
 PAGE = Path(__file__).with_name("index.html")
 TOKEN_FILE = Path("/data/ev6_mapbox_token")
+PLACES_FILE = Path("/data/ev6_places.json")  # where the driver often goes, kept on the C4 for every phone
+MAX_PLACES = 12
 POLICY = "default-src 'self' 'unsafe-inline'; img-src data:; frame-ancestors 'none'"
 MAPBOX_POLICY = "; ".join((
   "default-src 'none'", "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://api.mapbox.com/mapbox-gl-js/",
@@ -323,10 +325,59 @@ def local_host(header) -> bool:
     return False
 
 
+def clean_place(data) -> dict:
+  name = text(data["name"], 20).strip()
+  if not name:
+    raise ValueError("place without a name")
+  return {"name": name, "lon": number(data["lon"], -180, 180), "lat": number(data["lat"], -90, 90)}
+
+
+class Places:
+  """The driver's own places. A name is there once: keeping it again moves it."""
+  def __init__(self):
+    self.lock = threading.Lock()
+
+  def show(self) -> list[dict]:
+    try:
+      return [clean_place(place) for place in json.loads(PLACES_FILE.read_text())][:MAX_PLACES]
+    except (OSError, ValueError, KeyError, TypeError):
+      return []
+
+  def _write(self, places):
+    new = PLACES_FILE.with_suffix(".new")
+    with open(new, "w") as f:
+      json.dump(places, f, ensure_ascii=False)
+      f.flush()
+      os.fsync(f.fileno())
+    os.replace(new, PLACES_FILE)
+
+  def keep(self, data) -> list[dict]:
+    """`was`: the name of the place that this one replaces"""
+    place = clean_place(data)
+    with self.lock:
+      places = self.show()
+      names = [p["name"] for p in places]
+      was = data.get("was")
+      at = names.index(was) if was in names else names.index(place["name"]) if place["name"] in names else len(names)
+      places[at:at + 1] = [place]
+      places = [p for i, p in enumerate(places) if i == at or p["name"] != place["name"]]
+      if len(places) > MAX_PLACES:
+        raise ValueError("too many places")
+      self._write(places)
+      return places
+
+  def forget(self, data) -> list[dict]:
+    with self.lock:
+      places = [p for p in self.show() if p["name"] != data["name"]]
+      self._write(places)
+      return places
+
+
 class Trip:
   """The route that the phone chose, in NavDestination. Gone when the car is switched off."""
   def __init__(self, params):
     self.params = params
+    self.places = Places()
 
   def show(self) -> dict | None:
     trip = self.params.get("NavDestination")
@@ -341,6 +392,10 @@ class Trip:
         self.params.put("NavDestination", trip | {"assist": clean_assist(data)}, block=True)
     elif path == "/stop":
       self.params.remove("NavDestination")
+    elif path == "/keep":
+      return {"places": self.places.keep(data)}
+    elif path == "/forget":
+      return {"places": self.places.forget(data)}
     elif path == "/link":
       return {"url": follow_link(data["url"])}
     else:
@@ -372,7 +427,7 @@ def make_handler(feed, trip):
       elif self.path == "/":
         self._reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
       elif self.path == "/config":
-        self._reply(200, "application/json", dumps({"mapbox": mapbox_token(), "trip": trip.show()}))
+        self._reply(200, "application/json", dumps({"mapbox": mapbox_token(), "trip": trip.show(), "places": trip.places.show()}))
       elif self.path == "/car":
         try:
           self._reply(200, "application/octet-stream", CAR_FILE.read_bytes())

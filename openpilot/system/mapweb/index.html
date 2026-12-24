@@ -49,6 +49,11 @@ html,body{margin:0;height:100%;background:#0e1115;overflow:hidden;color:#fff;fon
 #say{color:#96a0aa;font-size:14px;line-height:1.5;margin:10px 2px}#say.bad{color:#ffb83c}
 .row{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid #232a33;background:none;padding:12px 2px;min-height:52px}
 .row b{display:block;font-size:17px;font-weight:600}.row small{color:#96a0aa;font-size:14px}
+.often{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0 4px}
+.often button{height:54px;border:1px solid #3a424c;border-radius:12px;background:#1a2028;font-size:17px!important;font-weight:600;padding:0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.often .add{border-style:dashed;background:none;color:#96a0aa;font-weight:400}.often.edit button:not(.add){border-color:#ffb83c}
+.link{display:block;width:100%;height:44px;border:0;background:none;color:#7fb0ff!important;font-size:15px!important}.link.bad{color:#ff8a80!important}
+.start:disabled{opacity:.4}
 .pick{width:100%;height:50px;border:1px solid #3a424c;border-radius:12px;background:#1a2028;font-size:16px!important;margin-top:12px}
 .ways{display:flex;gap:8px;margin-bottom:14px}.ways button{flex:1;min-width:0;border:2px solid #3a424c;border-radius:12px;background:#0a0d11;padding:9px 6px;text-align:center}
 .ways button.on{border-color:#2f7bf6;background:#13284d}.ways b{display:block;font-size:19px}.ways small{display:block;color:#96a0aa;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -385,12 +390,12 @@ async function openMapbox(token){
     if(code===401||code===403)note="Mapbox 金鑰無效";
     else if(code===undefined&&/fetch|load|network/i.test(e.error&&e.error.message||""))note="手機沒有網路，地圖不更新";
   });
-  map.on("click",e=>{if(plan&&plan.picking)choosePlace("地圖上的點",e.lngLat.lng,e.lngLat.lat,true)});
+  map.on("click",e=>{if(plan&&plan.mark)plan.mark(e.lngLat.lng,e.lngLat.lat);if(plan&&plan.picking)choosePlace("地圖上的點",e.lngLat.lng,e.lngLat.lat,true)});
   map.on("data",e=>{if(e.dataType==="source"&&e.tile&&e.tile.state==="loaded")note=""});
 }
 async function start(){
   let token=null;
-  try{const c=await(await fetch("/config")).json();token=c.mapbox;trip=c.trip;TOKEN=token}catch(e){}
+  try{const c=await(await fetch("/config")).json();token=c.mapbox;trip=c.trip;places=c.places||[];TOKEN=token}catch(e){}
   mapbox=!!token;document.body.className=mapbox?"mapbox":"";
   resize();connect();loadCar();$("go").hidden=!mapbox||!!trip;
   if(mapbox)openMapbox(token);
@@ -452,15 +457,39 @@ $("go").onclick=()=>openPlan();
 function say(words,bad){const s=$("say");if(s){s.textContent=words;s.className=bad?"bad":""}}
 function closePlan(){plan=null;$("sheet").hidden=true;$("touch").hidden=false;$("views").hidden=false;showPlan();setTrip(trip)}
 function head(title,back){return el("h2",{},title,el("button",{className:"x",textContent:back?"返回":"關閉",onclick:back||closePlan}))}
+let places=[];
 function saved(){try{return JSON.parse(localStorage.getItem("places"))||[]}catch(e){return[]}}
 function openPlan(){
   plan={};$("go").hidden=true;$("views").hidden=true;$("touch").hidden=true;$("sheet").hidden=false;
   const find=el("input",{id:"find",type:"search",placeholder:"地址，或貼上 Google 地圖座標、連結",autocomplete:"off",enterKeyHint:"search"}),list=el("div");
-  const recent=()=>list.replaceChildren(...saved().map(p=>el("button",{className:"row",onclick:()=>choosePlace(p.name,p.lon,p.lat)},el("b",{textContent:p.name}),el("small",{textContent:`${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}`}))));
+  const near=(a,b)=>Math.hypot(a.lon-b.lon,a.lat-b.lat)<1e-4;
+  const recent=()=>list.replaceChildren(often(),...saved().filter(p=>!places.some(o=>near(o,p))).slice(0,4).map(p=>el("button",{className:"row",onclick:()=>choosePlace(p.name,p.lon,p.lat)},el("b",{textContent:p.name}),el("small",{textContent:`${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}`}))));
   find.oninput=()=>{clearTimeout(typing);const q=find.value.trim();if(!q){recent();say("");return}typing=setTimeout(()=>search(q,list),450)};
   $("sheet").replaceChildren(head("要去哪裡？"),find,el("div",{id:"say"}),list,el("button",{className:"pick",textContent:"在地圖上選",onclick:pickOnMap}),
     el("div",{id:"credit",textContent:"3D 車：2022 Kia EV6，作者 tonielpro520（Sketchfab，CC BY 4.0），已簡化"}));
   recent();showPlan();lookAt([here()]);
+}
+// Where the driver often goes: one touch shows the ways there
+function often(edit){
+  const box=el("div",{className:"often"+(edit?" edit":"")},...places.map(p=>el("button",{textContent:p.name,onclick:()=>edit?keepPlace(p.name,p,p.name):choosePlace(p.name,p.lon,p.lat)})));
+  if(!edit)box.append(el("button",{className:"add",textContent:"＋ 常去",onclick:()=>keepPlace("")}));
+  if(!places.length)return box;
+  return el("div",{},box,el("button",{className:"link",textContent:edit?"完成":"修改常去地點",onclick:e=>e.target.parentNode.replaceWith(often(!edit))}));
+}
+// `spot` is the driver's own. Mapbox lets nobody keep what its search finds: there (`look`) the driver marks the place
+function keepPlace(name,spot,was,look){
+  const mine=plan={},input=el("input",{id:"find",type:"text",maxLength:20,placeholder:"名稱，例如：家、公司",value:name,autocomplete:"off"});
+  const save=el("button",{className:"start",textContent:"儲存",onclick:async()=>{
+    try{places=(await post("/keep",{name:input.value.trim(),lon:mine.lon,lat:mine.lat,...(was?{was}:{})})).places;openPlan()}
+    catch(e){say(places.length>=12&&!was?"最多 12 個，請先刪除一個。":"存不到 C4，請確認連線。",true)}}});
+  const ready=()=>save.disabled=!(input.value.trim()&&mine.lon!==undefined);input.oninput=ready;
+  mine.mark=(lon,lat)=>{mine.lon=lon;mine.lat=lat;say("位置選好了。要換就再點一次地圖。");ready();showPlan()};
+  $("sheet").replaceChildren(head(was?"修改常去地點":"加入常去地點",openPlan),input,el("div",{id:"say",textContent:look?"請在紅點上點一下，確認位置。":"在地圖上點一下位置，或用車子現在的位置。"}),
+    el("button",{className:"pick",textContent:"用車子現在的位置",onclick:()=>{const h=here();if(h){mine.mark(...h);lookAt([h])}else say("還沒有 GPS 位置，請在地圖上點。",true)}}),
+    el("div",{style:"height:10px"}),save);
+  if(was)$("sheet").append(el("button",{className:"link bad",textContent:"刪除這個地點",onclick:async()=>{try{places=(await post("/forget",{name:was})).places;openPlan()}catch(e){say("存不到 C4，請確認連線。",true)}}}));
+  if(spot)mine.mark(spot.lon,spot.lat);else if(look)mine.hint=[look.lon,look.lat];
+  ready();showPlan();const at=spot||look;lookAt([at?[at.lon,at.lat]:here()]);
 }
 // "25.0330, 121.5654", or a Google Maps address: the place itself (!3d!4d) before the middle of the screen (@)
 function coordinates(q){
@@ -513,6 +542,8 @@ function showRoutes(){
   const ways=el("div",{className:"ways"},...routes.map((r,i)=>el("button",{className:i===on?"on":"",onclick:()=>{plan.on=i;showRoutes()}},el("b",{textContent:long(r.duration)}),el("small",{textContent:far(r.distance)}),el("small",{textContent:r.legs[0].summary||""}))));
   const seg=el("div",{className:"seg"},...MODES.map((m,i)=>el("button",{className:i===mode?"on":"",textContent:m,onclick:()=>{mode=i;try{localStorage.setItem("mode",i)}catch(e){}showRoutes()}})));
   $("sheet").replaceChildren(head(name,openPlan),ways,seg,el("div",{id:"say",textContent:EXPLAIN[mode]}),start);
+  const{lon,lat,keep}=plan,own=places.some(p=>p.name===name&&p.lon===lon&&p.lat===lat);
+  if(!own)$("sheet").append(el("button",{className:"link",textContent:"☆ 加入常去地點",onclick:()=>keepPlace(name==="地圖上的點"||name==="貼上的位置"?"":name.slice(0,20),keep&&{lon,lat},"",{lon,lat})}));
   showPlan();lookAt(routes.flatMap(r=>r.geometry.coordinates));
 }
 async function begin(){
@@ -527,7 +558,7 @@ async function begin(){
 function showPlan(){
   const data=map&&map.getSource&&map.getSource("plan");if(!data)return;
   const line=(r,on)=>({type:"Feature",properties:{on},geometry:r.geometry}),dot=(p,car)=>({type:"Feature",properties:{car},geometry:{type:"Point",coordinates:p}}),f=[];
-  if(plan){if(plan.routes)plan.routes.forEach((r,i)=>f.push(line(r,i===plan.on)));if(here())f.push(dot(here(),true));if(plan.lon!==undefined)f.push(dot([plan.lon,plan.lat],false))}
+  if(plan){if(plan.routes)plan.routes.forEach((r,i)=>f.push(line(r,i===plan.on)));if(here())f.push(dot(here(),true));if(plan.lon!==undefined)f.push(dot([plan.lon,plan.lat],false));else if(plan.hint)f.push(dot(plan.hint,false))}
   data.setData({type:"FeatureCollection",features:f});
 }
 // From straight above, clear of the sheet

@@ -164,6 +164,30 @@ class TestServer(unittest.TestCase):
       self.assertEqual(self.post("/route", a_route(), **headers).status, 403)
     self.assertEqual(self.params, {})
 
+  def test_places(self):
+    with tempfile.TemporaryDirectory() as folder, mock.patch.object(server, "PLACES_FILE", Path(folder) / "places.json"):
+      places = server.Places()
+      home, work = {"name": "家", "lon": 120.2, "lat": 23.0}, {"name": "公司", "lon": 120.3, "lat": 23.1}
+      self.assertEqual(places.show(), [])
+      places.keep(home)
+      self.assertEqual(places.keep(work), [home, work])
+      self.assertEqual(server.Places().show(), [home, work])  # still there after a restart
+      moved = home | {"lat": 23.05}
+      self.assertEqual(places.keep(moved), [moved, work])
+      self.assertEqual(places.keep(home | {"name": "老家", "was": "家"}), [home | {"name": "老家"}, work])
+      self.assertEqual(places.keep(home | {"name": "公司", "was": "老家"}), [home | {"name": "公司"}])
+      for bad in ({"name": " "}, {"lat": 91}, {"lon": "x"}, {"lon": float("nan")}):
+        with self.assertRaises((ValueError, TypeError)):
+          places.keep(home | bad)
+      self.assertEqual(places.forget({"name": "公司"}), [])
+      for i in range(server.MAX_PLACES):
+        places.keep(home | {"name": str(i)})
+      with self.assertRaises(ValueError):
+        places.keep(home)
+      self.assertEqual(len(places.show()), server.MAX_PLACES)
+      server.PLACES_FILE.write_text("{broken")
+      self.assertEqual(places.show(), [])
+
   def test_only_short_map_links_are_followed(self):
     self.token.write_text("pk." + "a" * 40)
     for url in ("http://maps.app.goo.gl/x", "https://192.168.1.1/", "https://maps.app.goo.gl@example.com/x", "file:///data", 5):
