@@ -32,6 +32,8 @@ RADAR_TO_CAMERA = 1.52  # RADAR is ~ 1.5m ahead from center of mesh frame
 # In a turn, what stands straight ahead is beside the road: a radar target that the model does not see also has to be
 # near the planned path to count as a lead. EV6 only.
 TURN_LEAD_MAX_OFFSET = 1.5  # m
+# A radar target can also jump from the car ahead to something beside the bend. The model still sees that car at its speed.
+TURN_LEAD_MAX_SLOWER = 3.0  # m/s, a target that much slower than the model's lead is not that lead
 SCC_TRACK_ID = 0            # the car's own choice of lead, its lateral position is always 0
 
 
@@ -192,12 +194,20 @@ def planned_path(model: capnp._DynamicStructReader) -> tuple[np.ndarray, np.ndar
   return x, y
 
 
+def beside_bend(track: Track, v_ego: float, lead: capnp._DynamicStructReader, path: tuple[np.ndarray, np.ndarray] | None) -> bool:
+  if path is None or track.identifier == SCC_TRACK_ID or abs(float(np.interp(lead.x[0], *path))) < TURN_LEAD_MAX_OFFSET:
+    return False
+  return track.vRel + v_ego < lead.v[0] - TURN_LEAD_MAX_SLOWER
+
+
 def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capnp._DynamicStructReader,
              model_v_ego: float, lead_prob: float, CP: structs.CarParams, CP_SP: structs.CarParamsSP,
              low_speed_override: bool = True, prev_id: int = -1, path: tuple[np.ndarray, np.ndarray] | None = None) -> dict[str, Any]:
   # Determine leads, this is where the essential logic happens
   if len(tracks) > 0 and ready and lead_prob > .5:
     track = match_vision_to_track(v_ego, lead_msg, tracks, prev_id)
+    if track is not None and beside_bend(track, v_ego, lead_msg, path):
+      track = None  # the model's own distance and speed instead
   else:
     track = None
 
@@ -302,11 +312,11 @@ class RadarD:
         else:
           self.lead_prob_filters[i].update(lead_prob)
 
+      path = planned_path(sm['modelV2']) if self.turn_lead_check else None
       self.radar_state.leadOne = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego, self.lead_prob_filters[0].x,
-                                          self.CP, self.CP_SP, low_speed_override=True, prev_id=self.lead_ids[0],
-                                          path=planned_path(sm['modelV2']) if self.turn_lead_check and self.v_ego < V_EGO_STATIONARY else None)
+                                          self.CP, self.CP_SP, low_speed_override=True, prev_id=self.lead_ids[0], path=path)
       self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego, self.lead_prob_filters[1].x,
-                                          self.CP, self.CP_SP, low_speed_override=False, prev_id=self.lead_ids[1])
+                                          self.CP, self.CP_SP, low_speed_override=False, prev_id=self.lead_ids[1], path=path)
       self.lead_ids = [self.radar_state.leadOne.radarTrackId if self.radar_state.leadOne.present else -1,
                        self.radar_state.leadTwo.radarTrackId if self.radar_state.leadTwo.present else -1]
 
