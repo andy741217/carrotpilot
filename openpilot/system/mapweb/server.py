@@ -6,7 +6,7 @@ The phone does the drawing, the device sends geometry relative to the car.
 With a Mapbox public token in TOKEN_FILE the page draws the car on a Mapbox map instead of the offline one, which the phone loads over its own
 internet connection. Only then, and only for a page showing that map, the position is sent to the phone.
 
-The page can also choose a route. It asks Mapbox for one itself, and the only thing that this server ever writes is NavDestination: the route
+The page can also choose a route. It asks Mapbox for one itself, and this server writes it to NavDestination: the route
 and how much openpilot does with it. selfdrive/navigation/navd.py follows it. The car turns only where the driver also uses the blinker.
 """
 import importlib.util
@@ -32,6 +32,7 @@ MAX_CLIENTS = 4
 SERVICES = ["carState", "modelV2", "radarTracks", "radarState", "gpsLocationSP", "selfdriveState", "navInstruction", "navRoute"]
 WHEELBASE = 2.9
 MAX_NOSE = 0.35  # rad
+BRAKING = -0.7  # m/s^2: our brake lamps on the page, also when openpilot slows down
 SHOW_STATIONARY = False  # radar returns that never moved: guard rails, signs, parked cars
 RADAR_ERRORS = ("canError", "radarFault", "wrongConfig", "radarUnavailableTemporary")
 PAGE = Path(__file__).with_name("index.html")
@@ -41,6 +42,7 @@ MAPBOX_POLICY = "; ".join((
   "default-src 'none'", "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://api.mapbox.com/mapbox-gl-js/",
   "style-src 'self' 'unsafe-inline' https://api.mapbox.com/mapbox-gl-js/", "worker-src blob:", "img-src data: blob:",
   "connect-src 'self' https://api.mapbox.com https://events.mapbox.com", "frame-ancestors 'none'"))
+CAR_FILE = Path(__file__).with_name("ev6_car.bin")  # 3D model of our own car, credits in ev6_car.txt
 MAX_BODY = 4_000_000  # bytes, a route across the island has about a tenth of this
 SHORT_LINKS = ("maps.app.goo.gl", "goo.gl")
 
@@ -196,6 +198,8 @@ class Snapshot:
     # Our own nose points where the front wheels go, not while standing with the wheel turned
     nose = math.atan(WHEELBASE * STEER_TO_CURVE * cs.steeringAngleDeg) * min(max(cs.vEgo, 0.0) / 2.0, 1.0)
     out["nose"] = round(min(max(nose, -MAX_NOSE), MAX_NOSE), 3)
+
+    out["lamps"] = [int(cs.brakePressed or cs.aEgo < BRAKING), int(cs.leftBlinker), int(cs.rightBlinker)]
 
     lanes = path = None
     if model is not None:
@@ -369,6 +373,11 @@ def make_handler(feed, trip):
         self._reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
       elif self.path == "/config":
         self._reply(200, "application/json", dumps({"mapbox": mapbox_token(), "trip": trip.show()}))
+      elif self.path == "/car":
+        try:
+          self._reply(200, "application/octet-stream", CAR_FILE.read_bytes())
+        except OSError:
+          self._reply(404, "text/plain")
       elif self.path == "/feed":
         self._feed(False)
       elif self.path == "/feed?geo=1":

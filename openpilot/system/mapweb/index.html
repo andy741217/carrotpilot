@@ -45,6 +45,7 @@ html,body{margin:0;height:100%;background:#0e1115;overflow:hidden;color:#fff;fon
 #sheet button{font:inherit;color:inherit;-webkit-tap-highlight-color:transparent}
 #sheet .x{border:0;background:none;color:#96a0aa;font-size:16px;height:44px;padding:0 4px;margin:-12px 0}
 #find{width:100%;box-sizing:border-box;height:50px;font-size:17px;border-radius:12px;border:1px solid #3a424c;background:#0a0d11;color:#fff;padding:0 14px;-webkit-user-select:text;user-select:text}
+#credit{color:#6d7782;font-size:12px;margin:14px 2px 0}
 #say{color:#96a0aa;font-size:14px;line-height:1.5;margin:10px 2px}#say.bad{color:#ffb83c}
 .row{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid #232a33;background:none;padding:12px 2px;min-height:52px}
 .row b{display:block;font-size:17px;font-weight:600}.row small{color:#96a0aa;font-size:14px}
@@ -132,6 +133,73 @@ function car(d,lat,s,flip,angle=0){
   f(s.roof,[c1,l,roof],[c1,r,roof],[c2,r,roof],[c2,l,roof]);
 }
 
+// ---- Our own car as a 3D model, through the same camera as pt(), when the device has one ----
+const VS=`attribute vec3 p,n;attribute vec2 wk;attribute vec3 c;uniform vec4 cam,look,box,put;uniform vec3 hub[4];uniform vec2 turn,range;uniform vec3 paint;uniform float roll;
+varying vec3 N,V,C;varying float K,Y;
+void main(){
+  vec3 q=p*3.2767,m=n;
+  if(wk.x>.5){
+    vec3 h=wk.x<1.5?hub[0]:wk.x<2.5?hub[1]:wk.x<3.5?hub[2]:hub[3];float a=cos(roll),b=sin(roll);q-=h;
+    q.xz=mat2(a,-b,b,a)*q.xz;m.xz=mat2(a,-b,b,a)*m.xz;
+    if(wk.x<2.5){q.xy=mat2(turn.x,turn.y,-turn.y,turn.x)*q.xy;m.xy=mat2(turn.x,turn.y,-turn.y,turn.x)*m.xy;}
+    q+=h;
+  }
+  mat2 r=mat2(put.z,put.w,-put.w,put.z);
+  vec3 w=vec3(r*q.xy*look.w+put.xy,q.z*look.w);
+  float u=w.x-look.x,x=u*cam.y+w.y*cam.x-look.z,z=look.y-w.z,d=x*cam.w+z*cam.z;
+  vec2 s=vec2(-(w.y*cam.y-u*cam.x),-(x*cam.z-z*cam.w));
+  gl_Position=vec4(s.x*box.x+box.y*d,s.y*box.z+box.w*d,range.x*d+range.y,d);
+  N=vec3(r*m.xy,m.z);V=vec3((x*cam.y),(x*cam.x),-z);
+  K=wk.y;C=K<.5?paint:c;Y=q.y;
+}`,FS=`precision mediump float;varying vec3 N,V,C;varying float K,Y;uniform vec3 lamps;
+void main(){
+  float side=Y>.4?lamps.y:Y<-.4?lamps.z:0.,G=K>3.5&&side>.5?2.:lamps.x;
+  vec3 v=normalize(V),n=normalize(N);if(dot(n,v)>0.)n=-n;
+  float sun=max(dot(n,normalize(vec3(-.35,.45,.85))),0.),up=n.z*.5+.5,rim=pow(1.-max(-dot(n,v),0.),4.);
+  vec3 r=reflect(v,n);float sky=smoothstep(-.1,.6,r.z),shine=K<.5?.22:K<1.5?.03:K<2.5?.45:K<3.5?.4:.15;
+  vec3 col=C*(.3+.27*up+.42*sun)+vec3(.8,.88,1.)*sky*shine*(.3+rim)+vec3(1.)*pow(max(dot(r,normalize(vec3(-.35,.45,.85))),0.),40.)*shine*1.6;
+  if(G>1.5)col=vec3(1.,.6,.05);else if(K>4.5)col=G>.5?vec3(1.,.13,.08):col;else if(K>3.5)col=vec3(.95,.97,1.);
+  gl_FragColor=vec4(col,1.);
+}`;
+const PAINT=[.93,.945,.96];
+let model=null,roll=0;
+async function loadCar(){
+  try{
+    const r=await fetch("/car");if(!r.ok)return;
+    const data=await r.arrayBuffer(),head=new DataView(data);if(head.getUint32(0)!==0x43415231)return;
+    const nv=head.getUint32(4,true),ni=head.getUint32(8,true),hub=new Float32Array(data.slice(12,60)),canvas=document.createElement("canvas"),gl=canvas.getContext("webgl",{antialias:true});
+    if(!gl||(nv>65535&&!gl.getExtension("OES_element_index_uint")))return;
+    for(let i=0;i<12;i+=3)hub[i]-=2.34;
+    const prog=gl.createProgram();
+    for(const[type,text]of[[gl.VERTEX_SHADER,VS],[gl.FRAGMENT_SHADER,FS]]){const s=gl.createShader(type);gl.shaderSource(s,text);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));gl.attachShader(prog,s)}
+    gl.linkProgram(prog);gl.useProgram(prog);
+    gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ARRAY_BUFFER,new Uint8Array(data,60,nv*16),gl.STATIC_DRAW);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,gl.createBuffer());gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint8Array(data,60+nv*16),gl.STATIC_DRAW);
+    for(const[name,size,type,norm,at]of[["p",3,gl.SHORT,true,0],["wk",2,gl.UNSIGNED_BYTE,false,6],["n",3,gl.BYTE,true,8],["c",3,gl.UNSIGNED_BYTE,true,12]]){const l=gl.getAttribLocation(prog,name);gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,size,type,norm,16,at)}
+    const u={};for(const k of["cam","look","box","put","turn","range","paint","lamps","roll"])u[k]=gl.getUniformLocation(prog,k);
+    gl.uniform3fv(gl.getUniformLocation(prog,"hub"),hub);gl.enable(gl.DEPTH_TEST);
+    canvas.addEventListener("webglcontextlost",()=>{model=null});
+    model={gl,canvas,u,ni,type:nv>65535?gl.UNSIGNED_INT:gl.UNSIGNED_SHORT};
+  }catch(e){console.warn("car model",e)}
+}
+function drawModel(d,lat,angle,now){
+  const{gl,canvas,u}=model,k=mapbox?SMALL:1,mid=d+LEN/2,c=Math.cos(angle),s=Math.sin(angle),place=(a,b,h)=>[mid+(a*c-b*s)*k,lat+(a*s+b*c)*k,h*k];
+  let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9,near=1e9,away=0;
+  for(const a of[-2.5,2.5])for(const b of[-1.15,1.15])for(const h of[0,1.65]){const w=place(a,b,h),q=depth(w[0],w[1])-w[2]*SIN,p=pt(...w);near=Math.min(near,q);away=Math.max(away,q);x0=Math.min(x0,p[0]);x1=Math.max(x1,p[0]);y0=Math.min(y0,p[1]);y1=Math.max(y1,p[1])}
+  if(near<1||x1<0||x0>W||y1<0||y0>H)return near>=1;
+  // A soft shadow: a few rounded outlines on top of each other
+  for(let i=0;i<14;i++){const e=.3-.035*i,a=2.34+e,b=.94+e,r=.5;poly([[a-r,b],[a,b-r],[a,r-b],[a-r,-b],[r-a,-b],[-a,r-b],[-a,b-r],[r-a,b]].map(([m,n])=>pt(...place(m,n,0))),"rgba(0,0,0,.05)")}
+  const scale=Math.min(Math.min(devicePixelRatio||1,2)*1.25,1400/Math.max(x1-x0,y1-y0)),w=x1-x0,h=y1-y0,pw=Math.ceil(w*scale),ph=Math.ceil(h*scale);
+  if(canvas.width<pw||canvas.height<ph){canvas.width=Math.max(canvas.width,pw);canvas.height=Math.max(canvas.height,ph)}
+  gl.viewport(0,canvas.height-ph,pw,ph);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  const n=near*.9,f=away*1.1,on=Math.floor(now/380)%2,l=state.lamps||[0,0,0],steer=nose*.8;
+  gl.uniform4f(u.cam,YS,YC,SIN,COS);gl.uniform4f(u.look,LOOK,UP,BACK,k);gl.uniform4f(u.put,mid,lat,c,s);
+  gl.uniform4f(u.box,2*focal/w,2*(cx-x0)/w-1,-2*focal/h,1-2*(cy-y0)/h);gl.uniform2f(u.range,(f+n)/(f-n),-2*f*n/(f-n));
+  gl.uniform2f(u.turn,Math.cos(steer),Math.sin(steer));gl.uniform1f(u.roll,roll);gl.uniform3f(u.paint,...PAINT);gl.uniform3f(u.lamps,l[0],l[1]&on,l[2]&on);
+  gl.drawElements(gl.TRIANGLES,model.ni,model.type,0);
+  g.drawImage(canvas,0,0,pw,ph,x0,y0,w,h);return true;
+}
+
 function drawRoads(){
   if(!roads||!view||view[5]!==roads.id)return;
   const[x,y,b,,shift]=view,s=Math.sin(b),c=Math.cos(b),runs=[];
@@ -192,7 +260,7 @@ function step(now){
   const e=1-Math.exp(-dt/.15);
   cam.yaw+=turn((goal.yaw-cam.yaw)*DEG)/DEG*e;cam.pitch+=(goal.pitch-cam.pitch)*e;cam.zoom*=Math.pow(goal.zoom/cam.zoom,e);aim();
   for(const v of cars){v.d+=(v.to[0]-v.d)*k*.8;v.lat+=(v.to[1]-v.lat)*k*.8;v.angle+=turn(v.to[2]-v.angle)*k}
-  if(state)nose+=((state.nose||0)-nose)*k;
+  if(state){nose+=((state.nose||0)-nose)*k;roll=(roll+(state.speed||0)*(state.metric?.2778:.447)*dt/.373)%(2*Math.PI)}
 }
 
 function draw(now){
@@ -214,6 +282,7 @@ function draw(now){
   // The nearest to the camera last
   const away=v=>depth(v.d+LEN/2,v.lat);
   for(const v of [...cars,{d:-LEN,lat:0,ego:true,angle:nose}].sort((a,b)=>away(b)-away(a))){
+    if(v.ego&&model&&drawModel(v.d,v.lat,v.angle,now))continue;
     car(v.d,v.lat,v.ego?EGO:v.on?ONCOMING:BASE,v.on,v.angle);
     if(v.ego||away(v)<4)continue;
     const p=pt(v.d+LEN/2,v.lat,mapbox?1.5*SMALL:1.5);g.fillStyle=DOTS[v.kind];g.beginPath();g.arc(p[0],p[1],mapbox?Math.max(2,focal*.004/closer/cam.zoom):Math.max(2.5,focal*.006/Math.max(cam.zoom,1)),0,7);g.fill();
@@ -323,7 +392,7 @@ async function start(){
   let token=null;
   try{const c=await(await fetch("/config")).json();token=c.mapbox;trip=c.trip;TOKEN=token}catch(e){}
   mapbox=!!token;document.body.className=mapbox?"mapbox":"";
-  resize();connect();$("go").hidden=!mapbox||!!trip;
+  resize();connect();loadCar();$("go").hidden=!mapbox||!!trip;
   if(mapbox)openMapbox(token);
 }
 
@@ -389,7 +458,8 @@ function openPlan(){
   const find=el("input",{id:"find",type:"search",placeholder:"地址，或貼上 Google 地圖座標、連結",autocomplete:"off",enterKeyHint:"search"}),list=el("div");
   const recent=()=>list.replaceChildren(...saved().map(p=>el("button",{className:"row",onclick:()=>choosePlace(p.name,p.lon,p.lat)},el("b",{textContent:p.name}),el("small",{textContent:`${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}`}))));
   find.oninput=()=>{clearTimeout(typing);const q=find.value.trim();if(!q){recent();say("");return}typing=setTimeout(()=>search(q,list),450)};
-  $("sheet").replaceChildren(head("要去哪裡？"),find,el("div",{id:"say"}),list,el("button",{className:"pick",textContent:"在地圖上選",onclick:pickOnMap}));
+  $("sheet").replaceChildren(head("要去哪裡？"),find,el("div",{id:"say"}),list,el("button",{className:"pick",textContent:"在地圖上選",onclick:pickOnMap}),
+    el("div",{id:"credit",textContent:"3D 車：2022 Kia EV6，作者 tonielpro520（Sketchfab，CC BY 4.0），已簡化"}));
   recent();showPlan();lookAt([here()]);
 }
 // "25.0330, 121.5654", or a Google Maps address: the place itself (!3d!4d) before the middle of the screen (@)

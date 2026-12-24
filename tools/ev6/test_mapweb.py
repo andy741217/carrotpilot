@@ -26,7 +26,8 @@ class Sm(dict):
 
 
 def car_state():
-  return Obj(steeringAngleDeg=0.0, vEgo=10.0, vEgoCluster=10.2, vCruiseCluster=50.0, leftBlindspot=False, rightBlindspot=True)
+  return Obj(steeringAngleDeg=0.0, vEgo=10.0, vEgoCluster=10.2, vCruiseCluster=50.0, leftBlindspot=False, rightBlindspot=True,
+             brakePressed=False, aEgo=-1.0, leftBlinker=False, rightBlinker=True)
 
 
 class TestSnapshot(unittest.TestCase):
@@ -44,6 +45,7 @@ class TestSnapshot(unittest.TestCase):
     out = self.snapshot(Sm(carState=car_state()))
     self.assertEqual((out["speed"], out["set"], out["blind"], out["engaged"]), (37, 50, [0, 1], False))
     self.assertEqual(out["notes"], ["RADAR OFF", "NO GPS"])
+    self.assertEqual(out["lamps"], [1, 0, 1])
 
   def test_vehicles(self):
     errors = Obj(**dict.fromkeys(server.RADAR_ERRORS, False))
@@ -100,6 +102,13 @@ class TestServer(unittest.TestCase):
     self.assertEqual(self.get("/../server.py").status, 404)
     self.assertEqual(self.get("/", "example.com").status, 403)
     self.assertEqual(self.made, 0)  # looking at the page alone reads nothing from the car
+
+  def test_car_model(self):
+    data = self.get("/car").read()
+    vertices, indices = (int.from_bytes(data[i:i + 4], "little") for i in (4, 8))
+    self.assertEqual((data[:4], len(data)), (b"CAR1", 60 + 16 * vertices + 2 * indices))
+    with mock.patch.object(server, "CAR_FILE", self.token):
+      self.assertEqual(self.get("/car").status, 404)
 
   def test_mapbox_only_with_a_public_token(self):
     good = "pk." + "a1B-_." * 8
