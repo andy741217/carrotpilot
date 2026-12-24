@@ -227,5 +227,54 @@ class TestScene(unittest.TestCase):
     self.assertIsNone(scene.clip_curve([0, 0, 0], [0, 0, 0], 1.5, 100))
 
 
+class TestHeadings(unittest.TestCase):
+  """Everyone drives round the same left-hand circle of 20 m, or straight on."""
+  R = 20.0
+
+  def drive(self, places, seconds=4.0, v=5.0, radius=None, stop=None):
+    headings, out = scene.Headings(), None
+    for i in range(int(seconds * 20)):
+      out = headings.update([scene.Vehicle(d, lat, "front", on) for d, lat, on in places(i * 0.05)], v, v / radius if radius else 0.0, i * 0.05)
+    return [math.degrees(a) for a in out]
+
+  def on_circle(self, arc):
+    """A car that is `arc` radians ahead of our rear axle on the circle, as (d, lat)."""
+    return self.R * math.sin(arc) - scene.Headings.AXLE - scene.CAR_LENGTH / 2, self.R * (1 - math.cos(arc))
+
+  def test_round_the_bend(self):
+    arcs = (0.8, -0.8)
+    got = self.drive(lambda t: [(*self.on_circle(arc), False) for arc in arcs], radius=self.R)
+    for arc, angle in zip(arcs, got, strict=True):
+      self.assertAlmostEqual(angle, math.degrees(arc), delta=11)  # its way of the last metres lags a little
+
+  def test_straight_road(self):
+    got = self.drive(lambda t: [(20.0, 3.5 + 0.3 * math.sin(9 * t), False), (100 - 12 * t, 3.5, True), (-15.0, -3.5, False)])
+    for angle in got:
+      self.assertLess(abs(angle), 5)  # degrees, with a radar that sways 0.3 m
+
+  def test_new_car_follows_our_way_and_the_path(self):
+    headings = scene.Headings()
+    for i in range(80):
+      headings.update([], 5.0, 5.0 / self.R, i * 0.05)
+    d = np.arange(0.0, 40.0)
+    path = d, 60.0 - np.sqrt(60.0 ** 2 - d ** 2)
+    ahead = scene.Vehicle(20.0, 4.3, "front", False)
+    behind = scene.Vehicle(*self.on_circle(-0.6), "corner", False)
+    a, b = headings.update([ahead, behind], 5.0, 5.0 / self.R, 4.0, path)
+    self.assertAlmostEqual(math.degrees(a), 22, delta=4)
+    self.assertAlmostEqual(math.degrees(b), -34, delta=4)
+    short = tuple(c[:12] for c in path)
+    self.assertEqual(scene.Headings().update([ahead._replace(d=5.0)], 5.0, 0.0, 0.0, short), [0.0])
+
+  def test_waiting_car_keeps_its_direction(self):
+    # it drives 2 s, then stands on the left while the radar jitters
+    got = self.drive(lambda t: [(10 + 5 * min(t, 2.0) + 0.1 * math.sin(40 * t), 4 + 5 * min(t, 2.0), False)], v=0.0)
+    self.assertAlmostEqual(got[0], 45, delta=4)
+
+  def test_another_radar_does_not_turn_the_car(self):
+    got = self.drive(lambda t: [(20.0, 3.5 if t < 3.8 else 1.7, False)])
+    self.assertLess(abs(got[0]), 3)
+
+
 if __name__ == "__main__":
   unittest.main()

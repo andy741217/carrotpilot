@@ -18,12 +18,14 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from openpilot.selfdrive.car.moving import turn_rate
+from openpilot.selfdrive.car.moving import STEER_TO_CURVE, turn_rate
 
 PORT = 8099
 RATE = 20.0
 MAX_CLIENTS = 4
 SERVICES = ["carState", "modelV2", "radarTracks", "radarState", "gpsLocationSP", "selfdriveState"]
+WHEELBASE = 2.9
+MAX_NOSE = 0.35  # rad
 SHOW_STATIONARY = False  # radar returns that never moved: guard rails, signs, parked cars
 RADAR_ERRORS = ("canError", "radarFault", "wrongConfig", "radarUnavailableTemporary")
 PAGE = Path(__file__).with_name("index.html")
@@ -71,6 +73,7 @@ class Snapshot:
     self.loader = tiles.RoadLoader(Path(map_root) / "offline", log)
     self.placer = scene.RoadPlacer()
     self.filter = scene.VehicleFilter()
+    self.headings = scene.Headings()
     self.camera_to_bumper = camera_to_bumper
     self.metric = metric
     self.roads = None
@@ -108,7 +111,11 @@ class Snapshot:
     out["alert"] = [state.alertText1, state.alertText2] if state is not None and str(state.alertStatus) != "normal" else None
     out["blind"] = [int(cs.leftBlindspot), int(cs.rightBlindspot)]
 
-    lanes = None
+    # Our own nose points where the front wheels go, not while standing with the wheel turned
+    nose = math.atan(WHEELBASE * STEER_TO_CURVE * cs.steeringAngleDeg) * min(max(cs.vEgo, 0.0) / 2.0, 1.0)
+    out["nose"] = round(min(max(nose, -MAX_NOSE), MAX_NOSE), 3)
+
+    lanes = path = None
     if model is not None:
       seen = [line for line, prob in zip(model.laneLines, model.laneLineProbs, strict=False) if prob >= 0.5 and len(line.x)]
       near = scene.outer_lanes(seen)
@@ -116,6 +123,7 @@ class Snapshot:
       edges = [edge for edge, std in zip(model.roadEdges, model.roadEdgeStds, strict=False) if std < 1.0]
       out["lines"] = [[kind, curve] for kind, group in ((0, seen), (1, edges)) for curve in map(self.curve, group) if curve]
       out["path"] = self.curve(model.position)
+      path = scene.clip_curve(model.position.x, model.position.y, self.camera_to_bumper, 100.0)
 
     if radar is not None and any(getattr(radar.errors, key) for key in RADAR_ERRORS):
       radar = None
@@ -130,8 +138,10 @@ class Snapshot:
       leads = [(lead.dRel, lead.yRel) for lead in (rs.leadOne, rs.leadTwo) if lead.present and (lead.radar or lead.modelProb > 0.5)]
       if len(leads) == 2 and abs(leads[0][0] - leads[1][0]) < 3.0:
         leads.pop()
-    vehicles, returns = self.filter.update(points, leads, cs.vEgo, age("radarTracks"), now, turn_rate(cs.vEgo, cs.steeringAngleDeg))
-    out["vehicles"] = [[round(v.d, 1), round(v.lat, 2), v.kind, int(v.oncoming)] for v in vehicles]
+    turn = turn_rate(cs.vEgo, cs.steeringAngleDeg)
+    vehicles, returns = self.filter.update(points, leads, cs.vEgo, age("radarTracks"), now, turn)
+    angles = self.headings.update(vehicles, cs.vEgo, turn, now, path)
+    out["vehicles"] = [[round(v.d, 1), round(v.lat, 2), v.kind, int(v.oncoming), round(a, 3)] for v, a in zip(vehicles, angles, strict=True)]
     out["returns"] = [rounded(r, 1) for r in returns] if SHOW_STATIONARY else []
 
     gps = fresh("gpsLocationSP")

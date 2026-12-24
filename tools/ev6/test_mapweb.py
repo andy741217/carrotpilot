@@ -50,7 +50,7 @@ class TestSnapshot(unittest.TestCase):
               Obj(radarSource="frontRadar", trackId=2, dRel=float("nan"), yRel=0, vRel=0, trackState=0),
               Obj(radarSource="frontRadar", trackId=3, dRel=30.0, yRel=6.0, vRel=-10.0, trackState=0)]
     out = self.snapshot(Sm(carState=car_state(), radarTracks=Obj(errors=errors, points=points[:1], displayPoints=points)))
-    self.assertEqual(out["vehicles"], [[20.0, 0.1, "front", 0]])
+    self.assertEqual(out["vehicles"], [[20.0, 0.1, "front", 0, 0.0]])
     self.assertEqual(out["returns"], [])  # the stationary one is not sent
 
 

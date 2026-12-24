@@ -49,7 +49,7 @@ const EGO={...BASE,side:"#b0b8c2",rear:"#cdd3db",top:"#fafcff",roof:"#e8edf3"};
 const ONCOMING={...BASE,side:"#546c92",rear:"#6882aa",top:"#92b0dc",roof:"#7a96c0"};
 const TAIL="#e23a34",HEAD="#f5f5e1";
 const DOTS={front:"#56b4e9",corner:"#e69f00",lead:"#46d670"};
-let W=0,H=0,focal=1,cx=0,cy=0,state=null,received=0,roads=null,pending=null,view=null,target=null,cars=[],last=0;
+let W=0,H=0,focal=1,cx=0,cy=0,state=null,received=0,roads=null,pending=null,view=null,target=null,cars=[],last=0,nose=0;
 
 function resize(){
   const r=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;canvas.width=W*r;canvas.height=H*r;g.setTransform(r,0,0,r,0,0);
@@ -76,12 +76,13 @@ function pt(d,lat,h=0){const u=d-LOOK,x=u*YC+lat*YS-BACK,z=UP-h,q=Math.max(x*COS
 function poly(points,fill){g.beginPath();for(let i=0;i<points.length;i++)i?g.lineTo(points[i][0],points[i][1]):g.moveTo(points[i][0],points[i][1]);g.closePath();g.fillStyle=fill;g.fill()}
 
 // A box and a cabin on top of it. Every face lists its corners counterclockwise as seen from outside, which hides those facing away
-function car(d,lat,s,flip){
+// angle: how far it is turned to the left, about its middle
+function car(d,lat,s,flip,angle=0){
   const half=WID/2,sill=.25,belt=.92,low=belt*.85,roof=1.48,cab=flip?[1,1.85,3.45,4.05]:[.55,1.15,2.75,3.6],inner=half*.82,d1=d+LEN,[c0,c1,c2,c3]=cab.map(c=>d+c);
-  const k=mapbox?SMALL:1,mid=d+LEN/2,L=lat+half,R=lat-half,l=lat+inner,r=lat-inner;
+  const k=mapbox?SMALL:1,ks=k*Math.sin(angle),kc=k*Math.cos(angle),mid=d+LEN/2,L=lat+half,R=lat-half,l=lat+inner,r=lat-inner;
   if(depth(mid,lat)<4)return;
   const f=(color,...p)=>{
-    const q=p.map(([a,b,h=0])=>pt(mid+(a-mid)*k,lat+(b-lat)*k,h*k));
+    const q=p.map(([a,b,h=0])=>pt(mid+(a-mid)*kc-(b-lat)*ks,lat+(a-mid)*ks+(b-lat)*kc,h*k));
     let area=0;q.forEach((a,i)=>{const b=q[(i+1)%q.length];area+=a[0]*b[1]-b[0]*a[1]});
     if(area<0)poly(q,color);
     return area<0;
@@ -142,7 +143,8 @@ function step(now){
   if(auto&&touched&&!fingers.size&&now-touched>BACK_AFTER){Object.assign(goal,VIEWS[preset],preset==="wide"?{zoom:wideZoom()}:{});touched=0}
   const e=1-Math.exp(-dt/.15);
   cam.yaw+=turn((goal.yaw-cam.yaw)*DEG)/DEG*e;cam.pitch+=(goal.pitch-cam.pitch)*e;cam.zoom*=Math.pow(goal.zoom/cam.zoom,e);aim();
-  for(const v of cars){v.d+=(v.to[0]-v.d)*k*.8;v.lat+=(v.to[1]-v.lat)*k*.8}
+  for(const v of cars){v.d+=(v.to[0]-v.d)*k*.8;v.lat+=(v.to[1]-v.lat)*k*.8;v.angle+=turn(v.to[2]-v.angle)*k}
+  if(state)nose+=((state.nose||0)-nose)*k;
 }
 
 function draw(now){
@@ -160,8 +162,8 @@ function draw(now){
   for(const[d,lat]of state.returns){const p=pt(d,lat);g.beginPath();g.arc(p[0],p[1],2.5,0,7);g.fill()}
   // The nearest to the camera last
   const far=v=>depth(v.d+LEN/2,v.lat);
-  for(const v of [...cars,{d:-LEN,lat:0,ego:true}].sort((a,b)=>far(b)-far(a))){
-    car(v.d,v.lat,v.ego?EGO:v.on?ONCOMING:BASE,v.on);
+  for(const v of [...cars,{d:-LEN,lat:0,ego:true,angle:nose}].sort((a,b)=>far(b)-far(a))){
+    car(v.d,v.lat,v.ego?EGO:v.on?ONCOMING:BASE,v.on,v.angle);
     if(v.ego||far(v)<4)continue;
     const p=pt(v.d+LEN/2,v.lat,mapbox?1.5*SMALL:1.5);g.fillStyle=DOTS[v.kind];g.beginPath();g.arc(p[0],p[1],mapbox?Math.max(2,focal*.004/closer/cam.zoom):Math.max(2.5,focal*.006/Math.max(cam.zoom,1)),0,7);g.fill();
   }
@@ -176,9 +178,9 @@ function accept(m){
   }
   target=pose;
   const left=cars,next=[];
-  for(const[d,lat,kind,on]of m.vehicles){
+  for(const[d,lat,kind,on,angle=0]of m.vehicles){
     let best=-1,gap=4;left.forEach((v,i)=>{const e=Math.abs(v.to[0]-d)+2*Math.abs(v.to[1]-lat);if(v.on===on&&e<gap){gap=e;best=i}});
-    const v=best<0?{d,lat}:left.splice(best,1)[0];v.to=[d,lat];v.kind=kind;v.on=on;next.push(v);
+    const v=best<0?{d,lat,angle}:left.splice(best,1)[0];v.to=[d,lat,angle];v.kind=kind;v.on=on;next.push(v);
   }
   cars=next;
   $("speed").textContent=m.live?m.speed:"--";$("unit").textContent=m.metric?"km/h":"mph";

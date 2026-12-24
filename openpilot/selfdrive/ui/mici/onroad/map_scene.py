@@ -86,6 +86,125 @@ class VehicleFilter:
     return sorted(vehicles, key=lambda v: -v.d), returns
 
 
+def wrap(angle) -> float:
+  return math.remainder(angle, 2 * math.pi)
+
+
+class Headings:
+  """Which way every vehicle points, from the way it has come. The radar only reports positions.
+
+  Positions are kept on the ground, by adding up our own driving, so a car that waits keeps its direction while we turn. Until a car has
+  driven far enough it follows the road: where we have been ourselves behind us, the planned path ahead.
+  """
+  AXLE = 3.75       # m from the front bumper back to the rear axle, which moves straight ahead
+  WAY = 3.0         # m a car has to drive before its own way counts
+  SPAN = 0.6        # s of its way that count at least
+  JUMP = 3.0        # m between two updates, more is another car
+  STEP = 0.6        # m more than usual between two updates: another radar or another spot on the car, its way starts anew
+  FORGET = 0.5      # s
+  ROUGH = 0.35      # m the way may scatter to the sides
+  SETTLE = 0.25     # s
+  CALM = math.radians(10)  # smaller angles to the road are mostly noise and are shown reduced
+  SLOW = 0.8        # s, while it only follows the road
+  PLAN = 25.0       # m the planned path has to be long
+  TRAIL = 80.0      # m of our own way
+
+  def __init__(self):
+    self.x = self.y = self.yaw = 0.0
+    self.last = None
+    self.trail = []   # (x, y, yaw) of our rear axle, every half metre
+    self.tracks = []  # dicts: way [(t, x, y)], yaw (or None), shown
+
+  def update(self, vehicles, v_ego, turn, now, path=None):
+    """path: forward and left arrays. Returns for each vehicle its angle to our direction, to the left, as it has to be drawn: an oncoming
+    car is drawn the other way round already, so on a straight road the angle is 0 for all of them."""
+    dt = 0.0 if self.last is None else now - self.last
+    if not 0.0 <= dt < 0.5:
+      self.trail, self.tracks, dt = [], [], 0.0
+    self.last = now
+    middle = self.yaw + turn * dt / 2
+    self.x += v_ego * dt * math.cos(middle)
+    self.y += v_ego * dt * math.sin(middle)
+    self.yaw += turn * dt
+    if not self.trail or math.hypot(self.x - self.trail[-1][0], self.y - self.trail[-1][1]) > 0.5:
+      self.trail = [*self.trail[-int(self.TRAIL * 2):], (self.x, self.y, self.yaw)]
+    self.tracks = [track for track in self.tracks if now - track["way"][-1][0] < self.FORGET]
+
+    s, c = math.sin(self.yaw), math.cos(self.yaw)
+    places = []
+    for v in vehicles:
+      f = v.d + CAR_LENGTH / 2 + self.AXLE
+      places.append((self.x + f * c - v.lat * s, self.y + f * s + v.lat * c))
+    pairs = sorted((math.hypot(x - track["way"][-1][1], y - track["way"][-1][2]), i, j)
+                   for i, (x, y) in enumerate(places) for j, track in enumerate(self.tracks))
+    match, taken = {}, set()
+    for gap, i, j in pairs:
+      if gap < self.JUMP and i not in match and j not in taken:
+        match[i] = self.tracks[j]
+        taken.add(j)
+
+    angles = []
+    for i, (v, (x, y)) in enumerate(zip(vehicles, places, strict=True)):
+      track = match.get(i)
+      if track is None:
+        track = {"way": [], "yaw": None, "shown": None, "doubt": None}
+        self.tracks.append(track)
+      way = track["way"]
+      if len(way) > 1:
+        usual = math.hypot(way[-1][1] - way[0][1], way[-1][2] - way[0][2]) / (len(way) - 1)
+        if math.hypot(x - way[-1][1], y - way[-1][2]) > usual + self.STEP:
+          way.clear()
+          track["doubt"] = now
+      way.append((now, x, y))
+      measured = self._direction(track["way"], now)
+      if measured is not None:
+        track["yaw"], track["doubt"] = measured, None
+      elif track["doubt"] is not None and now - track["doubt"] > 0.5 and math.hypot(x - way[0][1], y - way[0][2]) < now - track["doubt"]:
+        track["yaw"], track["doubt"] = None, None  # what is there now stands still: not the car that drove here
+      yaw = self._road(v, x, y, path) + (math.pi if v.oncoming else 0.0)
+      if track["yaw"] is not None:
+        off = wrap(track["yaw"] - yaw)
+        yaw += off * min(abs(off) / self.CALM, 1.0)
+      if track["shown"] is None or abs(wrap(yaw - track["shown"])) > math.radians(120):  # no car turns round on the spot
+        track["shown"] = yaw
+      track["shown"] += wrap(yaw - track["shown"]) * (1 - math.exp(-dt / (self.SLOW if track["yaw"] is None else self.SETTLE)))
+      angles.append(wrap(track["shown"] - self.yaw - (math.pi if v.oncoming else 0.0)))
+    return angles
+
+  def _direction(self, way, now):
+    """Line through the last few metres, None when the car has not driven that far or the radar jumps about on it."""
+    x, y = way[-1][1:]
+    start = next((i for i in range(len(way) - 1, -1, -1)
+                  if now - way[i][0] >= self.SPAN and math.hypot(x - way[i][1], y - way[i][2]) >= self.WAY), None)
+    if start is None:
+      return None
+    del way[:start]
+    points = np.array(way)[:, 1:]
+    points = points - points.mean(axis=0)
+    _, size, axes = np.linalg.svd(points, full_matrices=False)
+    if size[1] > self.ROUGH * math.sqrt(len(points)):
+      return None
+    dx, dy = axes[0]
+    if dx * (x - way[0][1]) + dy * (y - way[0][2]) < 0:
+      dx, dy = -dx, -dy
+    return math.atan2(dy, dx)
+
+  def _road(self, v, x, y, path):
+    if v.d + CAR_LENGTH / 2 < 0:
+      gap, yaw = min((math.hypot(x - a, y - b), yaw) for a, b, yaw in self.trail)
+      return yaw if gap < 6.0 else self.yaw
+    if path is not None and path[0][-1] > self.PLAN:
+      # Only beside the path, and not where it ends or turns sharply: at walking pace the plan is short and swings about
+      d, lat = path
+      at = v.d + CAR_LENGTH / 2
+      if at + 3.0 < d[-1]:
+        a, b, c = np.interp((max(at - 3.0, 0.0), at, at + 3.0), d, lat)
+        angle = math.atan2(c - a, at + 3.0 - max(at - 3.0, 0.0))
+        if abs(angle) < math.radians(50) and abs(v.lat - b) * math.cos(angle) < 5.0:
+          return self.yaw + angle
+    return self.yaw
+
+
 def road_pose(gps, age):
   """(lat, lon, bearing) now, or None when the fix is too poor to place roads."""
   if not gps.hasFix or not (math.isfinite(gps.latitude) and math.isfinite(gps.longitude) and math.isfinite(gps.bearingDeg)):
