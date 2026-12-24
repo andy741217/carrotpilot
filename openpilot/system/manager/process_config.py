@@ -11,10 +11,13 @@ from openpilot.common.hardware.hw import Paths
 
 from openpilot.sunnypilot.mapd.mapd_manager import MAPD_PATH
 
+from openpilot.selfdrive.modeld.helpers import parallax_selected
 from openpilot.sunnypilot.models.helpers import get_active_model_runner
 from openpilot.sunnypilot.sunnylink.utils import sunnylink_need_register, sunnylink_ready, use_sunnylink_uploader
 
 WEBCAM = os.getenv("USE_WEBCAM") is not None
+
+parallax_choice: list[bool | None] = [None]
 
 def driverview(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started or params.get_bool("IsDriverViewEnabled")
@@ -68,8 +71,23 @@ def only_onroad(started: bool, params: Params, CP: car.CarParams) -> bool:
 def navigation(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and params.get_bool("NavigationEnabled")
 
+def parallax(started: bool, params: Params) -> bool:
+  """Parallax drives, not the model of the model manager. Decided while the car is off, so nothing changes the model on the road."""
+  if not started or parallax_choice[0] is None:
+    parallax_choice[0] = parallax_selected(params)
+  return parallax_choice[0]
+
+def parallax_download(started: bool, params: Params, CP: car.CarParams) -> bool:
+  try:
+    return not started and not PC and params.get_bool("ParallaxModel")
+  except Exception:  # params library from before the setting existed
+    return False
+
+def route_map(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # the map input of the Parallax head, while there is a route
+  return navigation(started, params, CP) or (parallax(started, params) and route(started, params, CP))
+
 def route(started: bool, params: Params, CP: car.CarParams) -> bool:
-  # a route from the phone page needs only navd, not the map picture that no model reads yet
   return started and (params.get_bool("NavigationEnabled") or os.path.exists(params.get_param_path("NavDestination")))
 
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
@@ -102,11 +120,11 @@ def use_sunnylink_uploader_shim(started, params, CP: car.CarParams) -> bool:
 
 def is_tinygrad_model(started, params, CP: car.CarParams) -> bool:
   """Check if the active model runner is tinygrad."""
-  return bool(get_active_model_runner(params, not started) == custom.ModelManagerSP.Runner.tinygrad)
+  return bool(get_active_model_runner(params, not started) == custom.ModelManagerSP.Runner.tinygrad) and not parallax(started, params)
 
 def is_stock_model(started, params, CP: car.CarParams) -> bool:
   """Check if the active model runner is stock."""
-  return bool(get_active_model_runner(params, not started) == custom.ModelManagerSP.Runner.stock)
+  return bool(get_active_model_runner(params, not started) == custom.ModelManagerSP.Runner.stock) or parallax(started, params)
 
 def mapd_ready(started: bool, params: Params, CP: car.CarParams) -> bool:
   return bool(os.path.exists(Paths.mapd_root()))
@@ -144,7 +162,8 @@ procs = [
 
   PythonProcess("modeld", "openpilot.selfdrive.modeld.modeld", and_(only_onroad, is_stock_model)),
   PythonProcess("navd", "openpilot.selfdrive.navigation.navd", route),
-  PythonProcess("mapsd", "openpilot.selfdrive.navigation.mapsd", navigation),
+  PythonProcess("mapsd", "openpilot.selfdrive.navigation.mapsd", route_map),
+  PythonProcess("parallax_download", "openpilot.selfdrive.modeld.parallax.download", parallax_download),
   PythonProcess("dmonitoringmodeld", "openpilot.selfdrive.modeld.dmonitoringmodeld", driverview, enabled=(WEBCAM or not PC)),
 
   PythonProcess("sensord", "openpilot.system.sensord.sensord", only_onroad, enabled=not PC),

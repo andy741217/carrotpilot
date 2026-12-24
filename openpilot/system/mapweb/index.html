@@ -27,7 +27,7 @@ html,body{margin:0;height:100%;background:#0e1115;overflow:hidden;color:#fff;fon
 .mapbox #full,.mapbox #views{bottom:calc(38px + env(safe-area-inset-bottom))}
 #alert{position:fixed;left:50%;bottom:calc(92px + env(safe-area-inset-bottom));transform:translateX(-50%);max-width:70%;background:#b3261e;border-radius:12px;padding:10px 18px;text-align:center;font-weight:700;font-size:20px}
 #alert small{display:block;font-weight:500;font-size:15px}
-#cover{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0e1115e0;font-size:22px;text-align:center;padding:24px}
+#cover{white-space:pre-line;position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#0e1115e0;font-size:22px;text-align:center;padding:24px}
 #go{position:fixed;right:calc(14px + env(safe-area-inset-right));bottom:calc(92px + env(safe-area-inset-bottom));height:52px;border:0;border-radius:26px;background:#2f7bf6;color:#fff;font-size:17px;font-weight:700;padding:0 22px;box-shadow:0 2px 10px #0008}
 #turn{position:fixed;right:calc(12px + env(safe-area-inset-right));top:calc(10px + env(safe-area-inset-top));width:min(100vw - 196px,330px);box-sizing:border-box;background:#1457c8;border-radius:14px;padding:10px 14px;display:flex;align-items:center;gap:12px;pointer-events:none}
 #turn svg{width:40px;height:40px;flex:none;margin-left:-4px}#turn b{display:block;font-size:26px;line-height:1.1;font-variant-numeric:tabular-nums}
@@ -273,7 +273,7 @@ function draw(now){
   if(plan&&map){g.clearRect(0,0,W,H);$("cover").hidden=true;return}
   const stale=now-received>1500,cover=$("cover");
   cover.hidden=!!state&&state.live&&!stale;
-  if(!cover.hidden)cover.textContent=!state||stale?"連線中斷，重新連線中…":"等待車輛啟動";
+  if(!cover.hidden)cover.textContent=!state||stale?"連線中斷，重新連線中…":"等待車輛啟動"+(state.model?`\nParallax：${state.model}`:"");
   if(map)g.clearRect(0,0,W,H);else{g.fillStyle="#0e1115";g.fillRect(0,0,W,H)}
   if(!state||!state.live||stale)return;
   if(!mapbox)drawRoads();else if(map&&view&&view[5]==="geo")moveMap();
@@ -403,7 +403,7 @@ async function start(){
 
 // ---- Navigation: this page finds the way with Mapbox, the device follows it ----
 const NOTHING={type:"FeatureCollection",features:[]},API="https://api.mapbox.com/",MODES=["只顯示","減速","減速＋轉彎"];
-const EXPLAIN=["只在手機顯示路線，車子照平常開。","轉彎、圓環和目的地前會先慢下來。到了要停，請打右方向燈並自己靠邊。踩油門可以蓋過。","會先慢下來；到路口時，你打了同方向的方向燈才會請模型轉彎。請手扶方向盤，注意對向車、機車和行人。到目的地要停，請打右方向燈並自己靠邊。"];
+const EXPLAIN=["只在手機顯示路線，車子照平常開。","轉彎、圓環和目的地前會先慢下來。到了要停，請打右方向燈並自己靠邊。踩油門可以蓋過。","會先慢下來。用 Parallax 時，模型會看著路線直走和轉彎，沒打方向燈也可能自己轉；用其他模型時，你打了同方向的方向燈才會請它轉。請手扶方向盤，注意對向車、機車和行人。到目的地要停，請打右方向燈並自己靠邊。"];
 const ARROWS={straight:"M24 42V8M13 19 24 8 35 19","slight left":"M30 42V26L14 10M14 23V10H27","slight right":"M18 42V26L34 10M34 23V10H21",
   left:"M35 42V20H10M21 9 10 20 21 31",right:"M13 42V20H38M27 9 38 20 27 31","sharp left":"M34 42V10L12 30M12 16V30H26","sharp right":"M14 42V10L36 30M36 16V30H22",
   uturn:"M34 42V18A10 10 0 0 0 14 18V34M5 25 14 34 23 25",round:"M24 44V34M24 34A11 11 0 1 1 35 23M29 17 35 23 41 17",arrive:"M24 42S38 27 38 18A14 14 0 0 0 10 18C10 27 24 42 24 42ZM24 18V18.1"};
@@ -446,7 +446,8 @@ function guide(m){
   b.textContent=far(d);span.textContent=words;
   const hand=/left/.test(side)?"左":/right/.test(side)?"右":"",turns=["turn","end of road","continue"].includes(type)&&hand&&!/slight/.test(side);
   const near=trip.assist>0&&type==="arrive"&&d<200&&d>-30;
-  em.hidden=!(trip.assist===2&&turns&&d<200||near);em.textContent=near?"要停請打右方向燈，自己靠邊":`要轉請打${hand}方向燈`;
+  const blindfold=trip.assist===2&&m.sees===0;
+  em.hidden=!(blindfold||trip.assist===2&&turns&&d<200||near);em.textContent=blindfold?"模型現在看不到路線，請自己開":near?"要停請打右方向燈，自己靠邊":m.sees?`模型會照路線轉，請打${hand}方向燈`:`要轉請打${hand}方向燈`;
   const eta=new Date(Date.now()+time*1000);
   $("trip").querySelector("b").textContent=long(time);
   $("trip").querySelector("span").textContent=`${far(left)}　${eta.getHours()}:${String(eta.getMinutes()).padStart(2,"0")} 到`;
@@ -548,7 +549,7 @@ function showRoutes(){
   showPlan();lookAt(routes.flatMap(r=>r.geometry.coordinates));
 }
 async function begin(){
-  const{routes,on,name,lon,lat,keep}=plan,steps=routes[on].legs[0].steps.map(s=>({distance:s.distance,duration:s.duration,geometry:{coordinates:s.geometry.coordinates},bannerInstructions:s.bannerInstructions||[]}));
+  const{routes,on,name,lon,lat,keep}=plan,steps=routes[on].legs[0].steps.map(s=>({distance:s.distance,duration:s.duration,geometry:{coordinates:s.geometry.coordinates},bannerInstructions:s.bannerInstructions||[],maneuver:{type:s.maneuver.type,modifier:s.maneuver.modifier||""}}));
   try{
     const t=(await post("/route",{name,longitude:lon,latitude:lat,assist:mode,steps})).trip;
     // Only places that the driver gave: Mapbox lets nobody keep what its search finds

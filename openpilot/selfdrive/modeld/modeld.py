@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# ruff: noqa: B023  (in_gpu_wait runs within its own frame only)
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, cast
 import base64
@@ -45,8 +46,14 @@ from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, 
 from openpilot.selfdrive.modeld.parse_model_outputs import Parser
 from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_driving_model_data, fill_pose_msg, PublishState
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
+from openpilot.selfdrive.modeld.lane_assist import LaneAssist, Switch as LaneAssistSwitch
+from openpilot.selfdrive.modeld.parallax.audio import AudioBuffer
+from openpilot.selfdrive.modeld.parallax.live import NavReader, lane_assist_step, parallax_begin, parallax_output, parallax_step, prepare_side, replay_graph
+from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
+from openpilot.selfdrive.modeld.parallax.vision.taps import STOCK, WIDTH
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
 from openpilot.sunnypilot.livedelay.helpers import get_lat_delay
+from openpilot.sunnypilot.modeld_v2.camera_offset_helper import CameraOffsetHelper
 from openpilot.sunnypilot.modeld_v2.modeld_base import ModelStateBase
 from openpilot.sunnypilot.selfdrive.controls.lib.relc import RoadEdgeLaneChangeController
 
@@ -56,6 +63,7 @@ LAT_SMOOTH_SECONDS = 0.0
 LONG_SMOOTH_SECONDS = 0.3
 MIN_LAT_CONTROL_SPEED = 0.3
 BIG_MODEL_TIMEOUT = 60
+NOT_FINITE_RETRIES = 1  # the frame is run again on the big model, about one frame late, before the fallback to the small model
 
 
 def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
@@ -158,7 +166,9 @@ class ModelState(ModelStateBase):
 
   def __init__(self, cam_w: int, cam_h: int, chestnut: bool):
     ModelStateBase.__init__(self)
-    jits = load_oob(modeld_pkl_path(chestnut), chestnut)
+    replay = replay_graph() if chestnut else None
+    self.parallax_row = None
+    jits, self.parallax_runner = replay if replay is not None else (load_oob(modeld_pkl_path(chestnut), chestnut), None)
     self.model_device = jits['input_specs']['new_img'][2]
     self.input_shapes = {name: (shape, np.dtype(dtype)) for name, (shape, dtype, _) in jits['input_specs'].items()}
     self.state_pairs = {name: f'next_{name}' for name in self.input_shapes if f'next_{name}' in jits['metadata']['output_shapes']}
@@ -218,18 +228,30 @@ class ModelState(ModelStateBase):
     self.npy['traffic_convention'][:] = inputs['traffic_convention']
     self.npy['action_t'][:] = inputs['action_t']
 
-    self.copy_inputs()
-    self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
-    self.run_model(output_buffers=self.outputs, **self.input_queues)
-    if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
-      raise RuntimeError(f"chestnut failed with {err}")
-    if after_enqueue is not None:
-      after_enqueue()
-    model_output = self.copy_outputs().numpy()[0]
-    if self.chestnut and not np.all(np.isfinite(model_output)):
+    for attempt in range(NOT_FINITE_RETRIES + 1):
+      self.copy_inputs()
+      self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
+      self.run_model(output_buffers=self.outputs, **self.input_queues)
+      if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
+        raise RuntimeError(f"chestnut failed with {err}")
+      if after_enqueue is not None and attempt == 0:
+        after_enqueue()
+      model_output = self.copy_outputs().numpy()[0]
+      if not self.chestnut or np.all(np.isfinite(model_output[:STOCK])):
+        break
+      # the queues are swapped only after a good run, so the next attempt starts from the same state
+      cloudlog.error(f"big model output not finite, attempt {attempt + 1}")
+    else:
       raise RuntimeError("model output not finite")
     for name, next_name in self.state_pairs.items():
       self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
+    return self._decode_output(model_output)
+
+  def _decode_output(self, model_output: np.ndarray) -> dict[str, np.ndarray]:
+    # the head reads the raw row, the parser changes its views in place
+    self.parallax_row = model_output.copy() if self.parallax_runner is not None and model_output.shape == (WIDTH,) else None
+    if self.parallax_runner is not None:
+      model_output = model_output[:STOCK]
     outputs_dict = self.parser.parse_outputs(self.slice_outputs(model_output, self.output_slices))
 
     if SEND_RAW_PRED:
@@ -242,9 +264,16 @@ class ModelState(ModelStateBase):
     dims = {'desire_pulse': ModelConstants.DESIRE_LEN, 'traffic_convention': 2, 'action_t': 2}
     self.run(dummy_frames, dict.fromkeys(self.vision_input_names, eye), {k: np.zeros(v, dtype=np.float32) for k, v in dims.items()})
     self.packed_input[:] = 0
+    self.reset_parallax()
     for key in self.state_pairs:
       self.input_queues[key].assign(0).realize()
     self.prev_desire[:] = 0
+
+  def reset_parallax(self) -> None:
+    # the head's own memory only. Big keeps its recurrent state, like the drives the head was trained on
+    self.parallax_row = None
+    if self.parallax_runner is not None:
+      self.parallax_runner.reset()
 
 
 def main(demo=False):
@@ -325,7 +354,7 @@ def main(demo=False):
   pub_socks = ["modelV2", "drivingModelData", "cameraOdometry", "modelDataV2SP"] + (["chestnutGpuState"] if CHESTNUT else [])
   pm = PubMaster(pub_socks)
   sm = SubMaster(["deviceState", "carState", "narrowRoadCameraState", "extrinsicsCalibration", "driverMonitoringState",
-                  "carControl", "controlsState", "lateralDelay", "navInstruction"])
+                  "carControl", "controlsState", "lateralDelay", "navInstruction"], frequency=ModelConstants.MODEL_RUN_FREQ)
 
   publish_state = PublishState()
   params = Params()
@@ -357,6 +386,17 @@ def main(demo=False):
 
   DH = DesireHelper()
   RELC = RoadEdgeLaneChangeController()
+  camera_offset = CameraOffsetHelper()
+
+  side_strips = None  # side-view strips of the wide camera for the head
+  lane_assist = LaneAssist()
+  lane_switch = LaneAssistSwitch(params)
+  lane_x = np.array(ModelConstants.X_IDXS)
+  nav_reader = NavReader() if model.parallax_runner is not None else None
+  # the head hears the last 1.6 s of the microphone; every message is kept, so the sockets are not conflated
+  audio_sock = messaging.sub_sock('rawAudioData', conflate=False) if model.parallax_runner is not None else None
+  alert_sock = messaging.sub_sock('selfdriveState', conflate=False) if model.parallax_runner is not None else None
+  audio_buffer = AudioBuffer()
 
   while True:
     # Keep receiving frames until we are at least 1 frame ahead of previous extra frame
@@ -392,7 +432,17 @@ def main(demo=False):
       meta_extra = meta_main
 
     sm.update(0)
+    runner = model.parallax_runner
+    # audio up to the moment the frame's car state is read, as in training
+    audio_msgs, audio_t_read = None, time.monotonic_ns()
+    if audio_sock is not None and alert_sock is not None:
+      try:
+        audio_msgs = (messaging.drain_sock(audio_sock), messaging.drain_sock(alert_sock))
+      except Exception:
+        pass
     desire = DH.desire
+    if runner is not None and desire in (log.Desire.turnLeft, log.Desire.turnRight):
+      desire = log.Desire.none  # the head reads the blinkers and the route itself. As in its training, Big is asked for lane changes only
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["narrowRoadCameraState"].frameId
     v_ego = max(sm["carState"].vEgo, 0.)
@@ -407,6 +457,10 @@ def main(demo=False):
       extra_intrinsics = dc.wide_road.intrinsics if has_wide_camera else dc.narrow_road.intrinsics
       model_transform_extra = get_warp_matrix(device_from_calib_euler, extra_intrinsics, True).astype(np.float32)
       extrinsics_calibration_seen = True
+      camera_offset.load_offset(params)
+      model_transform_main, model_transform_extra = camera_offset.update(model_transform_main, model_transform_extra, sm, main_wide_camera)
+      if has_wide_camera and side_strips is None:
+        side_strips = SideStrips(dc.wide_road.intrinsics)
 
     traffic_convention = np.zeros(2)
     traffic_convention[int(is_rhd)] = 1
@@ -437,11 +491,45 @@ def main(demo=False):
       'action_t': np.array([lat_action_t, long_action_t], dtype=np.float32),
     }
 
+    cameras_match = use_extra_client and abs(meta_main.timestamp_sof - meta_extra.timestamp_sof) <= 10_000_000
+    parallax_valid = False
+    if runner is not None:
+      runner.context.rhd = is_rhd
+      runner.nav = nav_reader.update(sm, time.monotonic()) if nav_reader is not None else None
+      parallax_valid = (cameras_match and extrinsics_calibration_seen and sm.all_checks(['carState', 'controlsState'])
+                        and math.isfinite(sm['controlsState'].curvature) and math.isfinite(sm['carState'].vEgo))
+      try:
+        if runner.context.discontinuous(meta_main.frame_id, meta_main.timestamp_eof):
+          model.reset_parallax()
+      except ValueError:
+        model.reset_parallax()
+        parallax_valid = False
+    early = (False, None)
+
     mt1 = time.perf_counter()
     try:
       send_chestnut = (chestnut_state is not None and
                        run_count % round(ModelConstants.MODEL_RUN_FREQ / SERVICE_LIST['chestnutGpuState'].frequency) == 0)
-      model_output = model.run(bufs, transforms, inputs, chestnut_state.send if send_chestnut else None)
+
+      def in_gpu_wait():
+        # while the Chestnut runs Big: the side view, the microphone and the head's forecast. Only adding Big's row is left after it
+        nonlocal early
+        if chestnut_state is not None and send_chestnut:
+          chestnut_state.send()
+        if runner is None:
+          return
+        if side_strips is not None and cameras_match:
+          prepare_side(runner, side_strips, device_from_calib_euler, buf_extra, meta_main.frame_id)
+        audio = None
+        if audio_msgs is not None:
+          try:
+            audio = audio_buffer.step(audio_msgs[0], audio_msgs[1], audio_t_read, cloudlog.error)
+          except Exception:
+            pass
+        if audio is None:
+          audio_buffer.reset()
+        early = parallax_begin(runner, meta_main.frame_id, meta_main.timestamp_eof, sm['carState'], sm['controlsState'].curvature, parallax_valid, audio)
+      model_output = model.run(bufs, transforms, inputs, in_gpu_wait)
     except Exception:
       if not model.chestnut:
         raise
@@ -472,6 +560,18 @@ def main(demo=False):
                      publish_state, meta_main.frame_id, meta_extra.frame_id, frame_id,
                      frame_drop_ratio, meta_main.timestamp_eof, model_execution_time, extrinsics_calibration_seen)
       modelv2_send.modelV2.big = model.chestnut
+      if runner is not None and vipc_dropped_frames == 1:
+        modelv2_send.valid = extrinsics_calibration_seen  # Big and the head are close to the frame budget, the head bridges one skipped frame
+
+      parallax_drives = runner is not None and parallax_step(runner, modelv2_send.modelV2, model.parallax_row, parallax_valid and modelv2_send.valid, early)
+      if parallax_drives:
+        action = parallax_output(runner, modelv2_send.modelV2)
+      if runner is not None:
+        lane_change = DH.lane_change_state in (log.LaneChangeState.laneChangeStarting, log.LaneChangeState.laneChangeFinishing)
+        action = lane_assist_step(action, lane_assist, lane_switch.update(time.monotonic()), parallax_drives, model_output, v_ego, lane_x,
+                                  sm['carState'].leftBlinker or sm['carState'].rightBlinker, lane_change, sm['carControl'].latActive)
+        prev_action = action
+        modelv2_send.modelV2.action = action
 
       desire_state = modelv2_send.modelV2.meta.desireState
       l_lane_change_prob = desire_state[log.Desire.laneChangeLeft]

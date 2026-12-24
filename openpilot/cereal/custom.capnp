@@ -495,7 +495,13 @@ struct GpsLocationSP @0xcb9fd56c7057593a {
   fused @8 :Bool;  # false while passing the raw fix through
 }
 
-struct CustomReserved11 @0xc2243c65e0340384 {
+struct NavModelInput @0xc2243c65e0340384 {
+  feature @0 :List(Float32);  # what the Parallax head reads
+  numbers @1 :List(Float32);  # modeld/parallax/mapinput.py numbers()
+  picture @2 :Data;  # modeld/parallax/mapinput.py nav_input(), zlib
+  targetMonoTime @3 :UInt64;  # the time the car's place is calculated for
+  renderTime @4 :Float32;  # s
+  roadsOnly @5 :Bool;  # off the route: only the roads around the car
 }
 
 struct CustomReserved12 @0x9ccdc8676701b412 {

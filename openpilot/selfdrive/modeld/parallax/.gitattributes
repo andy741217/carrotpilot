@@ -1,0 +1,2 @@
+# small numeric files that are kept in the repository itself, not in Git LFS
+*.npz -filter -diff -merge -text

@@ -1,4 +1,15 @@
+import os
 import time
+from pathlib import Path
+
+TOKEN_FILE = Path("/data/ev6_mapbox_token")  # the one of the phone map
+
+
+def mapbox_token():
+  try:
+    return os.environ.get("MAPBOX_TOKEN") or TOKEN_FILE.read_text().strip() or None
+  except OSError:
+    return None
 
 
 def latest_gps_source(sm) -> str | None:

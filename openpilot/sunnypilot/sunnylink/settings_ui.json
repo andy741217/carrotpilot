@@ -2220,6 +2220,30 @@
           ]
         },
         {
+          "id": "parallax",
+          "title": "Parallax",
+          "description": "commaai Parallax V4.2.14, needs a Chestnut",
+          "items": [
+            {
+              "key": "ParallaxModel",
+              "widget": "toggle",
+              "title": "\u4f7f\u7528 Parallax \u6a21\u578b",
+              "description": "\u7184\u706b\u624d\u80fd\u6539\uff0c\u4e0b\u6b21\u767c\u52d5\u751f\u6548\u3002\u9700\u8981 Chestnut\uff0c\u6a21\u578b\uff08767 MB\uff09\u6703\u5728\u505c\u8eca\u9023 Wi-Fi \u6642\u81ea\u52d5\u4e0b\u8f09\uff0c\u4e0b\u8f09\u5b8c\u6210\u524d\u4ecd\u7528\u539f\u672c\u7684\u6a21\u578b\u3002\u5be6\u9a57\u6a21\u578b\uff1a\u53ef\u80fd\u7a81\u7136\u8f49\u5f4e\u3001\u504f\u96e2\u8eca\u9053\uff0c\u6216\u770b\u5230\u884c\u4eba\u4e0d\u505c\u3002\u8acb\u96a8\u6642\u6e96\u5099\u63a5\u624b\u3002",
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
+            },
+            {
+              "key": "ParallaxLaneAssist",
+              "widget": "toggle",
+              "title": "Parallax \u9ad8\u901f\u8eca\u9053\u7f6e\u4e2d",
+              "description": "\u6642\u901f 72 \u516c\u91cc\u4ee5\u4e0a\uff0c\u7528\u8eca\u9053\u7dda\u628a Parallax \u8f15\u8f15\u62c9\u56de\u8eca\u9053\u4e2d\u592e\u3002\u6253\u65b9\u5411\u71c8\u6216\u8b8a\u63db\u8eca\u9053\u6642\u4e0d\u4f5c\u7528\u3002"
+            }
+          ]
+        },
+        {
           "id": "camera",
           "title": "Camera",
           "description": "Camera position and calibration",

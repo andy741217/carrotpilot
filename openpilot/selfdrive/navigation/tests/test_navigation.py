@@ -252,7 +252,7 @@ class TestRemoteTiles(TileServerCase):
     with self.assertRaisesRegex(OSError, '200'):
       RemoteTiles()
     self.api.get.return_value.raise_for_status.side_effect = requests.HTTPError(self.url)
-    with self.assertRaisesRegex(OSError, '^Unable to fetch map tiles$'):  # the signed URL stays out of the error
+    with self.assertRaisesRegex(OSError, r'^Unable to fetch map tiles \(HTTPError, status None\)$'):  # the signed URL stays out of the error
       RemoteTiles()
 
 

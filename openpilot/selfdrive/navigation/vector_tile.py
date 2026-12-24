@@ -1,4 +1,4 @@
-"""Decode road polylines from Protomaps MVT tiles without a protobuf runtime."""
+"""Decode road polylines from Protomaps or Mapbox Streets MVT tiles without a protobuf runtime."""
 from dataclasses import dataclass
 
 import numpy as np
@@ -13,6 +13,11 @@ class Road:
   detail: str
   tunnel: bool
   bridge: bool
+
+
+# Mapbox Streets: the road's class is its detail, with these it has the kinds that Protomaps gives. Other classes are no roads for cars
+MAPBOX_KIND = dict.fromkeys(('motorway', 'trunk'), 'highway') | dict.fromkeys(('primary', 'secondary', 'tertiary'), 'major_road') | \
+              dict.fromkeys(('street', 'street_limited'), 'minor_road') | dict.fromkeys(('service', 'track'), 'other')
 
 
 def fields(data: bytes):
@@ -96,7 +101,7 @@ def decode_roads(data: bytes) -> list[Road]:
       continue
     layer_fields = list(fields(layer))
     name = next((v.decode('utf-8') for n, w, v in layer_fields if n == 1 and w == 2), '')
-    if name != 'roads':
+    if name not in ('roads', 'road'):
       continue
     version = next((v for n, w, v in layer_fields if n == 15 and w == 0), 1)
     extent = next((v for n, w, v in layer_fields if n == 5 and w == 0), 4096)
@@ -126,6 +131,10 @@ def decode_roads(data: bytes) -> list[Road]:
         if tags[i] >= len(keys) or tags[i + 1] >= len(values):
           raise ValueError("MVT tag index out of bounds")
         properties[keys[tags[i]]] = values[tags[i + 1]]
+      if name == 'road':
+        detail, structure = properties.get('class') or '', properties.get('structure')
+        properties = {'kind': MAPBOX_KIND.get(detail.removesuffix('_link'), ''), 'kind_detail': detail,
+                      'is_tunnel': structure == 'tunnel', 'is_bridge': structure == 'bridge'}
       kind = properties.get('kind', '')
       if kind in ('highway', 'major_road', 'minor_road', 'other'):
         roads.extend(Road(points / extent, kind, properties.get('kind_detail', ''), properties.get('is_tunnel') is True,

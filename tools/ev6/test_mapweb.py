@@ -41,6 +41,13 @@ class TestSnapshot(unittest.TestCase):
   def test_nothing_running(self):
     self.assertFalse(self.snapshot(Sm())["live"])
 
+  def test_whether_the_model_sees_the_route(self):
+    model = Obj(laneLines=[], laneLineProbs=[], roadEdges=[], roadEdgeStds=[], position=Obj(x=[], y=[]), parallaxHead="V4.2.14", parallaxNav=True)
+    out = self.snapshot(Sm(carState=car_state(), modelV2=model))
+    self.assertEqual((out["sees"], out["notes"][0]), (1, "PARALLAX V4.2.14"))
+    model.parallaxHead = ""
+    self.assertNotIn("sees", self.snapshot(Sm(carState=car_state(), modelV2=model)))
+
   def test_missing_parts(self):
     out = self.snapshot(Sm(carState=car_state()))
     self.assertEqual((out["speed"], out["set"], out["blind"], out["engaged"]), (37, 50, [0, 1], False))
@@ -142,7 +149,7 @@ class TestServer(unittest.TestCase):
     self.assertEqual(answer, {"trip": {"name": "家", "assist": 1}})
     self.assertEqual(json.loads(self.get("/config").read())["trip"], answer["trip"])
     saved = self.params["NavDestination"]
-    self.assertEqual(sorted(saved["steps"][0]), ["bannerInstructions", "distance", "duration", "geometry"])
+    self.assertEqual(sorted(saved["steps"][0]), ["bannerInstructions", "distance", "duration", "geometry", "maneuver"])
     self.assertEqual(json.loads(self.post("/assist", {"assist": 2}).read())["trip"]["assist"], 2)
     self.assertEqual(self.params["NavDestination"], saved | {"assist": 2})
     self.post("/stop", {}).read()

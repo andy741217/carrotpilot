@@ -1,6 +1,8 @@
-"""Byte ranges of the hosted PMTiles basemap, cached on disk."""
+"""The basemap for the map input: Mapbox tiles with the token of the phone map, else byte ranges of comma's PMTiles, cached on disk."""
+import gzip
 import re
 import time
+from collections import OrderedDict
 from pathlib import Path
 
 import requests
@@ -9,10 +11,15 @@ from openpilot.common.api import Api
 from openpilot.common.hardware import PC
 from openpilot.common.hardware.hw import Paths
 from openpilot.common.params import Params
-from openpilot.selfdrive.navigation.pmtiles import HEADER_LENGTH
+from openpilot.selfdrive.navigation.helpers import mapbox_token
+from openpilot.selfdrive.navigation.pmtiles import HEADER_LENGTH, PMTiles
 
 CACHE_LIMIT = 64 * 1024 * 1024
 MERGE_GAP = 256 * 1024  # tiles this close together in the archive are fetched in one range request
+
+
+class ArchiveChanged(OSError):
+  """There is a new archive: the offsets, and all tiles loaded before, are no longer valid."""
 
 
 class RemoteTiles:
@@ -48,7 +55,10 @@ class RemoteTiles:
       if self.etag is not None:
         headers['If-Match'] = self.etag
       with self.session.get(self.url, headers=headers, timeout=10, stream=True) as response:
+        if response.status_code == 412:  # the If-Match above
+          raise ArchiveChanged('Map archive changed (412)')
         if response.status_code != 206:
+          self.expires = 0  # ask for a new address next time
           raise OSError(f'Map tile range request failed ({response.status_code})')
         match = re.fullmatch(r'bytes (\d+)-(\d+)/(\d+)', response.headers.get('Content-Range', ''))
         if match is None or tuple(map(int, match.groups()[:2])) != (offset, offset + length - 1):
@@ -56,7 +66,7 @@ class RemoteTiles:
         size = int(match[3])
         etag = response.headers.get('ETag')
         if not etag or (self.etag is not None and (etag != self.etag or size != self.size)):
-          raise OSError('Map archive changed during read')
+          raise ArchiveChanged('Map archive changed during read')
         data = bytearray()
         for chunk in response.iter_content(chunk_size=min(length + 1, 65536)):
           data.extend(chunk)
@@ -66,9 +76,10 @@ class RemoteTiles:
           raise OSError('Truncated map tile range response')
         self.size, self.etag = size, etag
         return bytes(data)
-    except (requests.RequestException, ValueError, KeyError, TypeError, RuntimeError):
+    except (requests.RequestException, ValueError, KeyError, TypeError, RuntimeError) as e:
       # requests exceptions contain the signed URL; keep it out of logs.
-      raise OSError('Unable to fetch map tiles') from None
+      status = getattr(getattr(e, 'response', None), 'status_code', None)
+      raise OSError(f'Unable to fetch map tiles ({type(e).__name__}, status {status})') from None
 
   def _store(self, offset: int, data: bytes):
     (self.cache / f'{offset}-{len(data)}').write_bytes(data)
@@ -115,3 +126,56 @@ class RemoteTiles:
 
   def close(self):
     self.session.close()
+
+
+class MapboxTiles:
+  """The tiles of Mapbox Streets, for MapRenderer in place of a PMTiles archive. Kept in memory only, for this drive.
+  comma's own basemap is not open to every device, and the roads of the head's map input have a brightness for Mapbox's classes too."""
+  min_zoom, max_zoom = 0, 16
+  LIMIT = 1500  # tiles, compressed about 30 kB each
+  LARGEST = 4 * 1024 * 1024
+
+  def __init__(self, token):
+    self.token = token
+    self.session = requests.Session()
+    self.tiles: OrderedDict[tuple[int, int, int], bytes] = OrderedDict()
+
+  def _fetch(self, tile) -> bytes:
+    z, x, y = tile
+    try:
+      response = self.session.get(f'https://api.mapbox.com/v4/mapbox.mapbox-streets-v8/{z}/{x}/{y}.mvt', params={'access_token': self.token}, timeout=10)
+      if response.status_code == 404:  # open sea
+        return b''
+      response.raise_for_status()
+      data = response.content
+      if data[:2] == b'\x1f\x8b':
+        data = gzip.decompress(data)
+      if len(data) > self.LARGEST:
+        raise OSError('Oversized map tile')
+      return data
+    except (requests.RequestException, EOFError) as e:
+      # requests exceptions contain the token; keep it out of logs.
+      status = getattr(getattr(e, 'response', None), 'status_code', None)
+      raise OSError(f'Unable to fetch Mapbox tiles ({type(e).__name__}, status {status})') from None
+
+  def prefetch(self, tiles):
+    for tile in sorted(set(tiles)):
+      if tile in self.tiles:
+        self.tiles.move_to_end(tile)
+      else:
+        self.tiles[tile] = gzip.compress(self._fetch(tile), 1)
+        if len(self.tiles) > self.LIMIT:
+          self.tiles.popitem(last=False)
+
+  def get(self, z, x, y) -> bytes | None:
+    """Never waits for the network: a tile that was not loaded is not there."""
+    data = self.tiles.get((z, x, y))
+    return gzip.decompress(data) or None if data is not None else None
+
+  def close(self):
+    self.session.close()
+
+
+def open_archive():
+  token = mapbox_token()
+  return MapboxTiles(token) if token is not None else PMTiles(RemoteTiles())

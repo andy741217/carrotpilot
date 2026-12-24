@@ -7,7 +7,8 @@ With a Mapbox public token in TOKEN_FILE the page draws the car on a Mapbox map 
 internet connection. Only then, and only for a page showing that map, the position is sent to the phone.
 
 The page can also choose a route. It asks Mapbox for one itself, and this server writes it to NavDestination: the route
-and how much openpilot does with it. selfdrive/navigation/navd.py follows it. The car turns only where the driver also uses the blinker.
+and how much openpilot does with it. selfdrive/navigation/navd.py follows it. In the mode that also turns, the Parallax model sees the route and
+follows it by itself. Other models turn only where the driver also uses the blinker.
 """
 import importlib.util
 import ipaddress
@@ -103,7 +104,7 @@ def clean_route(data) -> dict:
     banners = [{"distanceAlongGeometry": number(b["distanceAlongGeometry"], 0, 1e7), "primary": clean_banner(b["primary"]),
                 "secondary": clean_banner(b["secondary"]) if b.get("secondary") else None} for b in step["bannerInstructions"]]
     steps.append({"distance": number(step["distance"], 0, 1e7), "duration": number(step["duration"], 0, 1e7), "geometry": {"coordinates": line},
-                  "bannerInstructions": banners})
+                  "bannerInstructions": banners, "maneuver": {key: text((step.get("maneuver") or {}).get(key), 40) for key in ("type", "modifier")}})
   if not steps:
     raise ValueError("empty route")
   return {"id": time.monotonic_ns(), "name": text(data.get("name"), 80), "assist": clean_assist(data), "steps": steps,
@@ -136,7 +137,8 @@ def follow_link(url) -> str:
 
 class Snapshot:
   """Turns the latest messages into what the page draws."""
-  def __init__(self, map_root, camera_to_bumper, metric, log=lambda message: None):
+  def __init__(self, map_root, camera_to_bumper, metric, log=lambda message: None, model_status=lambda: ""):
+    self.model_status = model_status
     self.loader = tiles.RoadLoader(Path(map_root) / "offline", log)
     self.placer = scene.RoadPlacer()
     self.filter = scene.VehicleFilter()
@@ -185,9 +187,15 @@ class Snapshot:
     cs, model, radar = fresh("carState"), fresh("modelV2"), fresh("radarTracks")
     out["live"] = cs is not None
     if cs is None:
+      out["model"] = self.model_status()
       return dumps(out)
 
     out["nav"] = self.navigation(sm, fresh)
+    head = getattr(model, "parallaxHead", "") if model is not None else ""
+    if head:
+      # what the driver has to know: whether the model itself sees the route now
+      out["sees"] = int(model.parallaxNav)
+      out["notes"].append(f"PARALLAX {head}")
 
     scale = 3.6 if self.metric else 2.2369363
     out["speed"] = round(max(0.0, cs.vEgoCluster or cs.vEgo) * scale)
@@ -509,7 +517,13 @@ def main():
 
   def make_source():
     sm = messaging.SubMaster(SERVICES)
-    snapshot = Snapshot(Paths.mapd_root(), 1.52, Params().get_bool("IsMetric"), cloudlog.warning)
+    params, status = Params(), ["", -10.0]
+
+    def model_status():
+      if time.monotonic() - status[1] > 2.0:
+        status[:] = [(params.get("ParallaxDownload") or "") if params.get_bool("ParallaxModel") else "", time.monotonic()]
+      return status[0]
+    snapshot = Snapshot(Paths.mapd_root(), 1.52, params.get_bool("IsMetric"), cloudlog.warning, model_status)
 
     def source():
       sm.update(0)

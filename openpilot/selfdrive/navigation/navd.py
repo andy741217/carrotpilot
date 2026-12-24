@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
 """Follows a route. The phone page (system/mapweb) puts the route that the driver chose into NavDestination, together with how much
 openpilot does with it. With only a destination, and after leaving the route, the way comes from Mapbox."""
-import os
-from pathlib import Path
-
 import numpy as np
 import requests
 
@@ -12,7 +9,7 @@ from openpilot.common.api import API_HOST, Api
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.navigation.helpers import latest_gps_source
+from openpilot.selfdrive.navigation.helpers import latest_gps_source, mapbox_token
 from openpilot.selfdrive.navigation.route import ASSIST, along_path, corner_angle, local_meters
 
 REROUTE_DISTANCE = 25
@@ -21,14 +18,6 @@ REROUTE_COUNTER_MIN = 3
 NEXT_STEP_NEAR, NEXT_STEP_ALONG = 30, 8  # m from the maneuver, m along the step after it: then that one is followed
 ROUTE_RESEND_PERIOD = 10  # updates (seconds); a restarted mapsd gets the route within this
 RECOMPUTE_HOLD = 10  # updates (seconds) between route requests
-TOKEN_FILE = Path("/data/ev6_mapbox_token")  # the one of the phone map
-
-
-def mapbox_token():
-  try:
-    return os.environ.get("MAPBOX_TOKEN") or TOKEN_FILE.read_text().strip() or None
-  except OSError:
-    return None
 
 
 def set_banner(instruction, banners, distance_to_maneuver):
@@ -186,7 +175,7 @@ class RouteEngine:
     set_banner(msg.navInstruction, banner_step['bannerInstructions'], distance_to_maneuver_along_geometry)
 
     # How much openpilot may do with it
-    if self.assist and msg.navInstruction.maneuverType:
+    if self.assist:
       msg.navInstruction.allManeuvers = [{'distance': msg.navInstruction.maneuverDistance, 'type': ASSIST[self.assist],
                                           'modifier': self.next_corner()}]
 
@@ -227,6 +216,11 @@ class RouteEngine:
     coords = np.concatenate(self.route_geometry) if self.route_geometry is not None else np.empty((0, 2))
     msg = messaging.new_message('navRoute', valid=True)
     msg.navRoute.coordinates = [{'longitude': lon, 'latitude': lat} for lon, lat in coords.tolist()]
+    if self.route is not None and self.route_geometry is not None:  # where the road changes, for the map input of the Parallax head
+      starts = np.cumsum([0] + [len(path) for path in self.route_geometry[:-1]]).tolist()
+      maneuvers = [step.get('maneuver') or {} for step in self.route]
+      msg.navRoute.maneuvers = [{'index': start, 'type': m.get('type') or '', 'modifier': m.get('modifier') or ''}
+                                for start, m in zip(starts, maneuvers, strict=True)]
     self.pm.send('navRoute', msg)
 
   def clear_route(self):
