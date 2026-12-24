@@ -403,7 +403,7 @@ async function start(){
 
 // ---- Navigation: this page finds the way with Mapbox, the device follows it ----
 const NOTHING={type:"FeatureCollection",features:[]},API="https://api.mapbox.com/",MODES=["只顯示","減速","減速＋轉彎"];
-const EXPLAIN=["只在手機顯示路線，車子照平常開。","轉彎和圓環前會先慢下來。踩油門可以蓋過。","會先慢下來；到路口時，你打了同方向的方向燈才會請模型轉彎。請手扶方向盤，注意對向車、機車和行人。"];
+const EXPLAIN=["只在手機顯示路線，車子照平常開。","轉彎、圓環和目的地前會先慢下來。到了要停，請打右方向燈並自己靠邊。踩油門可以蓋過。","會先慢下來；到路口時，你打了同方向的方向燈才會請模型轉彎。請手扶方向盤，注意對向車、機車和行人。到目的地要停，請打右方向燈並自己靠邊。"];
 const ARROWS={straight:"M24 42V8M13 19 24 8 35 19","slight left":"M30 42V26L14 10M14 23V10H27","slight right":"M18 42V26L34 10M34 23V10H21",
   left:"M35 42V20H10M21 9 10 20 21 31",right:"M13 42V20H38M27 9 38 20 27 31","sharp left":"M34 42V10L12 30M12 16V30H26","sharp right":"M14 42V10L36 30M36 16V30H22",
   uturn:"M34 42V18A10 10 0 0 0 14 18V34M5 25 14 34 23 25",round:"M24 44V34M24 34A11 11 0 1 1 35 23M29 17 35 23 41 17",arrive:"M24 42S38 27 38 18A14 14 0 0 0 10 18C10 27 24 42 24 42ZM24 18V18.1"};
@@ -445,7 +445,8 @@ function guide(m){
   $("turn").querySelector("path").setAttribute("d",type==="arrive"?ARROWS.arrive:round?ARROWS.round:ARROWS[side]||ARROWS.straight);
   b.textContent=far(d);span.textContent=words;
   const hand=/left/.test(side)?"左":/right/.test(side)?"右":"",turns=["turn","end of road","continue"].includes(type)&&hand&&!/slight/.test(side);
-  em.hidden=!(trip.assist===2&&turns&&d<200);em.textContent=`要轉請打${hand}方向燈`;
+  const near=trip.assist>0&&type==="arrive"&&d<200&&d>-30;
+  em.hidden=!(trip.assist===2&&turns&&d<200||near);em.textContent=near?"要停請打右方向燈，自己靠邊":`要轉請打${hand}方向燈`;
   const eta=new Date(Date.now()+time*1000);
   $("trip").querySelector("b").textContent=long(time);
   $("trip").querySelector("span").textContent=`${far(left)}　${eta.getHours()}:${String(eta.getMinutes()).padStart(2,"0")} 到`;

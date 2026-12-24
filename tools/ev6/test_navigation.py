@@ -125,6 +125,64 @@ class TestRoute(unittest.TestCase):
     self.assertIsNone(speed.update(Sm(400.0, steer=200.0, assist=None), 100.5))
 
 
+class TestArrival(unittest.TestCase):
+  def setUp(self):
+    self.arrival = route.Arrival()
+
+  def drive(self, distance, v=6.0, left=False, right=False, gas=False, enabled=True, cruise=50.0, **kwargs):
+    sm = Sm(distance, **({"kind": "arrive", "modifier": "right", "assist": "slow", "v": v} | kwargs))
+    sm["carState"].__dict__.update(leftBlinker=left, rightBlinker=right, gasPressed=gas, vCruise=cruise)
+    sm["selfdriveState"] = Obj(enabled=enabled)
+    return self.arrival.update(sm, 100.0)
+
+  def test_slows_but_never_stops_by_itself(self):
+    speeds = [self.drive(d, v=v) for d, v in ((250, 13.9), (130, 13.9), (60, 9.0), (20, 5.6), (0, 5.6), (-25, 5.6))]
+    self.assertGreater(speeds[0], 13.9)
+    self.assertEqual(speeds, sorted(speeds, reverse=True))
+    self.assertEqual(speeds[-1], route.ARRIVE_SPEED[0])
+    self.assertIsNone(self.drive(-31))
+    self.assertEqual(self.drive(10, cruise=100.0), route.ARRIVE_SPEED[1])
+
+  def test_only_when_the_driver_chose_it(self):
+    for assist in (None, ""):
+      self.assertIsNone(self.drive(20, assist=assist))
+      self.assertIsNone(self.drive(20, assist=assist, right=True))
+    self.assertIsNone(self.drive(20, kind="turn", right=True))
+
+  def test_right_blinker_stops_and_holds(self):
+    self.drive(50)
+    self.assertEqual(self.drive(40, right=True), 0.0)
+    self.assertEqual(self.drive(30), 0.0)                     # the blinker went off by itself
+    self.assertEqual(self.drive(25, v=0.0, valid=False), 0.0)  # the phone ended the trip: the car must not drive off
+    self.assertEqual(self.drive(25, v=0.0, kind="turn"), 0.0)
+    self.assertIsNone(self.drive(25, v=0.0, gas=True))
+    self.assertIsNone(self.drive(20))                          # not again for this destination
+    self.assertIsNone(self.drive(15, right=True))
+    self.drive(500)
+    self.assertIsNotNone(self.drive(100))                      # another one
+
+  def test_blinker_that_means_something_else(self):
+    self.assertGreater(self.drive(50, right=True), 0.0)        # still on from the last turn
+    self.assertGreater(self.drive(40, right=True, left=True), 0.0)
+    self.assertGreater(self.drive(40), 0.0)
+    self.assertGreater(self.drive(40, left=True), 0.0)
+    self.assertGreater(self.drive(100, right=True), 0.0)       # too early
+    self.assertGreater(self.drive(40, v=11.0, right=True), 0.0)  # a lane change
+    self.assertGreater(self.drive(40, v=0.0, right=True), 0.0)
+
+  def test_taking_over(self):
+    for how in ({"gas": True}, {"left": True}, {"enabled": False}):
+      self.setUp()
+      self.drive(50)
+      self.drive(40, right=True)
+      self.assertIsNone(self.drive(35, **how), how)
+    self.assertGreater(self.drive(30), 0.0)
+
+  def test_accelerator_before_it_slows(self):
+    self.drive(280, v=10.0, gas=True)
+    self.assertIsNotNone(self.drive(100, v=10.0))
+
+
 class TestDesire(unittest.TestCase):
   def setUp(self):
     self.dh = desire.DesireHelper()

@@ -16,7 +16,7 @@ from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import Longi
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N, get_accel_from_plan, should_stop
 from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
-from openpilot.selfdrive.navigation.route import SLOW_BRAKE, TurnSpeed
+from openpilot.selfdrive.navigation.route import SLOW_BRAKE, Arrival, TurnSpeed
 from openpilot.common.swaglog import cloudlog
 
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
@@ -46,6 +46,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.accel_boost = AccelBoost()
     self.curve_speed = CurveSpeed(dt)
     self.turn_speed = TurnSpeed()
+    self.arrival = Arrival()
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
     self.a_cruise = init_a
@@ -67,6 +68,10 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     v_turn = self.turn_speed.update(sm, time.monotonic())
     if v_turn is not None and v_turn < v_cruise:
       v_cruise = v_turn
+      a_cruise_min = SLOW_BRAKE
+    v_arrival = self.arrival.update(sm, time.monotonic())
+    if v_arrival is not None and v_arrival < v_cruise:
+      v_cruise = v_arrival
       a_cruise_min = SLOW_BRAKE
     if sm['controlsState'].forceDecel:
       v_cruise = 0.0

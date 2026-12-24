@@ -87,6 +87,9 @@ SETTLE = 20.0                      # m before the turn where its speed is reache
 TURN_WINDOW, TURN_WINDOW_TIME = 30.0, 5.0  # m, s: how early the model is asked to turn
 TURN_MIN_SPEED = 1.0               # m/s
 TURNING, TURN_TIME = 45.0, 8.0     # steering wheel deg, s: how long the speed of a turn is kept once the route counts the next one
+ARRIVE_SPEED = 5.6, 8.3            # m/s: 40 % of the set speed within these, 20 km/h is too slow on a fast road
+ARRIVE_GONE = -30.0                # m past the destination: drive on
+STOP_NEAR, STOP_SPEED = 60.0, 8.6  # m, m/s: where the right blinker means "stop here", below the speed of a lane change
 IN_TURN, IN_TURN_NEAR = 25.0, 60.0  # steering wheel deg, m from the turn: too late to brake for it, only keep the speed
 
 
@@ -162,3 +165,33 @@ class TurnSpeed:
     if speed is not None and abs(sm['carState'].steeringAngleDeg) > IN_TURN and (self.held is not None or turn[0] < IN_TURN_NEAR):
       speed = max(speed, float(sm['carState'].vEgo))
     return speed
+
+
+class Arrival:
+  """Speed towards the destination. The car only stops once the driver, who steers to the roadside, sets the right blinker for it.
+  Then it stays stopped, with or without a route, until the driver presses the accelerator or takes over."""
+
+  def __init__(self):
+    self.stopping = self.dismissed = self.ready = False
+
+  def update(self, sm, now: float) -> float | None:
+    if not sm['selfdriveState'].enabled:
+      self.stopping = self.ready = False
+      return None
+    CS, turn = sm['carState'], next_turn(sm, now)
+    left, right = CS.leftBlinker and not CS.rightBlinker, CS.rightBlinker and not CS.leftBlinker
+    speed = None
+    if turn is not None:
+      distance, kind, _, assist, _ = turn
+      if kind != 'arrive' or assist < SLOW or distance > IN_TURN_NEAR * 5:
+        self.dismissed = self.ready = False
+      elif distance >= ARRIVE_GONE:
+        slow = np.clip(0.4 * CS.vCruise / 3.6, *ARRIVE_SPEED)
+        speed = float(np.sqrt(slow ** 2 + 2 * SLOW_DECEL * max(distance - SETTLE, 0.0)))
+        self.ready |= not CS.rightBlinker  # the blinker of the last turn does not count
+        if self.ready and right and distance < STOP_NEAR and TURN_MIN_SPEED < CS.vEgo < STOP_SPEED and not self.dismissed:
+          self.stopping = True
+
+    if CS.gasPressed and (self.stopping or speed is not None and CS.vEgo > speed - 1.0) or self.stopping and left and CS.vEgo > TURN_MIN_SPEED:
+      self.stopping, self.dismissed = False, True
+    return 0.0 if self.stopping else None if self.dismissed else speed
