@@ -22,7 +22,7 @@ from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 from openpilot.selfdrive.car.radar_points import with_points
-from openpilot.selfdrive.car.moving import Movers, ground_speed, turn_rate
+from openpilot.selfdrive.car.moving import MOVING, Movers, ground_speed, turn_rate
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
 from openpilot.system.manager.ev6_research.radar_interface import (
@@ -253,6 +253,9 @@ class Car:
       try:
         if RD.errors.canError:
           corner_smoother.clear()
+          beside_smoother = getattr(self, "ev6_beside_cluster_smoother", None)
+          if beside_smoother is not None:
+            beside_smoother.clear()
           tracker = getattr(self, "ev6_side_lane_tracker", None)
           if tracker is not None:
             tracker.clear()
@@ -260,12 +263,19 @@ class Car:
         else:
           now = time.monotonic()
           corner_smoother.update(tuple(RD.points), now)
+          # The object lists follow a car from behind us until it is ahead, they are for the cluster only
+          beside_smoother = getattr(self, "ev6_beside_cluster_smoother", None)
+          if beside_smoother is None:
+            beside_smoother = self.ev6_beside_cluster_smoother = CornerClusterSmoother()
           movers = getattr(self, "ev6_corner_movers", None)
           if movers is None:
             movers = self.ev6_corner_movers = Movers()
           turn = turn_rate(CS.vEgo, CS.steeringAngleDeg)
-          movers.update([((str(p.radarSource), int(p.trackId)), ground_speed(p.vRel, p.yRel, CS.vEgo, turn)) for p in RD.points
+          movers.update([((str(p.radarSource), int(p.trackId)), ground_speed(p.vRel, p.yRel, CS.vEgo, turn)) for p in RD.displayPoints
                          if str(p.radarSource).startswith("corner")], CS.vEgo, now)
+          # Only the next lane, and nobody who comes towards us
+          beside_smoother.update(tuple(p for p in RD.displayPoints if str(p.radarSource) == "corner430" and abs(p.yRel) < 4.8 and
+                                       ground_speed(p.vRel, p.yRel, CS.vEgo, turn) > -MOVING), now)
           self.ev6_other_radar_points = tuple(
             p for p in RD.points if str(p.radarSource) not in ("corner180", "corner235", "corner430"))
       except Exception:
@@ -337,7 +347,12 @@ class Car:
       try:
         movers = getattr(self, "ev6_corner_movers", None)
         driving = tuple(p for p in corner_points if movers is not None and (str(p.radarSource), int(p.trackId)) in movers.known)
-        cluster_fused, _, used = cluster_tracker.update(rear_points, driving, now)
+        beside_smoother = getattr(self, "ev6_beside_cluster_smoother", None)
+        beside = tuple(p for p in beside_smoother.output(now) if (str(p.radarSource), int(p.trackId)) in movers.known) if beside_smoother is not None else ()
+        # They know these cars best: no second icon from the other corner radars or the blind spot warning
+        driving = beside + tuple(p for p in driving if not any(abs(p.dRel - q.dRel) < 5.0 and abs(p.yRel - q.yRel) < 1.7 for q in beside))
+        rear = tuple(p for p in rear_points if not any(p.yRel * q.yRel > 0 for q in beside))
+        cluster_fused, _, used = cluster_tracker.update(rear, driving, now)
       except Exception:
         cluster_tracker.clear()
         driving, cluster_fused, used = (), rear_points, set()
