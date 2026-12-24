@@ -12,6 +12,8 @@ from ..context.v4 import V4Context
 from ..heads import v4
 from ..heads.geometry import from_grid, make_cells
 from ..heads.v4 import V4Head, HIDDEN_COLUMNS
+from ..settings import package_settings
+from ..vision.sidenet import SideNet, side_weights
 from .test_head import fixture
 
 REFERENCE = json.loads(v4.MANIFEST.read_text())["reference"]
@@ -33,6 +35,10 @@ def audio_input(seed=5):
 
 def strips(seed=4242):
   return np.random.RandomState(seed).randint(0, 256, size=(8, 2, 2, 80, 80)).astype(np.uint8)
+
+
+def older_picture(seed=4243):
+  return np.random.RandomState(seed).randint(0, 256, size=(2, 80, 80)).astype(np.uint8)
 
 
 def side_inputs(case):
@@ -83,25 +89,28 @@ class TestV4Head(unittest.TestCase):
       self.skipTest("weights without a side view")
     s = strips()
     tokens = [self.model.side.tokens(s[j]) for j in range(8)]
+    answer = SideNet(side_weights(self.model.params))(np.stack((*s[0], older_picture()))) if self.model.has_side_net else None
     for case, expected in enumerate(SIDE_REFERENCE):
       args, delta = side_inputs(case)
-      np.testing.assert_allclose(self.model.predict(*args, side_tokens=tokens, delta=delta), expected, atol=.0002, rtol=.0001)
+      np.testing.assert_allclose(self.model.predict(*args, side_tokens=tokens, delta=delta, side_answer=answer), expected, atol=.0002, rtol=.0001)
       # no tokens at any slot is the head without side cells (a car without the wide camera)
       plain = self.model.predict(*args)
       np.testing.assert_array_equal(self.model.predict(*args, side_tokens=[None] * 8, delta=delta), plain)
       np.testing.assert_allclose(plain, REFERENCE[case], atol=.0002, rtol=.0001)
       # a slot without tokens masks that slot's side cells only: its strips have no influence
-      j = int(np.flatnonzero(args[8])[0])   # a slot the history mask keeps
+      j = int(np.flatnonzero(args[8])[-1])   # a slot the history mask keeps
+      if j == 0 and self.model.has_side_net:   # its cells come from the answer, not from tokens
+        continue
       partial = list(tokens)
       partial[j] = None
       other = list(tokens)
       other[j] = self.model.side.tokens(strips(7)[j])
-      self.assertFalse(np.array_equal(self.model.predict(*args, side_tokens=partial, delta=delta),
-                                      self.model.predict(*args, side_tokens=other, delta=delta)))
+      self.assertFalse(np.array_equal(self.model.predict(*args, side_tokens=partial, delta=delta, side_answer=answer),
+                                      self.model.predict(*args, side_tokens=other, delta=delta, side_answer=answer)))
       masked = list(other)
       masked[j] = None
-      np.testing.assert_array_equal(self.model.predict(*args, side_tokens=partial, delta=delta),
-                                    self.model.predict(*args, side_tokens=masked, delta=delta))
+      np.testing.assert_array_equal(self.model.predict(*args, side_tokens=partial, delta=delta, side_answer=answer),
+                                    self.model.predict(*args, side_tokens=masked, delta=delta, side_answer=answer))
 
   def test_audio(self):
     if not self.model.has_audio:
@@ -152,6 +161,29 @@ class TestV4Head(unittest.TestCase):
     self.assertEqual(plan.shape, (len(horizons), 6))
     self.assertTrue(np.isfinite(plan).all())
     np.testing.assert_allclose(plan[:, 0], horizons)
+
+  def test_request_from_plan(self):
+    """weights with request_path.* read the gas / brake and steering requests from their own plan; the other outputs and the plan stay"""
+    weights = {k: v for k, v in v4.weights().items() if not k.startswith("request_path.")}
+    n, sums = len(weights["plan_mean"]), ({3: 1.}, {4: -.5989, 9: 1.7104, 14: .3302, 19: -.0589, 24: .0131})   # the accel at .25 s; headings up to 2 s
+    weight, bias = np.zeros((1, 2, n), np.float32), np.zeros((1, 2), np.float32)
+    for row, columns in enumerate(sums):
+      for c, x in columns.items():
+        weight[0, row, c] = x * weights["plan_std"][c] / weights["scale"][row]
+        bias[0, row] += x * weights["plan_mean"][c] / weights["scale"][row]
+    with patch.object(v4, "weights", return_value=weights):
+      plain = V4Head()
+    with patch.object(v4, "weights", return_value=weights | {"request_path.weight": weight, "request_path.bias": bias}):
+      model = V4Head()
+    self.assertNotIn("request_path", package_settings(weights))
+    self.assertEqual(package_settings(weights | {"request_path.weight": weight})["request_path"], "index")
+    for case in range(3):
+      request, before = model.predict(*inputs(case)), plain.predict(*inputs(case))
+      plan = model.path(20.)
+      np.testing.assert_allclose(request[0], plan[0, 4], atol=1e-5)
+      np.testing.assert_allclose(request[1], plan[:5, 5] @ np.array(list(sums[1].values())), atol=1e-4)
+      np.testing.assert_array_equal(request[2:], before[2:])
+      np.testing.assert_array_equal(plan, plain.path(20.))
 
   def test_archive_damage(self):
     v4.weights.cache_clear()

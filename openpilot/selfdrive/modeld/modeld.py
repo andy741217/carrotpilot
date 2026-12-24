@@ -48,7 +48,8 @@ from openpilot.selfdrive.modeld.fill_model_msg import fill_model_msg, fill_drivi
 from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.lane_assist import LaneAssist, Switch as LaneAssistSwitch
 from openpilot.selfdrive.modeld.parallax.audio import AudioBuffer
-from openpilot.selfdrive.modeld.parallax.live import NavReader, lane_assist_step, parallax_begin, parallax_output, parallax_step, prepare_side, replay_graph
+from openpilot.selfdrive.modeld.parallax.live import (NavReader, lane_assist_step, parallax_begin, parallax_output, parallax_step, prepare_side, replay_graph,
+                                                       start_side_process, use_side_process)
 from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
 from openpilot.selfdrive.modeld.parallax.vision.taps import STOCK, WIDTH
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
@@ -318,6 +319,7 @@ def main(demo=False):
   st = time.monotonic()
   cloudlog.warning("loading model")
   model = None
+  side_process = start_side_process() if CHESTNUT else None
   if CHESTNUT:
     big_model = None
     def load_big():
@@ -345,6 +347,7 @@ def main(demo=False):
   if model is None:
     model = small_model
   assert model is not None
+  use_side_process(model.parallax_runner, side_process)
   params.put_bool("ChestnutLoading", False)
   cloudlog.warning(f"models loaded in {time.monotonic() - st:.1f}s, modeld starting")
 

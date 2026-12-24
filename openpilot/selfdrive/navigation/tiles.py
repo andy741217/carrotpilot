@@ -22,6 +22,10 @@ class ArchiveChanged(OSError):
   """There is a new archive: the offsets, and all tiles loaded before, are no longer valid."""
 
 
+class NoNetwork(OSError):
+  """The archive cannot be reached now."""
+
+
 class RemoteTiles:
   def __init__(self):
     self.cache = Path(Paths.comma_home() if PC else '/data') / 'navigation' / 'tiles'
@@ -34,7 +38,12 @@ class RemoteTiles:
     self.size = 0
     version = self.cache / 'version'
     try:
-      header = self._fetch(0, HEADER_LENGTH)  # learns the archive's ETag and size
+      try:
+        header = self._fetch(0, HEADER_LENGTH)  # learns the archive's ETag and size
+      except NoNetwork:
+        header = self._saved_header(version)  # a start without network: the tiles of the last drives are still here
+        if header is None:
+          raise
       if not version.exists() or version.read_text() != f'{self.etag} {self.size}':
         for cached in self.cache.iterdir():  # a new archive has new offsets
           cached.unlink()
@@ -43,6 +52,16 @@ class RemoteTiles:
     except Exception:
       self.close()
       raise
+
+  def _saved_header(self, version: Path) -> bytes | None:
+    """The header of the archive that the tiles on disk are from. With network again, a changed archive is seen at the first fetch (If-Match)."""
+    try:
+      etag, size = version.read_text().rsplit(' ', 1)
+      header = (self.cache / f'0-{HEADER_LENGTH}').read_bytes()
+      self.etag, self.size = etag, int(size)
+    except (OSError, ValueError):
+      return None
+    return header
 
   def _fetch(self, offset: int, length: int) -> bytes:
     try:
@@ -79,7 +98,8 @@ class RemoteTiles:
     except (requests.RequestException, ValueError, KeyError, TypeError, RuntimeError) as e:
       # requests exceptions contain the signed URL; keep it out of logs.
       status = getattr(getattr(e, 'response', None), 'status_code', None)
-      raise OSError(f'Unable to fetch map tiles ({type(e).__name__}, status {status})') from None
+      error = NoNetwork if isinstance(e, (requests.ConnectionError, requests.Timeout)) else OSError
+      raise error(f'Unable to fetch map tiles ({type(e).__name__}, status {status})') from None
 
   def _store(self, offset: int, data: bytes):
     (self.cache / f'{offset}-{len(data)}').write_bytes(data)
@@ -94,9 +114,11 @@ class RemoteTiles:
       size -= cached_size
 
   def read(self, offset: int, length: int) -> bytes:
+    cached = self.cache / f'{offset}-{length}'
     try:
-      data = (self.cache / f'{offset}-{length}').read_bytes()
+      data = cached.read_bytes()
       if len(data) == length:
+        cached.touch()  # the ones in use, like the directories, are the last to go
         return data
     except FileNotFoundError:
       pass

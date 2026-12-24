@@ -1,4 +1,4 @@
-"""The Parallax head in modeld: what commaai/openpilot parallax-v3 (2d80893e) does in its modeld.py, for the V4 head on Big. The own-vision
+"""The Parallax head in modeld: what commaai/openpilot parallax-v3 (d5e86d71) does in its modeld.py, for the V4 head on Big. The own-vision
 head, the fits to human driving and the driver view are left out."""
 import math
 import time
@@ -10,6 +10,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from opendbc.car.structs import car
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.modeld.fill_model_msg import fill_xyzt
 from openpilot.selfdrive.modeld.helpers import load_oob
@@ -18,6 +19,7 @@ from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
 from openpilot.selfdrive.modeld.parallax.heads.v4 import V4Head
 from openpilot.selfdrive.modeld.parallax.mapinput import FEATURE as NAV_FEATURE
 from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
+from openpilot.selfdrive.modeld.parallax.vision.sidenet import SideProcess, has_net
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, WIDTH
 from openpilot.selfdrive.navigation.route import TURN, next_turn
 
@@ -47,6 +49,33 @@ def replay_graph():
   except Exception:
     cloudlog.exception('Parallax unavailable, using the stock Big model')
     return None
+
+
+def start_side_process():
+  """The net of the side view on the comma's own GPU, in a process of its own, None without the head. It makes its graph (17 s) while Big
+  loads, so it starts before that."""
+  if not (Params().get_bool("ParallaxModel") and download.ready() and has_net()):
+    return None
+  try:
+    return SideProcess()
+  except Exception:
+    cloudlog.exception('Parallax side net did not start')
+    return None
+
+
+def use_side_process(runner, process):
+  """After the models are loaded: the head reads the process, or it ends when no head runs. Without a process its net runs in modeld"""
+  if process is None:
+    return
+  if runner is not None:
+    runner.side_net = process
+  else:
+    process.close()
+
+
+def signed_speed(car_state):
+  """m/s, negative in reverse as in training: the distance history counts it back. The EV6 gives a positive speed in reverse"""
+  return -abs(car_state.vEgo) if car_state.gearShifter == car.CarState.GearShifter.reverse else max(0., car_state.vEgo)
 
 
 def prepare_side(runner, strips, rpy, buf, frame_id):
@@ -97,7 +126,7 @@ def parallax_log_failure():
 def parallax_begin(runner, frame_id, timestamp_eof, car_state, curvature, valid, audio=None):
   """For a head that reads no output of this frame's Big run (V4): its forecast during the Big wait. Returns
   (begun, forecast); parallax_step then adds the Big row (finish) or marks the frame missing."""
-  speed = max(0., car_state.vEgo)
+  speed = signed_speed(car_state)
   if not (valid and math.isfinite(speed) and math.isfinite(curvature)):
     return False, None
   try:
@@ -119,7 +148,7 @@ def parallax_step(runner, model_v2, row, valid, early):
   if begun:
     try:
       if valid and row is not None:
-        runner.finish(row)
+        runner.finish_later(row)  # added at the start of the next frame, while the GPU runs Big
         result = forecast
       else:
         # no Big row for this frame: it is held as a skipped frame and its forecast is not used

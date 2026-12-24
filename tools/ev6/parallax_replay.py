@@ -38,7 +38,7 @@ SLOWEST = 2.0                 # m/s
 def keep(kind, m):
   """Only what modeld reads: the messages themselves would keep every whole log in memory"""
   if kind == "carState":
-    return SimpleNamespace(**{k: getattr(m, k) for k in ("vEgo", "leftBlinker", "rightBlinker", "leftBlindspot", "rightBlindspot")})
+    return SimpleNamespace(**{k: getattr(m, k) for k in ("vEgo", "gearShifter", "leftBlinker", "rightBlinker", "leftBlindspot", "rightBlindspot")})
   fields = {"controlsState": "curvature", "deviceState": "deviceType", "narrowRoadCameraState": "sensor", "driverMonitoringState": "isRHD",
             "lateralDelay": "lateralDelay"}
   if kind == "extrinsicsCalibration":

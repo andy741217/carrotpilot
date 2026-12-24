@@ -2222,7 +2222,7 @@
         {
           "id": "parallax",
           "title": "Parallax",
-          "description": "commaai Parallax V4.2.14, needs a Chestnut",
+          "description": "commaai Parallax V4.2.16, needs a Chestnut",
           "items": [
             {
               "key": "ParallaxModel",

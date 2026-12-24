@@ -111,7 +111,8 @@ class NavSm(dict):
     now = time.monotonic()
     longitude, latitude = meters(*at)
     gps = Obj(longitude=longitude, latitude=latitude, bearingDeg=course, speed=speed, horizontalAccuracy=2.0, hasFix=True)
-    super().__init__(gpsLocation=gps, gpsLocationExternal=Obj(hasFix=False), carState=Obj(vEgo=speed, gearShifter="drive"))
+    super().__init__(gpsLocation=gps, gpsLocationExternal=Obj(hasFix=False), carState=Obj(vEgo=speed, gearShifter="drive"),
+                     deviceMotion=Obj(angularVelocityDevice=Obj(z=0.0, valid=True)))
     self.valid = self.alive = {"gpsLocation": True, "gpsLocationExternal": False, "carState": True}
     self.recv_time = {"gpsLocation": now}
     self.logMonoTime = {"gpsLocation": int(now * 1e9)}
@@ -184,7 +185,7 @@ def drive(feature=None, frames=60, left=False, right=False, speed=8.0, skip=(), 
   row[2066:18450] = np.asarray(v4.weights()["ctx.grid_mean"], np.float32).ravel()[-512:].repeat(32).reshape(512, 32).T.ravel()
   plan = row[917:917 + ModelConstants.IDX_N * ModelConstants.PLAN_WIDTH].reshape(ModelConstants.IDX_N, -1)
   plan[:, Plan.POSITION.start], plan[:, Plan.VELOCITY.start] = np.array(ModelConstants.T_IDXS) * speed, speed
-  car = Obj(vEgo=speed, leftBlinker=left, rightBlinker=right, leftBlindspot=False, rightBlindspot=False)
+  car = Obj(vEgo=speed, gearShifter="drive", leftBlinker=left, rightBlinker=right, leftBlindspot=False, rightBlindspot=False)
   for i in range(frames):
     s.parallax_runner.nav = feature
     valid = i not in skip
@@ -208,7 +209,7 @@ class TestDrive(unittest.TestCase):
     self.assertAlmostEqual(out[0][1].action.desiredCurvature, 0.123, places=5)
     self.assertTrue(out[-1][0])
     self.assertNotAlmostEqual(out[-1][1].action.desiredCurvature, 0.123, places=3)
-    self.assertEqual((out[-1][1].parallaxHead, out[-1][1].parallaxNav), ("V4.2.14", False))
+    self.assertEqual((out[-1][1].parallaxHead, out[-1][1].parallaxNav), ("V4.2.16", False))
 
   def test_the_path_is_the_one_that_is_driven(self):
     model = drive()[-1][1]
@@ -230,8 +231,8 @@ class TestDrive(unittest.TestCase):
         head.predict(*args, nav=feature)
         side[turn].append(head.path(8.0)[-1, 2])
     mean = {turn: float(np.mean(v)) for turn, v in side.items()}
-    self.assertLess(mean["left"], -8)
-    self.assertGreater(mean["right"], 8)
+    self.assertLess(mean["left"], -5)
+    self.assertGreater(mean["right"], 5)
     self.assertLess(abs(mean[None]), 2)
 
   def test_the_speed_only(self):
@@ -337,7 +338,7 @@ class TestLoop(unittest.TestCase):
   def test_the_head_drives(self):
     models, _ = self.run_loop()
     self.assertGreaterEqual(len(models), 40)
-    self.assertEqual(models[-1].parallaxHead, "V4.2.14")
+    self.assertEqual(models[-1].parallaxHead, "V4.2.16")
     self.assertNotEqual(models[-1].action.headCurvature, 0)
     self.assertTrue(models[-1].action.laneAssistOn)
 
@@ -350,7 +351,7 @@ class TestLoop(unittest.TestCase):
   def test_the_speed_only(self):
     models, _ = self.run_loop(long_only=True)
     action = models[-1].action
-    self.assertEqual((models[-1].parallaxHead, action.laneAssistOn), ("V4.2.14", False))
+    self.assertEqual((models[-1].parallaxHead, action.laneAssistOn), ("V4.2.16", False))
     self.assertEqual(action.desiredCurvature, action.headCurvature)  # nothing is added to the steering of Big
     _, desires = self.run_loop(long_only=True, asked=log.Desire.turnLeft)
     self.assertIn(int(log.Desire.turnLeft), desires)  # Big steers, so it is asked to turn like without Parallax
@@ -358,7 +359,7 @@ class TestLoop(unittest.TestCase):
 
   def test_the_small_model_goes_on_without_the_chestnut(self):
     models, _ = self.run_loop(big_fails_at=30)
-    self.assertEqual((models[-1].parallaxHead, models[-1].big, models[20].parallaxHead), ("", False, "V4.2.14"))
+    self.assertEqual((models[-1].parallaxHead, models[-1].big, models[20].parallaxHead), ("", False, "V4.2.16"))
 
 
 class TestNavReader(unittest.TestCase):

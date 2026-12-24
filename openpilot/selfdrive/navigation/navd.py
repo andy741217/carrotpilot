@@ -9,14 +9,19 @@ from openpilot.common.api import API_HOST, Api
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.navigation.course import CarCourse
 from openpilot.selfdrive.navigation.helpers import latest_gps_source, mapbox_token
-from openpilot.selfdrive.navigation.route import ASSIST, along_path, corner_angle, local_meters
+from openpilot.selfdrive.navigation.route import ASSIST, along_path, corner_angle, goes_along, local_meters
 
 REROUTE_DISTANCE = 25
 MANEUVER_TRANSITION_THRESHOLD = 10
 REROUTE_COUNTER_MIN = 3
 NEXT_STEP_NEAR, NEXT_STEP_ALONG = 30, 8  # m from the maneuver, m along the step after it: then that one is followed
+WRONG_WAY_DEG = 120  # farther than this from the direction of the route = against it. A car that crosses it is not
+WRONG_WAY_SPEED = 3  # m/s
+UTURN_DISTANCE = 50  # meters from the end of a step: a car that drives back here along the next step made its U-turn
 ROUTE_RESEND_PERIOD = 10  # updates (seconds); a restarted mapsd gets the route within this
+REROUTE_MOVED = 50  # meters from the place of the last route request: a car parked off the road does not ask for the same route again and again
 RECOMPUTE_HOLD = 10  # updates (seconds) between route requests
 
 
@@ -41,7 +46,8 @@ class RouteEngine:
     self.params = params if params is not None else Params()
 
     self.last_position = None  # (longitude, latitude)
-    self.last_bearing = None
+    self.last_speed = 0.
+    self.course = CarCourse()
 
     self.nav_destination = None
     self.step_idx = None
@@ -50,6 +56,7 @@ class RouteEngine:
 
     self.recompute_hold = 0
     self.reroute_counter = 0
+    self.requested_at = None  # (longitude, latitude) of the last request to Mapbox, None = the route is the one the driver chose
 
     self.chosen = None  # the NavDestination whose own route is in use
     self.assist = 0
@@ -63,7 +70,8 @@ class RouteEngine:
     source = latest_gps_source(self.sm)
     if source is not None:
       gps = self.sm[source]
-      self.last_position, self.last_bearing = (gps.longitude, gps.latitude), gps.bearingDeg
+      self.last_position, self.last_speed = (gps.longitude, gps.latitude), gps.speed
+      self.course.look(self.sm)
     route = self.route
     try:
       self.recompute_route(gps_ok=source is not None)
@@ -90,6 +98,7 @@ class RouteEngine:
       self.chosen = destination.get('id')
       self.nav_destination = new_destination
       self.set_route(destination['steps'])
+      self.requested_at = None
       self.reroute_counter = 0
       return
 
@@ -125,8 +134,8 @@ class RouteEngine:
       'alternatives': 'false',
       'language': lang,
     }
-    if self.last_bearing is not None:
-      params['bearings'] = f"{(self.last_bearing + 360) % 360:.0f},90;"
+    if self.course.degrees is not None:  # else the car did not drive yet, and the route may begin either way
+      params['bearings'] = f"{self.course.degrees % 360:.0f},90;"
 
     coords_str = ';'.join(f'{lon},{lat}' for lon, lat in (self.last_position, destination))
     url = self.mapbox_host + '/directions/v5/mapbox/driving-traffic/' + coords_str
@@ -139,6 +148,7 @@ class RouteEngine:
       r = resp.json()
       if len(r['routes']):
         self.set_route(r['routes'][0]['legs'][0]['steps'])
+        self.requested_at = self.last_position
       else:
         cloudlog.warning("Got empty route response")
         self.clear_route()
@@ -229,6 +239,18 @@ class RouteEngine:
     self.step_idx = None
     self.nav_destination = None
 
+  def wrong_way(self):
+    """The car drives against the current step. A step that comes back on the same road has a stretch in the direction of the car too."""
+    assert self.step_idx is not None and self.route_geometry is not None and self.last_position is not None
+    if self.course.degrees is None or self.last_speed < WRONG_WAY_SPEED:
+      return False
+    along = [goes_along(path, self.last_position, self.course.degrees, REROUTE_DISTANCE, WRONG_WAY_DEG)
+             for path in self.route_geometry[self.step_idx:self.step_idx + 2]]
+    if not along[0] and along[1] and np.linalg.norm(local_meters(self.last_position, self.route_geometry[self.step_idx][-1])) < UTURN_DISTANCE:
+      self.step_idx += 1  # a U-turn: the car never drives past the end of the step before it
+      return False
+    return not along[0]
+
   def should_recompute(self):
     if self.step_idx is None:
       return True
@@ -238,17 +260,17 @@ class RouteEngine:
     if self.step_idx == len(self.route) - 1:
       return False
 
-    # TODO: Check for going wrong way in segment
-    if along_path(self.route_geometry[self.step_idx], self.last_position)[1] > REROUTE_DISTANCE:
+    if along_path(self.route_geometry[self.step_idx], self.last_position)[1] > REROUTE_DISTANCE or self.wrong_way():
       self.reroute_counter += 1
     else:
       self.reroute_counter = 0
-    return self.reroute_counter > REROUTE_COUNTER_MIN
+    moved = self.requested_at is None or np.linalg.norm(local_meters(self.last_position, self.requested_at)) > REROUTE_MOVED
+    return bool(moved and self.reroute_counter > REROUTE_COUNTER_MIN)
 
 
 def main():
   pm = messaging.PubMaster(['navInstruction', 'navRoute'])
-  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal'])
+  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'carState', 'deviceMotion'])
 
   rk = Ratekeeper(1.0)
   route_engine = RouteEngine(sm, pm)

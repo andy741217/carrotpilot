@@ -91,10 +91,10 @@ class MapsD:
 def main():
   rk = Ratekeeper(20.0)
   params = weights()
-  # a head without map weights: no map input, and the carState socket and the tile loader are not made either
+  # a head without map weights: no map input, and the car's sockets and the tile loader are not made either
   model_map = ModelMap(params) if 'nav.out.weight' in params else None
   loader = TileLoader().start() if model_map is not None else None
-  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'navRoute'] + (['carState'] if model_map is not None else []))
+  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'navRoute'] + (['carState', 'deviceMotion'] if model_map is not None else []))
   pm = messaging.PubMaster(['navModelInput']) if model_map is not None else None
   screen = Params().get_bool("NavigationEnabled")  # the grey map on the C4's own screen, drawn only when that is switched on
   server = VisionIpcServer('mapsd')
