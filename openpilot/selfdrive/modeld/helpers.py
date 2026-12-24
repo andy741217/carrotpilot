@@ -47,5 +47,10 @@ def parallax_selected(params=None) -> bool:
   except Exception:  # params library from before the setting existed
     return False
 
+def choose_parallax(on: bool, params=None) -> None:
+  """The model list: Parallax instead of the chosen Chestnut model, or that model again. Takes effect with the next start of the car"""
+  from openpilot.common.params import Params
+  (params or Params()).put_bool("ParallaxModel", on)
+
 def chestnut_compiled() -> bool:
   return parallax_selected()

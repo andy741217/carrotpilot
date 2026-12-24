@@ -20,6 +20,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.common.hardware.hw import Paths
 
 from openpilot.cereal import messaging, custom
+from openpilot.selfdrive.modeld.helpers import choose_parallax
 from openpilot.sunnypilot.models.fetcher import ModelFetcher
 from openpilot.sunnypilot.models.offline_models import bundled_model_path
 from openpilot.sunnypilot.models.helpers import (ACTIVE_BUNDLE_KEYS, get_active_bundle, get_selected_bundle,
@@ -425,6 +426,8 @@ class ModelManagerSP:
         raise DownloadCancelled("Download cancelled")
       self.selected_bundle.status = custom.ModelManagerSP.DownloadStatus.downloaded
       self.params.put(ACTIVE_BUNDLE_KEYS[source], model_bundle.to_dict(), block=True)
+      if source == "chestnut":
+        choose_parallax(False, self.params)  # the driver chose another big model, on the device or in sunnylink
       self.active_bundle = get_active_bundle(self.params, chestnut=self.chestnut_present)
 
     except DownloadCancelled:

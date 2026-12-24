@@ -9,10 +9,45 @@ import os
 import time
 
 from openpilot.common.hardware.hw import Paths
+from openpilot.selfdrive.modeld.helpers import choose_parallax, parallax_selected
 from openpilot.selfdrive.ui.ui_state import ui_state, ChestnutState
 from openpilot.sunnypilot.models.fetcher import get_cached_bundles
-from openpilot.sunnypilot.models.helpers import get_active_source, get_selected_bundle, resolve_bundle_by_ref
+from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_active_source, get_selected_bundle, resolve_bundle_by_ref
 from openpilot.sunnypilot.models.model_name import DEFAULT_BIG_MODEL, DEFAULT_MODEL
+
+
+PARALLAX = "Parallax V4.2.16"  # NAME in modeld/parallax/heads/v4.py, which the screen does not load
+
+
+def parallax_name() -> str | None:
+  """Its name when Parallax drives instead of the chosen Chestnut model, else None."""
+  if not parallax_selected(ui_state.params):
+    return None
+  return PARALLAX + (" + Springbock" if ui_state.params.get_bool("ParallaxLongOnly") else "")
+
+
+def parallax_status() -> str | None:
+  """How far its download is, None when it is switched off or there."""
+  if not ui_state.params.get_bool("ParallaxModel") or parallax_selected(ui_state.params):
+    return None
+  text = ui_state.params.get("ParallaxDownload") or ""  # written for the phone page, in Chinese
+  if text.startswith("下載中"):
+    return f"downloading {text.split()[-1]}"
+  if text.startswith("下載失敗"):
+    return "download failed, trying again"
+  return {"等待 Wi-Fi": "waiting for wi-fi", "核對中": "verifying"}.get(text, "not downloaded yet")
+
+
+def select_parallax() -> None:
+  # another big model that is still on its way would switch it off again
+  ui_state.params.remove("ModelManager_DownloadRef")
+  choose_parallax(True, ui_state.params)
+
+
+def select_default(source: str) -> None:
+  ui_state.params.remove(ACTIVE_BUNDLE_KEYS[source])
+  if source == "chestnut":
+    choose_parallax(False, ui_state.params)
 
 
 def model_cache_size_mb() -> float:
@@ -58,6 +93,9 @@ def carrying_model() -> tuple[str | None, str | None, str | None]:
   when a Default big cannot carry, stock modeld runs the Default small, never the
   small slot's pick; a custom big has no automatic fallback yet -> (None, None, None)."""
   source = active_source()
+  if parallax := parallax_name():  # stock modeld runs it, so its fallback is the Default small as well
+    name = parallax if source == "chestnut" else default_model_name("qcom")
+    return source, name, name
   if source == "chestnut":
     bundle = get_selected_bundle(ui_state.params, "chestnut")
     if bundle:
@@ -98,6 +136,10 @@ def model_info() -> tuple[str, str, str]:
 
   active_name = active_bundle.displayName if active_bundle else default_model_name(source)
   other_name = other_bundle.displayName if other_bundle else default_model_name(other)
+  if parallax := parallax_name():
+    if source == "chestnut":
+      return source, parallax, other_name
+    return source, default_model_name("qcom"), parallax
   return source, active_name, other_name
 
 

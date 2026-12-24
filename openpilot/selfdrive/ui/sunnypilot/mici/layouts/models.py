@@ -10,12 +10,13 @@ import raylib_nb as rl
 
 from openpilot.cereal import custom
 from openpilot.selfdrive.ui.mici.widgets.dialog import BigConfirmationDialog, BigDialog
-from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_selected_bundle
+from openpilot.sunnypilot.models.helpers import get_selected_bundle
 from openpilot.selfdrive.ui.mici.widgets.button import BigButton, BigParamControl
 from openpilot.selfdrive.ui.ui_state import ui_state, device
 from openpilot.selfdrive.ui.sunnypilot.model_info import (active_source, big_model_state, bundles_for_source, carrying_model,
-                                                           default_model_name, model_cache_size_mb, model_info, queued_name,
-                                                           refresh_in_progress, refresh_model_list)
+                                                           PARALLAX, default_model_name, model_cache_size_mb, model_info,
+                                                           parallax_name, parallax_status, queued_name, refresh_in_progress,
+                                                           refresh_model_list, select_default, select_parallax)
 from openpilot.system.ui.lib.application import FontWeight, gui_app
 from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.widgets import Widget
@@ -33,6 +34,8 @@ def _model_info() -> tuple[str, str, str]:
     big = get_selected_bundle(ui_state.params, "chestnut")
     carry_display = big.displayName if big else default_model_name("chestnut")
   active_text = (carry_display or active_name).lower()
+  if download := parallax_status():
+    return active_text, "parallax", download
   if state == 'failed':
     return active_text, tr("big model"), tr("unavailable")
   if state == 'loading':
@@ -131,7 +134,10 @@ class ModelsLayoutMici(NavScroller):
     active = active_source()
     for source, label in (("qcom", tr("small models")), ("chestnut", tr("big models"))):
       bundle = get_selected_bundle(ui_state.params, source)
-      value = (bundle.internalName if bundle else default_model_name(source)).lower()
+      name = bundle.internalName if bundle else default_model_name(source)
+      if source == "chestnut":
+        name = parallax_name() or name
+      value = name.lower()
       if source == active:
         value += f" ({tr('active')})"
       btn = BigButton(label.lower(), value=value)
@@ -146,7 +152,7 @@ class ModelsLayoutMici(NavScroller):
     favorites = set(favs.split(';')) if favs else set()
 
     bundles = bundles_for_source(source)
-    if not bundles:
+    if not bundles and source != "chestnut":  # Parallax does not come from the model list
       gui_app.push_widget(BigDialog(title=tr("No models available"),
                                     description=tr("No models are available for this hardware yet. Connect to the internet and refresh the model list.")))
       return
@@ -164,6 +170,11 @@ class ModelsLayoutMici(NavScroller):
         folder_buttons.insert(0, btn)
       else:
         folder_buttons.append(btn)
+    if source == "chestnut":
+      status = tr("active") if parallax_name() else parallax_status() or ""
+      parallax_btn = BigButton(PARALLAX.lower(), value=status)
+      parallax_btn.set_click_callback(self._select_parallax)
+      folder_buttons.insert(0, parallax_btn)
     self._push_selection_view(folder_buttons)
 
   def _pop_to_main(self):
@@ -174,8 +185,12 @@ class ModelsLayoutMici(NavScroller):
     ui_state.params.put("ModelManager_DownloadRef", bundle.ref)
     self._pop_to_main()
 
+  def _select_parallax(self):
+    select_parallax()
+    self._pop_to_main()
+
   def _select_default(self, source):
-    ui_state.params.remove(ACTIVE_BUNDLE_KEYS[source])
+    select_default(source)
     self._pop_to_main()
 
   def _confirm_clear_cache(self):

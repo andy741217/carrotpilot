@@ -87,7 +87,7 @@ sections:
   - key: ParallaxModel
     widget: toggle
     title: 使用 Parallax 模型
-    description: 熄火才能改，下次發動生效。需要 Chestnut，模型（767 MB）會在停車連 Wi-Fi 時自動下載，下載完成前仍用原本的模型。實驗模型：可能突然轉彎、偏離車道，或看到行人不停。請隨時準備接手。
+    description: 熄火才能改，下次發動生效。需要 Chestnut，模型（767 MB）會在停車連 Wi-Fi 時自動下載，下載完成前仍用原本的模型。在模型清單選別的 Chestnut 模型會自動關掉。實驗模型：可能突然轉彎、偏離車道，或看到行人不停。請隨時準備接手。
     enablement:
     - $ref: '#/macros/offroad'
   - key: ParallaxLongOnly

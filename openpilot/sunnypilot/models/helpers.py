@@ -14,7 +14,7 @@ from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.hardware.hw import Paths
 from openpilot.selfdrive.modeld.helpers import chestnut_present
-from openpilot.sunnypilot.models.offline_models import bundled_model_path
+from openpilot.sunnypilot.models.offline_models import bundled_model_path, bundled_models
 
 # SET ME TO THE EXACT JSON VERSION WE SET IN SUNNYPILOT_MODELS REPO
 REQUIRED_JSON_VERSION = 21
@@ -163,9 +163,11 @@ def _validate_active_bundle(params: Params, source: str, available_bundles: list
 
 
 def validate_active_bundles(params: Params, source_bundles: dict[str, list[custom.ModelManagerSP.ModelBundle]]) -> None:
-  # an empty list means the fetch failed, not that the catalog dropped the bundle
+  # nothing but the repository's own bundles means the fetch failed, not that the catalog dropped the bundle
   for source, bundles in source_bundles.items():
-    _validate_active_bundle(params, source, bundles or None)
+    own = {bundle["ref"] for bundle in bundled_models(source)}
+    fetched = any(bundle.ref not in own for bundle in bundles)
+    _validate_active_bundle(params, source, bundles if fetched else None)
   get_active_model_runner(params, force_check=True)
 
 
