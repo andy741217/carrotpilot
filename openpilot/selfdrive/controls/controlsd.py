@@ -152,6 +152,7 @@ class Controls(ControlsExt):
     torque_kwargs = {}
     if isinstance(self.LaC, LatControlTorque):
       torque_kwargs["freeze_integrator_for_shaping"] = self.freeze_integrator_for_shaping
+      torque_kwargs["undamped_curvature"] = self.get_undamped_curvature(model_v2)
     steer, lateral_output, lac_log = self.LaC.update(CC.latActive, CS, self.VM, lp,
                                                      self.steer_limited_by_safety, self.desired_curvature,
                                                      self.calibrated_pose, curvature_limited, lat_delay, **torque_kwargs)

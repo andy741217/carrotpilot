@@ -94,6 +94,14 @@ sections:
     widget: toggle
     title: Parallax 高速車道置中
     description: 時速 72 公里以上，用車道線把 Parallax 輕輕拉回車道中央。打方向燈或變換車道時不作用。
+  - key: ParallaxAssistUndamped
+    widget: toggle
+    title: 車道置中不經過高速抑制
+    description: 開：Parallax 車道置中的修正直接送出，減少時速 90 公里以上慢慢左右飄的可能。關：跟方向盤目標一起被高速抑制減弱。只在 Parallax 高速車道置中開著時有作用。
+  - key: ParallaxAccelBoost
+    widget: toggle
+    title: Parallax 加速加成
+    description: 關：照 Parallax 要求的加速度開。開：依駕駛風格再多加一點油門（標準約 0.15 m/s² 加 10%）。不影響原本的模型。
 - id: camera
   title: Camera
   description: Camera position and calibration

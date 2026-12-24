@@ -22,7 +22,12 @@ class HighwayDamping:
     self.alpha = 1 - math.exp(-2 * math.pi * CORNER_HZ * dt)
     self.slow = None
 
-  def update(self, curvature, speed, active):
+  def update(self, curvature, speed, active, undamped=0.0):
+    """undamped: the part of the curvature that passes unchanged. The lane centering assist of Parallax is already slow and
+    small, the lag of the damping would only take away its stability margin."""
+    return self.damp(curvature - undamped, speed, active) + undamped if undamped else self.damp(curvature, speed, active)
+
+  def damp(self, curvature, speed, active):
     if not active or self.slow is None:
       self.slow = curvature
       return curvature

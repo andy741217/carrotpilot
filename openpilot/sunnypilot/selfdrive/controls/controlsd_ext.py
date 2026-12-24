@@ -27,6 +27,7 @@ class ControlsExt(ModelStateBase):
     self._param_update_time: float = 0.0
     self.blinker_pause_lateral = BlinkerPauseLateral()
     self.lat_active = False
+    self.parallax_assist_undamped = True
     self._lead_frame = -1
     self._leads: tuple[dict, dict] = ({}, {})
 
@@ -45,11 +46,18 @@ class ControlsExt(ModelStateBase):
   def get_params_sp(self, sm: messaging.SubMaster) -> None:
     if time.monotonic() - self._param_update_time > PARAMS_UPDATE_PERIOD:
       self.blinker_pause_lateral.get_params()
+      self.parallax_assist_undamped = bool(self.params.get("ParallaxAssistUndamped", return_default=True))
 
       if self.CP.lateralTuning.which() == 'torque':
         self.lat_delay = get_lat_delay(self.params, sm["lateralDelay"].lateralDelay)
 
       self._param_update_time = time.monotonic()
+
+  def get_undamped_curvature(self, model_v2) -> float:
+    """The correction of Parallax's lane centering assist, which skips the highway damping while the driver's switch is on."""
+    if not self.parallax_assist_undamped or not model_v2.parallaxHead:
+      return 0.0
+    return model_v2.action.desiredCurvature - model_v2.action.headCurvature
 
   def get_lat_active(self, sm: messaging.SubMaster) -> bool:
     self.lat_active = self._get_lat_active(sm)

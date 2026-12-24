@@ -43,6 +43,12 @@ class TestHighwayDamping(unittest.TestCase):
     damping.update(2e-3, 30, False)
     self.assertAlmostEqual(damping.update(2e-3, 30, True), 2e-3)
 
+  def test_the_undamped_part_passes_unchanged(self):
+    plain, both = hd.HighwayDamping(), hd.HighwayDamping()
+    for i in range(1000):
+      model, assist = 1.4e-4 * math.sin(2 * math.pi * 0.9 * i / 100), 2e-4 * math.sin(2 * math.pi * 0.12 * i / 100)
+      self.assertAlmostEqual(both.update(model + assist, 32.0, True, assist), plain.update(model, 32.0, True) + assist, delta=1e-12)
+
 
 if __name__ == "__main__":
   unittest.main()

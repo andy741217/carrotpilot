@@ -7,6 +7,7 @@ import openpilot.cereal.messaging as messaging
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
+from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
@@ -19,6 +20,7 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.selfdrive.navigation.route import SLOW_BRAKE, Arrival, TurnSpeed
 from openpilot.common.swaglog import cloudlog
 
+from openpilot.sunnypilot import PARAMS_UPDATE_PERIOD
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
@@ -44,6 +46,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.fcw = False
     self.dt = dt
     self.accel_boost = AccelBoost()
+    self.params = Params()
+    self.parallax_boost = False
+    self.params_read_t = -np.inf
     self.curve_speed = CurveSpeed(dt)
     self.turn_speed = TurnSpeed()
     self.arrival = Arrival()
@@ -133,7 +138,11 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.a_cruise = get_cruise_accel(v_cruise, self.v_desired_filter.x, self.a_cruise, prev_output_a_target, self.dt, a_cruise_min)
     cruise_should_stop = should_stop(v_ego, self.a_cruise)
 
-    output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
+    # Parallax was trained on how hard its driver accelerates: its request goes out as it is, unless the driver wants the boost on it too
+    if sm['modelV2'].parallaxHead and not self.read_parallax_boost():
+      self.accel_boost.reset()
+    else:
+      output_a_target_e2e = self.accel_boost.update(sm, output_a_target_e2e, curve_offset)
 
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
@@ -144,6 +153,12 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
+
+  def read_parallax_boost(self):
+    if time.monotonic() - self.params_read_t > PARAMS_UPDATE_PERIOD:
+      self.params_read_t = time.monotonic()
+      self.parallax_boost = bool(self.params.get("ParallaxAccelBoost", return_default=True))
+    return self.parallax_boost
 
   def publish(self, sm, pm):
     plan_send = messaging.new_message('longitudinalPlan')
