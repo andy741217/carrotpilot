@@ -29,6 +29,12 @@ V_EGO_STATIONARY = 4.   # no stationary object flag below this speed
 
 RADAR_TO_CAMERA = 1.52  # RADAR is ~ 1.5m ahead from center of mesh frame
 
+# In a turn, what stands straight ahead is beside the road: a radar target that the model does not see also has to be
+# near the planned path to count as a lead. EV6 only, sunnylink (Cruise) turns it on from the next start of the car.
+TURN_LEAD_PARAM = "Ev6TurnLeadCheck"
+TURN_LEAD_MAX_OFFSET = 1.5  # m
+SCC_TRACK_ID = 0            # the car's own choice of lead, its lateral position is always 0
+
 
 class KalmanParams:
   def __init__(self, dt: float):
@@ -99,10 +105,14 @@ class Track:
       "radarTrackId": self.identifier,
     }
 
-  def potential_low_speed_lead(self, v_ego: float):
+  def potential_low_speed_lead(self, v_ego: float, path: tuple[np.ndarray, np.ndarray] | None = None):
     # stop for stuff in front of you and low speed, even without model confirmation
     # Radar points closer than 0.75, are almost always glitches on toyota radars
-    return abs(self.yRel) < 1.0 and (v_ego < V_EGO_STATIONARY) and (0.75 < self.dRel < 25)
+    if not (abs(self.yRel) < 1.0 and (v_ego < V_EGO_STATIONARY) and (0.75 < self.dRel < 25)):
+      return False
+    if path is None or self.identifier == SCC_TRACK_ID or path[0][-1] < self.dRel + RADAR_TO_CAMERA:
+      return True
+    return abs(self.yRel + float(np.interp(self.dRel + RADAR_TO_CAMERA, *path))) < TURN_LEAD_MAX_OFFSET
 
   def __str__(self):
     ret = f"x: {self.dRel:4.1f}  y: {self.yRel:4.1f}  v: {self.vRel:4.1f}  a: {self.aLeadK:4.1f}"
@@ -175,9 +185,17 @@ def get_RadarState_from_vision(lead_msg: capnp._DynamicStructReader, v_ego: floa
   }
 
 
+def planned_path(model: capnp._DynamicStructReader) -> tuple[np.ndarray, np.ndarray] | None:
+  """Forward and right, from the camera. None when it cannot be used, which leaves the choice of leads as it is without it."""
+  x, y = np.array(model.position.x), np.array(model.position.y)
+  if len(x) < 2 or len(x) != len(y) or not (np.isfinite(x).all() and np.isfinite(y).all()) or (np.diff(x) < 0).any():
+    return None
+  return x, y
+
+
 def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capnp._DynamicStructReader,
              model_v_ego: float, lead_prob: float, CP: structs.CarParams, CP_SP: structs.CarParamsSP,
-             low_speed_override: bool = True, prev_id: int = -1) -> dict[str, Any]:
+             low_speed_override: bool = True, prev_id: int = -1, path: tuple[np.ndarray, np.ndarray] | None = None) -> dict[str, Any]:
   # Determine leads, this is where the essential logic happens
   if len(tracks) > 0 and ready and lead_prob > .5:
     track = match_vision_to_track(v_ego, lead_msg, tracks, prev_id)
@@ -192,7 +210,7 @@ def get_lead(v_ego: float, ready: bool, tracks: dict[int, Track], lead_msg: capn
     lead_dict = get_RadarState_from_vision(lead_msg, v_ego, model_v_ego, lead_prob)
 
   if low_speed_override:
-    low_speed_tracks = [c for c in tracks.values() if c.potential_low_speed_lead(v_ego)]
+    low_speed_tracks = [c for c in tracks.values() if c.potential_low_speed_lead(v_ego, path)]
     if len(low_speed_tracks) > 0:
       closest_track = min(low_speed_tracks, key=lambda c: c.dRel)
 
@@ -213,9 +231,10 @@ def get_custom_yrel(CP: structs.CarParams, CP_SP: structs.CarParamsSP, lead_dict
 
 
 class RadarD:
-  def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParams, delay: float = 0.0):
+  def __init__(self, CP: structs.CarParams, CP_SP: structs.CarParams, delay: float = 0.0, turn_lead_check: bool = False):
     self.CP = CP
     self.CP_SP = CP_SP
+    self.turn_lead_check = turn_lead_check
 
     self.current_time = 0.0
     self.tracks: dict[int, Track] = {}
@@ -285,7 +304,8 @@ class RadarD:
           self.lead_prob_filters[i].update(lead_prob)
 
       self.radar_state.leadOne = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[0], model_v_ego, self.lead_prob_filters[0].x,
-                                          self.CP, self.CP_SP, low_speed_override=True, prev_id=self.lead_ids[0])
+                                          self.CP, self.CP_SP, low_speed_override=True, prev_id=self.lead_ids[0],
+                                          path=planned_path(sm['modelV2']) if self.turn_lead_check and self.v_ego < V_EGO_STATIONARY else None)
       self.radar_state.leadTwo = get_lead(self.v_ego, self.ready, self.tracks, leads_v3[1], model_v_ego, self.lead_prob_filters[1].x,
                                           self.CP, self.CP_SP, low_speed_override=False, prev_id=self.lead_ids[1])
       self.lead_ids = [self.radar_state.leadOne.radarTrackId if self.radar_state.leadOne.present else -1,
@@ -317,7 +337,12 @@ def main() -> None:
   sm = messaging.SubMaster(['modelV2', 'carState', 'radarTracks'], poll='modelV2')
   pm = messaging.PubMaster(['radarState'])
 
-  RD = RadarD(CP, CP_SP, CP.radarDelay)
+  try:
+    turn_lead_check = CP.carFingerprint == "KIA_EV6" and Params().get_bool(TURN_LEAD_PARAM)
+  except Exception:  # params library from before the setting existed
+    turn_lead_check = False
+
+  RD = RadarD(CP, CP_SP, CP.radarDelay, turn_lead_check)
 
   while 1:
     sm.update()

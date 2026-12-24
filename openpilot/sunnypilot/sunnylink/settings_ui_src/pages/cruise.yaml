@@ -254,3 +254,17 @@ sections:
       - type: capability
         field: has_icbm
         equals: true
+- id: ev6_turn_lead_check
+  title: EV6 轉彎前車判斷
+  description: Low-speed lead selection in turns for the Kia EV6
+  visibility:
+  - type: capability
+    field: brand
+    equals: hyundai
+  items:
+  - key: Ev6TurnLeadCheck
+    widget: toggle
+    title: 轉彎時忽略路線外的東西
+    description: 熄火才能改，下次發動生效。只對 EV6 有作用。低速轉彎時，只有雷達看到、又不在轉彎路線上的東西，不再當成前車而減速。
+    enablement:
+    - $ref: '#/macros/offroad'
