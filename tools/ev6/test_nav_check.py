@@ -10,6 +10,7 @@ from types import SimpleNamespace as Obj
 from unittest import mock
 
 from opendbc.car.hyundai.hyundaicanfd import FREEWAY_COUNTRIES, freeway_info
+from opendbc.car.hyundai.values import HyundaiSafetyFlags
 from tools.ev6 import nav_check
 from tools.ev6.test_mapweb import server
 
@@ -94,6 +95,13 @@ class TestReport(unittest.TestCase):
   def test_countries_are_those_of_the_car_code(self):
     self.assertEqual(tuple(nav_check.COUNTRIES), FREEWAY_COUNTRIES)
 
+  def test_who_drove(self):
+    for param, line in ((1 | 1024, "模式：原車自己開，C4 只截斷導航"), (34845, "模式：C4 控車")):
+      stats = nav_check.Stats()
+      stats.add_file([Obj(which=lambda: "carParams", carParams=Obj(safetyConfigs=[Obj(safetyParam=param)])), can((0x1E0, cluster(0), 2))])  # noqa: B023
+      self.assertIn(line, stats.report())
+    self.assertEqual(int(HyundaiSafetyFlags.CANFD_NAVI_INTERCEPT), nav_check.NAVI_INTERCEPT)
+
   def test_nothing_recorded(self):
     self.assertIn("沒有任何 CAN 資料", nav_check.Stats().report()[-1])
 
@@ -107,7 +115,8 @@ class TestPage(unittest.TestCase):
       (Path(folder.name) / name / "rlog.zst").touch()
     self.found = nav_check.drives(folder.name)
     self.onroad = False
-    self.check = server.DriveCheck(Obj(get_bool=self.get_bool))
+    self.intercept, self.checked_key = False, []
+    self.check = server.DriveCheck(Obj(get_bool=self.get_bool, put_bool=self.put_bool, check_key=self.checked_key.append))
     self.check.COMMAND = [sys.executable, "-c", "import sys; print('<b>', sys.argv[1])"]
     patch = mock.patch.object(nav_check, "drives", lambda: self.found)
     patch.start()
@@ -120,8 +129,47 @@ class TestPage(unittest.TestCase):
   def get_bool(self, key):
     keys = (Path(__file__).resolve().parents[2] / "openpilot/common/params_keys.h").read_text()
     self.assertIn(f'{{"{key}", ', keys)  # Params refuses names that are not in this list
-    self.assertEqual(key, "IsOffroad")
-    return not self.onroad
+    self.assertIn(key, ("IsOffroad", "AdasNaviIntercept"))
+    return self.intercept if key == "AdasNaviIntercept" else not self.onroad
+
+  def put_bool(self, key, value, block=False):
+    self.assertEqual(key, "AdasNaviIntercept")
+    self.intercept = value
+
+  def post(self, body, origin="http://127.0.0.1", kind="application/x-www-form-urlencoded", path="/hda"):
+    port = self.http.server_address[1]
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    connection.request("POST", path, body, headers={"Origin": f"{origin}:{port}", "Content-Type": kind})
+    answer = connection.getresponse()
+    answer.read()
+    connection.close()
+    return answer.status
+
+  def test_choose_who_drives(self):
+    self.assertIn("現在：C4 控車", self.get("/hda")[1])
+    self.assertEqual(self.post("stock=1"), 303)
+    self.assertTrue(self.intercept)
+    self.assertIn("現在：原車自己開", self.get("/hda")[1])
+    self.assertEqual(self.post("stock=0"), 303)
+    self.assertFalse(self.intercept)
+
+  def test_choice_refused(self):
+    for args in ({"origin": "http://evil.example"}, {"kind": "text/plain"}, {"path": "/hda/x"}):
+      self.assertEqual(self.post("stock=1", **args), 403, args)
+    for body in ("stock=2", "", "x=1", "stock=1" + "0" * 200):
+      self.assertEqual(self.post(body), 400, body)
+    self.onroad = True
+    self.assertEqual(self.post("stock=1"), 303)
+    self.assertFalse(self.intercept)  # not while driving
+    self.assertIn("現在：C4 控車", self.get("/hda")[1])
+    self.assertNotIn("<form", self.get("/hda")[1])
+
+  def test_choice_before_the_rebuild(self):
+    def unknown(key):
+      raise KeyError(key)
+    self.check.params.check_key = unknown
+    self.assertNotIn("<form", self.get("/hda")[1])
+    self.assertIn("/hda?drive=0001--aa", self.get("/hda")[1])
 
   def test_errors_are_shown(self):
     self.found = None

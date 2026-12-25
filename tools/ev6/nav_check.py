@@ -65,6 +65,7 @@ COUNTRIES = dict(zip((804, 276, 616, 440, 428, 233, 203, 703, 348, 642, 498, 100
                      ("烏克蘭 德國 波蘭 立陶宛 拉脫維亞 愛沙尼亞 捷克 斯洛伐克 匈牙利 羅馬尼亞 摩爾多瓦 保加利亞 荷蘭 比利時 盧森堡 奧地利 瑞士 列支敦斯登 "
                       "挪威 瑞典 丹麥 芬蘭 冰島 法國 摩納哥 義大利 西班牙 安道爾 葡萄牙 英國 愛爾蘭 斯洛維尼亞 克羅埃西亞 塞爾維亞 波士尼亞 蒙特內哥羅 "
                       "北馬其頓 阿爾巴尼亞 希臘 賽普勒斯 馬爾他 土耳其 白俄羅斯 俄羅斯 韓國").split(), strict=True))
+NAVI_INTERCEPT = 1024  # HyundaiSafetyFlags.CANFD_NAVI_INTERCEPT
 TRIED = 40  # samples of 0x1E0, 2 s
 JUST_CHANGED = 1e9  # ns
 CURVE_AGE = 5e9  # ns
@@ -95,6 +96,7 @@ class Stats:
     self.buses = Counter()
     self.seconds = 0.0
     self.branches = []
+    self.stock = None
 
   def add_file(self, events):
     first = last = None
@@ -102,6 +104,8 @@ class Stats:
       kind = event.which()
       if kind == "initData" and event.initData.gitBranch not in self.branches:
         self.branches.append(event.initData.gitBranch)
+      if kind == "carParams":
+        self.stock = any(c.safetyParam & NAVI_INTERCEPT for c in event.carParams.safetyConfigs)
       if kind == "carState":
         self.top_speed = max(self.top_speed, event.carState.vEgo * 3.6)
         self.control["車速 80 以上"] += event.carState.vEgo * 3.6 > 80
@@ -182,6 +186,8 @@ class Stats:
     out = [f"CAN 時間 {self.seconds:.0f} 秒，各 BUS 訊息數 {dict(sorted(self.buses.items()))}"]
     if self.branches:
       out.insert(0, "分支 " + "、".join(self.branches))
+    if self.stock is not None:
+      out.append("模式：" + ("原車自己開，C4 只截斷導航" if self.stock else "C4 控車"))
     def share(counter, name, total):
       return f"{name} {100 * counter[name] / max(counter[total], 1):.0f}%"
     out.append(f"最高車速 {self.top_speed:.0f}，" + share(self.control, "車速 80 以上", "carState"))

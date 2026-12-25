@@ -528,6 +528,7 @@ class DriveCheck:
   """Runs tools/ev6/nav_check.py on one drive at a time, in a process of its own."""
   COMMAND = [sys.executable, "-m", "tools.ev6.nav_check", "--drive"]
   SHOWN = 12
+  STOCK = "AdasNaviIntercept"
 
   def __init__(self, params):
     self.params = params
@@ -551,11 +552,30 @@ class DriveCheck:
     finally:
       self.running = False
 
+  def choose(self, body):
+    """Who drives, from the next start of the car on. Raises when the choice is none."""
+    stock = {"stock=1": True, "stock=0": False}[body]
+    if self.params.get_bool("IsOffroad"):
+      self.params.put_bool(self.STOCK, stock, block=True)  # the page that follows shows it
+
+  def mode(self, onroad) -> str:
+    try:
+      self.params.check_key(self.STOCK)
+    except Exception:  # params library from before the setting existed
+      return ""
+    stock = self.params.get_bool(self.STOCK)
+    now = ("現在：原車自己開，C4 只截斷導航", "C4 不轉向也不加減速。改回來後 C4 才會控車。") if stock else ("現在：C4 控車", "跟平常一樣。")
+    button = "改回 C4 控車" if stock else "改成原車自己開，C4 只截斷導航"
+    form = "" if onroad else f"<form method=post action=/hda><button name=stock value={int(not stock)}>{button}</button></form>"
+    return f"<h2>{now[0]}</h2><p>{now[1]}</p>{form}"
+
   def page(self, query) -> bytes:
     from tools.ev6.nav_check import drives
     found = drives()
     name = urllib.parse.parse_qs(query).get("drive", [""])[0]
     body, onroad = [], not self.params.get_bool("IsOffroad")
+    if not self.running:
+      body.append(self.mode(onroad))
     if onroad:
       body.append("<h2 class=stop>現在不能檢查</h2><p>C4 還在行車狀態。請停好車，把 C4 切到 off-road（或熄火），再按下面的按鈕。</p>"
                   '<a href="/hda">重新整理</a>')
@@ -578,6 +598,7 @@ class DriveCheck:
     return ("<!DOCTYPE html><html lang=zh-Hant><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>" + refresh +
             "<title>HDA 檢查</title><style>body{font:17px sans-serif;margin:16px;background:#111;color:#eee}h2{font-size:19px}.stop{color:#ff8a80}"
             "a{display:block;padding:14px;margin:8px 0;background:#263238;color:#fff;border-radius:10px;text-decoration:none}"
+            "button{width:100%;padding:14px;font-size:17px;background:#1565c0;color:#fff;border:0;border-radius:10px}"
             "pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;background:#000;padding:10px;border-radius:10px}</style>"
             "<h1>HDA 檢查</h1>" + "".join(body)).encode()
 
@@ -628,6 +649,23 @@ def make_handler(feed, trip, check=None):
     def do_POST(self):
       # JSON from our own page only: another web site can neither set this type nor hide where it comes from
       host, origin = self.headers.get("Host"), self.headers.get("Origin")
+      if check is not None and self.path == "/hda" and self.headers.get("Content-Type") == "application/x-www-form-urlencoded":
+        if not local_host(host) or origin != f"http://{host}":
+          self._reply(403, "text/plain")
+          return
+        try:
+          size = int(self.headers.get("Content-Length") or 0)
+          if not 0 < size <= 100:
+            raise ValueError("size")
+          check.choose(self.rfile.read(size).decode())
+        except (ValueError, KeyError):
+          self._reply(400, "text/plain")
+          return
+        self.send_response(303)
+        self.send_header("Location", "/hda")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+        return
       if not local_host(host) or origin != f"http://{host}" or self.headers.get("Content-Type") != "application/json" or not mapbox_token():
         self._reply(403, "text/plain")
         return
