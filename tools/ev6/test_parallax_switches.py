@@ -51,14 +51,14 @@ class TestAccelBoost(unittest.TestCase):
     return planner.output_a_target
 
   def test_parallax_goes_out_as_it_is(self):
-    self.assertAlmostEqual(self.request("V4.2.17", False), 0.5, places=5)
-    self.assertAlmostEqual(self.request("V4.2.17", False, -0.8), -0.8, places=5)
+    self.assertAlmostEqual(self.request("V4.2.18", False), 0.5, places=5)
+    self.assertAlmostEqual(self.request("V4.2.18", False, -0.8), -0.8, places=5)
 
   def test_the_switch_brings_the_boost_back(self):
-    self.assertGreater(self.request("V4.2.17", True), 0.65)
+    self.assertGreater(self.request("V4.2.18", True), 0.65)
 
   def test_the_stock_model_keeps_its_boost(self):
-    self.assertAlmostEqual(self.request("", False), self.request("V4.2.17", True), places=5)
+    self.assertAlmostEqual(self.request("", False), self.request("V4.2.18", True), places=5)
     self.assertGreater(self.request("", False), 0.65)
 
 
@@ -67,8 +67,8 @@ class TestUndamped(unittest.TestCase):
     def part(head, on, wanted=3e-4, own=1e-4):
       model = Obj(parallaxHead=head, action=Obj(desiredCurvature=wanted, headCurvature=own))
       return ControlsExt.get_undamped_curvature(Obj(parallax_assist_undamped=on), model)
-    self.assertAlmostEqual(part("V4.2.17", True), 2e-4)
-    self.assertEqual(part("V4.2.17", False), 0.0)
+    self.assertAlmostEqual(part("V4.2.18", True), 2e-4)
+    self.assertEqual(part("V4.2.18", False), 0.0)
     self.assertEqual(part("", True, own=0.0), 0.0)  # the stock model does not fill headCurvature
 
 
