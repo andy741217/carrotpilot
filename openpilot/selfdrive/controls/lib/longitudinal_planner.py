@@ -12,6 +12,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
+from openpilot.selfdrive.controls.lib.ev6_curve_limit import CurveSlowdown, read_enabled as slow_in_curves
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
@@ -51,6 +52,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.params_read_t = -np.inf
     self.curve_speed = CurveSpeed(dt)
     self.turn_speed = TurnSpeed()
+    self.curve_slowdown = CurveSlowdown(dt) if CP.carFingerprint == "KIA_EV6" and slow_in_curves() else None
+    self.slowing_in_curve = False
     self.arrival = Arrival()
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
@@ -96,6 +99,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       self.a_cruise = self.output_a_target
       self.accel_boost.reset()
       self.curve_speed.reset()
+      if self.curve_slowdown is not None:
+        self.curve_slowdown.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -147,6 +152,16 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     candidates = [(output_a_target_mpc, self.mpc.source, output_should_stop_mpc),
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
                   (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)]
+
+    if self.curve_slowdown is not None and not reset_state:
+      CS = sm['carState']
+      most = self.curve_slowdown.update(sm['carOutput'].actuatorsOutput.torqueOutputCan, CS.steeringAngleDeg, sm['controlsState'].curvature, v_ego,
+                                        sm['carControl'].latActive, CS.steeringPressed, a_prev)
+      if (most is not None) != self.slowing_in_curve:
+        self.slowing_in_curve = most is not None
+        cloudlog.info(f"curve slowdown {'on' if self.slowing_in_curve else 'off'} at {v_ego * 3.6:.0f} km/h, {CS.steeringAngleDeg:.0f} deg")
+      if most is not None:
+        candidates.append((most, LongitudinalPlanSource.cruise, False))
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
