@@ -2,6 +2,7 @@
 """在 comma 公開的行車紀錄裡，找 DRV 自己有亮 HDA 的車，印出當時導航送了什麼。只下載和讀檔，不連 CAN、不送任何訊息。
 
 停車後：cd /data/openpilot && python3 -m tools.ev6.hda_find        （找到 3 段或看完 60 段就停）
+        python3 -m tools.ev6.hda_find when   （找 HDA 剛好亮起或熄滅的瞬間，看前幾秒是什麼變了）
 """
 import random
 import sys
@@ -51,6 +52,101 @@ class Segment:
     return out
 
 
+CHANGES = {0x380: 3, 0x4A3: 0, 0x4B9: 0}  # those whose whole content is told
+BEFORE, AFTER = 6.0, 1.0  # s around a change of HDA
+RATE = 20  # Hz of 0x1E0
+FIND_CHANGES, LOOK_CHANGES = 6, 150
+
+
+class Changes:
+  """When HDA of the car's own ADAS ECU came on or went off, and what else changed around it."""
+  def __init__(self, events):
+    self.now, self.log, self.switches = {}, [], []
+    self.together = defaultdict(Counter)  # (road class, cruise, LFA, position on a path) -> HDA -> samples
+    self.off_anyway = Counter()  # 0x4A3 and 0x4B4 while all of these are there but HDA is not
+    first = None
+    for event in events:
+      if event.which() != "can":
+        continue
+      first = event.logMonoTime if first is None else first
+      self.t = (event.logMonoTime - first) / 1e9
+      for frame in event.can:
+        if frame.src <= 2:
+          self.add(frame.address, bytes(frame.dat))
+
+  def set(self, name, value):
+    if self.now.get(name) != value:
+      if name in self.now:
+        self.log.append((self.t, name, self.now[name], value))
+        if name == "HDA" and bool(self.now[name]) != bool(value):
+          self.switches.append((self.t, bool(value), self.now.get("0x4A3"), self.now.get("0x4B4")))
+      self.now[name] = value
+
+  def add(self, addr, dat):
+    if addr in CHANGES and dat[CHANGES[addr]:].strip(b"\xff"):
+      self.set(f"0x{addr:03X}", dat[CHANGES[addr]:].hex())
+      if addr == 0x4A3:
+        self.now["道路"] = bits(dat, 0, 3)
+    elif addr == 0x4B4 and len(dat) == 8:
+      self.set("位置", "有" if bits(dat, 13, 6) else "無")
+      self.now["0x4B4"] = dat.hex()
+    elif addr == 0x1A0 and len(dat) >= 9:
+      self.set("巡航", "有" if bits(dat, 68, 3) in (1, 2) else "無")
+    elif addr == 0x1E0 and len(dat) >= 8:
+      self.set("LFA", bits(dat, 47, 2))
+      self.set("HDA", bits(dat, 30, 2))
+      key = (self.now.get("道路"), self.now.get("巡航"), "有" if self.now["LFA"] else "無", self.now.get("位置"))
+      self.together[key][self.now["HDA"] != 0] += 1
+      if key == (1, "有", "有", "有") and not self.now["HDA"]:
+        self.off_anyway[self.now["0x4A3"]] += 1
+
+  def report(self):
+    out = []
+    for when, on, info, position in self.switches[:4]:
+      out.append(f"  第 {when:.1f} 秒 HDA {'亮起' if on else '熄滅'}，前後的變化：")
+      out += [f"    {t - when:+.1f}s {name} {old} → {new}" for t, name, old, new in self.log if -BEFORE <= t - when <= AFTER]
+      out.append(f"    當時 0x4A3 {info} 0x4B4 {position}")
+    return out
+
+
+def search_changes(segments, read, find=FIND_CHANGES, look=LOOK_CHANGES):
+  together, off_anyway, useless = defaultdict(Counter), [], set()
+  found = looked = failed = 0
+  for platform, name in segments:
+    car = name.split("/")[0]
+    if car in useless:  # no HDA message of its own in an earlier one
+      continue
+    if looked >= look or found >= find:
+      break
+    looked += 1
+    try:
+      changes = Changes(read(name))
+    except Exception as e:
+      failed += 1
+      print(f"{looked}. 讀不到 {name}：{e!r}"[:200], flush=True)
+      if failed >= 5 and failed == looked:
+        print("連續讀不到，請確認 C4 有連上網路。")
+        break
+      continue
+    if not changes.together:
+      useless.add(car)
+    for key, states in changes.together.items():
+      together[key].update(states)
+    off_anyway += [(n, platform, name, payload) for payload, n in changes.off_anyway.items()]
+    if changes.switches:
+      found += 1
+      print("\n".join([f"★ {looked}. {platform} {name}", *changes.report()]), flush=True)
+    elif looked % 10 == 0:
+      print(f"看了 {looked} 段", flush=True)
+  print(f"\n總結：看了 {looked} 段，{found} 段有亮起或熄滅。各種條件下 HDA 的秒數：")
+  for (road, cruise, lfa, position), states in sorted(together.items(), key=lambda x: (-x[1][True], -x[1][False]))[:10]:
+    print(f"  道路等級={road} 巡航={cruise} LFA={lfa} 位置={position}：亮 {states[True] / RATE:.0f}，沒亮 {states[False] / RATE:.0f}")
+  print("四個條件都有卻沒亮，最久的：")
+  for n, platform, name, payload in sorted(off_anyway, reverse=True)[:5]:
+    print(f"  {n / RATE:.0f} 秒 {platform} {name} 0x4A3 {payload}")
+  return found
+
+
 def search(segments, read, find=FIND, look=LOOK):
   states = Counter()
   for i, (platform, name) in enumerate(segments[:look]):
@@ -90,7 +186,8 @@ def main():
     random.Random(0).shuffle(names)  # not one car after another, but the same each time
     print(f"{platform}：{len(names)} 段")
     segments += [(i, platform, name) for i, name in enumerate(names)]
-  search([s[1:] for s in sorted(segments)], read)
+  todo = [s[1:] for s in sorted(segments)]
+  (search_changes if sys.argv[1:] == ["when"] else search)(todo, read)
 
 
 if __name__ == "__main__":
