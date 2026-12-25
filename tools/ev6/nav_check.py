@@ -59,12 +59,15 @@ BUTTONS = {(0x1CF, 23): "方向盤 LFA 鍵", (0x1CF, 19): "巡航主開關鍵", 
 
 
 NEEDED = ("巡航", "LFA", "0x4A3 高速公路", "0x4B9 高速公路")
-# FREEWAY_TRIALS of hyundaicanfd.py: (0x4A3, the last segment of a burst of 0x4B9)
-TRIALS = {("4164240b3e000000", "cc0701a941340000"): "第 1 組 烏克蘭", ("416414093e000000", "0000018931300100"): "第 2 組 德國＋腳下路段",
-          ("416414093e000000", "cc0701a941340000"): "第 3 組 德國", ("4164480b3e000000", "cc0701a941340000"): "第 4 組 美國",
-          ("41649a093e000000", "cc0701a941340000"): "第 5 組 韓國"}
-OTHER_TRIAL = "其他（換組的瞬間或舊版）"
-JUST_CHANGED = 5e9  # ns
+# FREEWAY_COUNTRIES of hyundaicanfd.py, in its order
+COUNTRIES = dict(zip((804, 276, 616, 440, 428, 233, 203, 703, 348, 642, 498, 100, 528, 56, 442, 40, 756, 438, 578, 752, 208, 246, 352, 250, 492,
+                      380, 724, 20, 620, 826, 372, 705, 191, 688, 70, 499, 807, 8, 300, 196, 470, 792, 112, 643, 410),
+                     ("烏克蘭 德國 波蘭 立陶宛 拉脫維亞 愛沙尼亞 捷克 斯洛伐克 匈牙利 羅馬尼亞 摩爾多瓦 保加利亞 荷蘭 比利時 盧森堡 奧地利 瑞士 列支敦斯登 "
+                      "挪威 瑞典 丹麥 芬蘭 冰島 法國 摩納哥 義大利 西班牙 安道爾 葡萄牙 英國 愛爾蘭 斯洛維尼亞 克羅埃西亞 塞爾維亞 波士尼亞 蒙特內哥羅 "
+                      "北馬其頓 阿爾巴尼亞 希臘 賽普勒斯 馬爾他 土耳其 白俄羅斯 俄羅斯 韓國").split(), strict=True))
+TRIED = 40  # samples of 0x1E0, 2 s
+JUST_CHANGED = 1e9  # ns
+CURVE_AGE = 5e9  # ns
 KNOWN_BEFORE = 1e9  # ns, of the freeway before cruise came on
 
 
@@ -130,7 +133,7 @@ class Stats:
           cruise = bits(frame.dat, 68, 3) in (1, 2)
           if cruise and self.now.get("巡航") is False and self.freeway_since is not None and t - self.freeway_since >= KNOWN_BEFORE:
             self.trials[self.trial]["開巡航"] += 1
-            lfa, curve = self.now.get("LFA"), self.curve is not None and t - self.curve < JUST_CHANGED
+            lfa, curve = self.now.get("LFA"), self.curve is not None and t - self.curve < CURVE_AGE
             self.trials[self.trial]["有效"] += bool(lfa and curve)
           self.now["巡航"] = cruise
         elif frame.address == 0x4BA and frame.src == 130 and bytes(frame.dat) != b"\xff" * 8:
@@ -144,8 +147,6 @@ class Stats:
             self.freeway_since = t
         elif frame.address == 0x4B9 and frame.src == 130 and len(frame.dat) >= 8 and frame.dat[4] != 0xFF:
           self.now["0x4B9 高速公路"] = bits(frame.dat, 24, 3) == 1
-          if bits(frame.dat, 22, 2) != 2:  # a reset is on no path
-            self.now["路段"] = bytes(frame.dat).hex()
         elif frame.address == 0x1E0 and frame.src == 2 and len(frame.dat) >= 8:
           self.now["LFA"] = bits(frame.dat, 47, 2) != 0
           self.together["總數"] += 1
@@ -167,11 +168,11 @@ class Stats:
 
   def add_trial(self, t, together, hda):
     if self.now.get("0x4A3 高速公路"):
-      key = (self.now["0x4A3"], self.now.get("路段"))
-      trial = TRIALS.get(key, OTHER_TRIAL)
+      country = bits(bytes.fromhex(self.now["0x4A3"]), 16, 10)
+      trial = COUNTRIES.get(country, str(country))
       if trial != self.trial:
         self.before, self.trial, self.trial_since = self.trial, trial, t
-      self.trials[trial]["條件全到"] += together
+      self.trials[trial]["條件全到"] += bool(together and self.now.get("LFA") and self.curve is not None and t - self.curve < CURVE_AGE)
       self.trials[trial]["HDA"] += hda
       if hda and not self.hda:
         self.hda_starts.append((trial, self.before if t - self.trial_since < JUST_CHANGED else None))
@@ -190,10 +191,11 @@ class Stats:
     def seconds(n):
       return f"{n * self.seconds / max(self.together['總數'], 1):.0f} 秒"
     if self.trials:
-      out.append("每次關掉巡航就換下一組：")
-      for name in (*TRIALS.values(), OTHER_TRIAL):
-        if name in self.trials or name != OTHER_TRIAL:
-          out.append(f"    {name}：先知道高速公路再開巡航 {self.trials[name]['開巡航']} 次（LFA 和曲線都有 {self.trials[name]['有效']} 次），條件全到 {seconds(self.trials[name]['條件全到'])}，HDA 亮 {seconds(self.trials[name]['HDA'])}")
+      tried = [name for name in COUNTRIES.values() if self.trials[name]["條件全到"] >= TRIED]
+      out.append(f"LFA、巡航、高速公路、曲線都有的時候，試過 {len(tried)}/{len(COUNTRIES)} 國：{'、'.join(tried) or '無'}")
+      out.append("    還沒試到：" + ("、".join(name for name in COUNTRIES.values() if name not in tried) or "無"))
+      out.append("    開巡航那一刻：" + ("、".join(f"{name} {n['開巡航']} 次（條件都有 {n['有效']} 次）" for name, n in self.trials.items() if n["開巡航"]) or "無"))
+      out += [f"    HDA 亮：{name} {seconds(n['HDA'])}" for name, n in self.trials.items() if n["HDA"]]
     out.append("按鍵次數（bus0 車主按的，bus130 C4 送給 DRV 的，bus1 鏡頭送給 DRV 的）")
     out += [f"    {name} bus{src}: {self.presses[name, src]} 次" for name, src in sorted(self.seen)] + [""]
     hda = Counter()
@@ -204,7 +206,7 @@ class Stats:
     else:
       out.insert(0, "DRV 自己的 HDA：看不出來，沒有 bus2 的 0x1E0")
     for trial, before in self.hda_starts[:5]:
-      out.insert(1, f"★ HDA 亮起時是{trial}" + (f"（剛換組不到 5 秒，也可能是前一組：{before}）" if before else ""))
+      out.insert(1, f"★ HDA 亮起時是{trial}" + (f"（剛換不到 1 秒，也可能是前一個：{before}）" if before else ""))
     if not self.buses:
       return out + ["沒有任何 CAN 資料：請確認是 rlog 而不是 qlog。"]
     for addr, (name, skip) in MSGS.items():

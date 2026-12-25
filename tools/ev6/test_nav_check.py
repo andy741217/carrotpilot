@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace as Obj
 from unittest import mock
 
+from opendbc.car.hyundai.hyundaicanfd import FREEWAY_COUNTRIES, freeway_info
 from tools.ev6 import nav_check
 from tools.ev6.test_mapweb import server
 
@@ -61,42 +62,37 @@ class TestReport(unittest.TestCase):
                     can((0x1E0, cluster(0), 2)), can((0x1E0, lfa_off, 2)), can((0x1E0, cluster(0), 2))])
     self.assertIn("巡航 75%，LFA 75%，0x4A3 高速公路 75%，0x4B9 高速公路 75%，全部同時 75%", "\n".join(stats.report()))
 
-  def test_which_trial_brought_hda(self):
+  def test_which_country_brought_hda(self):
     stats = nav_check.Stats()
     cruise = (0x1A0, (1 << 68).to_bytes(32, "little"), 2)
-    reset, here, ahead = [(0x4B9, bytes.fromhex(d), 130) for d in ("0000808931300100", "0000018931300100", "cc0701a941340000")]
-    germany, usa, ukraine = [(0x4A3, bytes.fromhex(d), 130) for d in ("416414093e000000", "4164480b3e000000", "4164240b3e000000")]
-    trials = [(ukraine, ahead), (germany, here), (germany, ahead), (usa, ahead)]
-    events, t = [], 0
-    for i, frames in enumerate(trials):
-      for second in range(40):
-        t += int(1e9)
-        hda = 2 if (i, second) >= (1, 3) and i == 1 or i == 3 and second >= 20 else 0
-        events.append(can(cruise, reset, *frames, (0x1E0, cluster(hda), 2), t=t))
+    segment, curve = (0x4B9, bytes.fromhex("cc0701a941340000"), 130), (0x4BA, bytes.fromhex("c1078102ca07206c"), 130)
+    events = []
+    for i in range(320):  # 20 Hz, 3 s each
+      country = (804, 276, 616, 440, 428, 233)[i // 60]
+      lfa = i // 60 != 1
+      hda = 2 if 122 <= i < 160 or 220 <= i < 230 else 0
+      state = (hda << 30 | lfa << 47).to_bytes(16, "little")
+      events.append(can(cruise, segment, curve, (0x4A3, freeway_info(country), 130), (0x1E0, state, 2), t=int(i * 5e7) + 1))
     stats.add_file(events)
     text = "\n".join(stats.report())
-    none = "：先知道高速公路再開巡航 0 次（LFA 和曲線都有 0 次），條件全到 "
-    for line in (f"第 1 組 烏克蘭{none}40 秒，HDA 亮 0 秒", f"第 2 組 德國＋腳下路段{none}40 秒，HDA 亮 37 秒", f"第 3 組 德國{none}40 秒，HDA 亮 0 秒",
-                 f"第 4 組 美國{none}40 秒，HDA 亮 20 秒", f"第 5 組 韓國{none}0 秒，HDA 亮 0 秒",
-                 "★ HDA 亮起時是第 2 組 德國＋腳下路段（剛換組不到 5 秒，也可能是前一組：第 1 組 烏克蘭）", "★ HDA 亮起時是第 4 組 美國\n"):
+    for line in ("試過 4/45 國：烏克蘭、波蘭、立陶宛、拉脫維亞\n    還沒試到：德國、愛沙尼亞、捷克", "開巡航那一刻：無", "HDA 亮：波蘭 2 秒", "HDA 亮：立陶宛 0 秒",
+                 "★ HDA 亮起時是波蘭（剛換不到 1 秒，也可能是前一個：德國）", "★ HDA 亮起時是立陶宛\n"):
       self.assertIn(line, text)
-    self.assertNotIn("其他", text)
 
   def test_cruise_on_after_the_freeway_was_known(self):
     def scc(on):
       return (0x1A0, (on << 68).to_bytes(32, "little"), 2)
-    here, usa = (0x4B9, bytes.fromhex("cc0701a941340000"), 130), (0x4A3, bytes.fromhex("4164480b3e000000"), 130)
+    here, info = (0x4B9, bytes.fromhex("cc0701a941340000"), 130), (0x4A3, freeway_info(804), 130)
     curve = (0x4BA, bytes.fromhex("c1078102ca07206c"), 130)
     road, state = (0x4A3, bytes.fromhex("0000000800000000"), 130), (0x1E0, cluster(0), 2)
     stats = nav_check.Stats()
     stats.add_file([can(*frames, state, t=int(t * 1e9)) for t, frames in (
-      (1, (scc(0), here, usa)), (3, (scc(1), usa)), (4, (scc(1), usa)), (5, (scc(0), usa)), (5.5, (curve, usa)), (6, (scc(1), usa)),
-      (7, (scc(0), road)), (8, (scc(0), usa)), (8.5, (scc(1), usa)))])  # the last one too soon
-    self.assertIn("第 4 組 美國：先知道高速公路再開巡航 2 次（LFA 和曲線都有 1 次）", "\n".join(stats.report()))
+      (1, (scc(0), here, info)), (3, (scc(1), info)), (4, (scc(1), info)), (5, (scc(0), info)), (5.5, (curve, info)), (6, (scc(1), info)),
+      (7, (scc(0), road)), (8, (scc(0), info)), (8.5, (scc(1), info)))])  # the last one too soon
+    self.assertIn("開巡航那一刻：烏克蘭 2 次（條件都有 1 次）", "\n".join(stats.report()))
 
-  def test_trials_are_those_of_the_car_code(self):
-    from opendbc.car.hyundai.hyundaicanfd import FREEWAY_TRIALS
-    self.assertEqual(tuple(nav_check.TRIALS), tuple((info, segments[-1]) for info, segments in FREEWAY_TRIALS))
+  def test_countries_are_those_of_the_car_code(self):
+    self.assertEqual(tuple(nav_check.COUNTRIES), FREEWAY_COUNTRIES)
 
   def test_nothing_recorded(self):
     self.assertIn("沒有任何 CAN 資料", nav_check.Stats().report()[-1])
