@@ -224,6 +224,11 @@ static void can_rx(uint8_t can_number) {
 
     ignition_can_hook(&to_push);
 
+    CANPacket_t spas;
+    if (hyundai_spas_release(&to_push, &spas)) {
+      can_send(&spas, bus_number, true);
+    }
+
     led_set(LED_BLUE, true);
     rx_buffer_overflow += can_push(&can_rx_q, &to_push) ? 0U : 1U;
 

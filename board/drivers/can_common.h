@@ -159,6 +159,8 @@ bool can_check_checksum(CANPacket_t *packet) {
   return (calculate_checksum((uint8_t *) packet, CANPACKET_HEAD_SIZE + GET_LEN(packet)) == 0U);
 }
 
+#include "board/drivers/hyundai_spas.h"
+
 void can_send(CANPacket_t *to_push, uint8_t bus_number, bool skip_tx_hook) {
   bool tx_allowed = skip_tx_hook;
   if (!tx_allowed) {
@@ -166,7 +168,9 @@ void can_send(CANPacket_t *to_push, uint8_t bus_number, bool skip_tx_hook) {
     tx_allowed = safety_tx_hook(to_push) != 0;
     mpu_safety_close();
   }
-  if (tx_allowed) {
+  if (tx_allowed && !skip_tx_hook && hyundai_spas_hold(to_push, bus_number)) {
+    // goes out behind the next stock frame
+  } else if (tx_allowed) {
     if (bus_number < PANDA_CAN_CNT) {
       // add CAN packet to send queue
       tx_buffer_overflow += can_push(can_queues[bus_number], to_push) ? 0U : 1U;
