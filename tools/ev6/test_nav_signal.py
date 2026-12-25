@@ -291,7 +291,7 @@ class TestNavSignal(unittest.TestCase):
     Settings(signal, params).update()
     self.assertEqual((signal.enabled, signal.test, params), (True, "right", {"Ev6NavSignal": True, "Ev6NavSignalStatus": "ok"}))
     keys = (Path(__file__).resolve().parents[2] / "openpilot/common/params_keys.h").read_text()
-    self.assertRegex(keys, re.escape('{"Ev6NavSignal", {PERSISTENT | BACKUP, BOOL, "0"}}'))  # off until the driver wants it
+    self.assertRegex(keys, re.escape('{"Ev6NavSignal", {PERSISTENT | BACKUP, BOOL, "1"}}'))  # on by default since the owner tested the lamps in P
 
   def test_an_error_never_reaches_card(self):
     drive = Drive()
