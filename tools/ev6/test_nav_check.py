@@ -52,6 +52,15 @@ class TestReport(unittest.TestCase):
                  "OP 巡航 0%，OP 轉向 100%，OP 加減速 0%", "主開關 100%，巡航中 0%"):
       self.assertIn(line, text)
 
+  def test_the_needs_of_hda_at_the_same_time(self):
+    stats = nav_check.Stats()
+    cruise = (1 << 68).to_bytes(32, "little")
+    freeway, segment = bytes.fromhex("41649a0940000100"), bytes.fromhex("0000808931300100")
+    lfa_off = bytes(16)
+    stats.add_file([can((0x1E0, cluster(0), 2)), can((0x1A0, cruise, 2), (0x4A3, freeway, 130), (0x4B9, segment, 130), (0x4B9, b"\xff" * 8, 130)),
+                    can((0x1E0, cluster(0), 2)), can((0x1E0, lfa_off, 2)), can((0x1E0, cluster(0), 2))])
+    self.assertIn("巡航 75%，LFA 75%，0x4A3 高速公路 75%，0x4B9 高速公路 75%，全部同時 50%", "\n".join(stats.report()))
+
   def test_nothing_recorded(self):
     self.assertIn("沒有任何 CAN 資料", nav_check.Stats().report()[-1])
 

@@ -570,7 +570,7 @@ class DriveCheck:
     if not onroad and not self.running:
       body.append("<h2>選一趟</h2>")
     for drive, files in list(found.items())[:0 if onroad or self.running else self.SHOWN]:
-      when = time.strftime("%m/%d %H:%M", time.localtime(os.path.getmtime(files[-1])))
+      when = time.strftime("%m/%d %H:%M", time.gmtime(os.path.getmtime(files[-1]) + 8 * 3600))  # Taiwan, the C4 is on UTC
       body.append(f'<a href="/hda?drive={urllib.parse.quote(drive)}">{when} 結束，約 {len(files)} 分鐘</a>')
     if not found:
       body.append("<p>還沒有行車紀錄。</p>")

@@ -58,9 +58,14 @@ SLOTS = {"左前": 72, "右前": 96, "左後": 160, "右後": 184}
 BUTTONS = {(0x1CF, 23): "方向盤 LFA 鍵", (0x1CF, 19): "巡航主開關鍵", (0x50, 56): "鏡頭轉送的 LFA 鍵 0x50", (0x110, 56): "鏡頭轉送的 LFA 鍵 0x110"}
 
 
+NEEDED = ("巡航", "LFA", "0x4A3 高速公路", "0x4B9 高速公路")
+
+
 class Stats:
   def __init__(self):
     self.held = {}
+    self.now = {}  # the three things that HDA needs, as last seen
+    self.together = Counter()
     self.presses = Counter()
     self.seen = Counter()
     self.cruise = Counter()  # SCC_CONTROL of the ADAS ECU itself: bus 2
@@ -106,6 +111,18 @@ class Stats:
           self.cruise["總數"] += 1
           self.cruise["主開關"] += bits(frame.dat, 66, 1)
           self.cruise["巡航中"] += bits(frame.dat, 68, 3) in (1, 2)
+        if frame.address == 0x1A0 and frame.src == 2 and len(frame.dat) >= 9:
+          self.now["巡航"] = bits(frame.dat, 68, 3) in (1, 2)
+        elif frame.address == 0x4A3 and frame.src == 130 and len(frame.dat) >= 8:
+          self.now["0x4A3 高速公路"] = bits(frame.dat, 0, 3) == 1
+        elif frame.address == 0x4B9 and frame.src == 130 and len(frame.dat) >= 8 and frame.dat[4] != 0xFF:
+          self.now["0x4B9 高速公路"] = bits(frame.dat, 24, 3) == 1
+        elif frame.address == 0x1E0 and frame.src == 2 and len(frame.dat) >= 8:
+          self.now["LFA"] = bits(frame.dat, 47, 2) != 0
+          self.together["總數"] += 1
+          for name in NEEDED:
+            self.together[name] += self.now.get(name, False)
+          self.together["全部同時"] += all(self.now.get(name) for name in NEEDED)
         if frame.address == 0x1EA and len(frame.dat) == 32:
           self.cars[frame.src]["總數"] += 1
           for slot, bit in SLOTS.items():
@@ -126,6 +143,7 @@ class Stats:
     out.append(f"最高車速 {self.top_speed:.0f}，" + share(self.control, "車速 80 以上", "carState"))
     out.append("C4：" + "，".join(share(self.control, n, "carControl") for n in ("OP 巡航", "OP 轉向", "OP 加減速")))
     out.append("DRV：" + "，".join(share(self.cruise, n, "總數") for n in ("主開關", "巡航中")))
+    out.append("DRV 的 HDA 條件：" + "，".join(share(self.together, n, "總數") for n in (*NEEDED, "全部同時")))
     out.append("按鍵次數（bus0 車主按的，bus130 C4 送給 DRV 的，bus1 鏡頭送給 DRV 的）")
     out += [f"    {name} bus{src}: {self.presses[name, src]} 次" for name, src in sorted(self.seen)] + [""]
     hda = Counter()
