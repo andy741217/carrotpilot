@@ -59,6 +59,14 @@ class TestSnapshot(unittest.TestCase):
     self.assertEqual(self.snapshot(sm)["signal"], "")
     self.assertEqual(self.snapshot(Sm(carState=car_state()))["signal"], "")
 
+  def test_who_uses_the_turn_signals(self):
+    data = {"on": "left", "by": "phone", "driver": "", "auto": ["off"], "lamps": [1, 0]}
+    cs = car_state()
+    cs.rightBlinker = False
+    out = self.snapshot(Sm(carState=cs, customReservedRawData2=json.dumps(data).encode()))
+    self.assertEqual((out["signals"], out["lamps"]), (data, [1, 1, 0]))
+    self.assertNotIn("signals", self.snapshot(Sm(carState=cs)))
+
   def test_missing_parts(self):
     out = self.snapshot(Sm(carState=car_state()))
     self.assertEqual((out["speed"], out["set"], out["blind"], out["engaged"]), (37, 50, [0, 1], False))
@@ -143,6 +151,8 @@ class Params(dict):
   def put(self, key, value, block=False):
     self[key] = json.loads(json.dumps(value))
 
+  put_bool = put
+
   def remove(self, key):
     self.pop(key, None)
 
@@ -151,6 +161,33 @@ def a_route(**changes):
   step = {"distance": 80.0, "duration": 9.0, "geometry": {"coordinates": [[120.2, 23.0], [120.201, 23.0]], "type": "LineString"}, "intersections": [1],
           "bannerInstructions": [{"distanceAlongGeometry": 80.0, "primary": {"text": "左轉", "type": "turn", "modifier": "left", "components": []}, "secondary": None}]}
   return {"name": "家", "longitude": 120.3, "latitude": 23.1, "assist": 1, "steps": [step]} | changes
+
+
+class TestPhoneSignal(unittest.TestCase):
+  def test_presses_and_repeats(self):
+    params = Params()
+    trip = server.Trip(params)
+    first = trip.handle("/signal", {"side": "left"})["id"]
+    stored = params["Ev6PhoneSignal"]
+    self.assertEqual((stored["side"], stored["id"]), ("left", first))
+    self.assertEqual(trip.handle("/signal", {"repeat": first})["id"], first)
+    self.assertGreaterEqual(params["Ev6PhoneSignal"]["time"], stored["time"])
+    off = trip.handle("/signal", {"side": ""})["id"]
+    self.assertGreater(off, first)
+    self.assertEqual(trip.handle("/signal", {"repeat": first})["id"], 0)  # a late repeat does not bring it back
+    self.assertEqual(trip.handle("/signal", {"repeat": off})["id"], 0)
+    self.assertEqual(params["Ev6PhoneSignal"]["side"], "")
+    for wrong in ({"side": "up"}, {}):
+      with self.assertRaises((ValueError, KeyError)):
+        trip.handle("/signal", wrong)
+
+  def test_the_switch(self):
+    params = Params()
+    trip = server.Trip(params)
+    trip.handle("/autosignal", {"on": False})
+    self.assertIs(params["Ev6NavSignal"], False)
+    with self.assertRaises(ValueError):
+      trip.handle("/autosignal", {"on": 1})
 
 
 class TestServer(unittest.TestCase):

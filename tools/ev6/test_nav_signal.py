@@ -1,4 +1,5 @@
 """Offline tests for the automatic turn signals of a route (selfdrive/car/nav_signal.py)."""
+import json
 import re
 import unittest
 from pathlib import Path
@@ -292,6 +293,116 @@ class TestNavSignal(unittest.TestCase):
     self.assertEqual((signal.enabled, signal.test, params), (True, "right", {"Ev6NavSignal": True, "Ev6NavSignalStatus": "ok"}))
     keys = (Path(__file__).resolve().parents[2] / "openpilot/common/params_keys.h").read_text()
     self.assertRegex(keys, re.escape('{"Ev6NavSignal", {PERSISTENT | BACKUP, BOOL, "1"}}'))  # on by default since the owner tested the lamps in P
+
+  def press(self, drive, side, number):
+    drive.signal.phone = (side, number, drive.now)
+
+  def hold(self, drive, seconds):
+    """The page repeats"""
+    sent = []
+    for _ in range(round(seconds)):
+      side, number, _ = drive.signal.phone
+      drive.signal.phone = (side, number, drive.now)
+      sent += drive.run(1)
+    return sent
+
+  def state(self, drive):
+    return json.loads(bytes(drive.signal.state(drive.now).customReservedRawData2))
+
+  def test_the_phone_makes_light_only(self):
+    for active, gear in ((True, Gear.drive), (False, Gear.drive), (False, Gear.park)):
+      drive = Drive()
+      drive.signal.enabled = False  # the switch is for the route
+      drive.active, drive.gear = active, gear
+      drive.run(1)
+      self.press(drive, "left", 1)
+      self.assertEqual(set(self.hold(drive, 10)[1:]), {"left"})
+      self.assertEqual(set(drive.seen), {OFF})  # no lane change
+      self.assertEqual(drive.signal.showing(), "")  # and no turn
+      state = self.state(drive)
+      self.assertEqual((state["on"], state["by"], state["driver"], state["auto"]), ("left", "phone", "", ["off"]))
+      self.press(drive, "", 2)
+      self.assertEqual(set(drive.run(2)[1:]), {None})
+      self.assertEqual(set(drive.seen), {OFF})
+
+  def test_no_turn_with_the_phone_at_a_junction(self):
+    drive = Drive()
+    drive.maneuver = [90.0, "turn", "right"]
+    drive.speed = 1.0
+    drive.run(2)
+    self.assertEqual((drive.signal.showing(), self.state(drive)["by"]), ("right", "nav"))
+    self.press(drive, "right", 1)
+    self.hold(drive, 1)
+    self.assertEqual((drive.sent, drive.signal.showing(), self.state(drive)["by"]), ("right", "", "phone"))
+
+  def test_the_phone_ends_the_signal_of_the_route(self):
+    drive = Drive()
+    drive.maneuver = [90.0, "turn", "right"]
+    drive.speed = 1.0
+    drive.run(2)
+    self.press(drive, "", 1)
+    self.assertEqual(set(drive.run(8)[1:]), {None})
+    self.assertEqual(self.state(drive)["auto"], ["done"])
+
+  def test_the_other_side(self):
+    drive = Drive()
+    drive.run(1)
+    self.press(drive, "left", 1)
+    self.hold(drive, 2)
+    self.press(drive, "right", 2)
+    sent = self.hold(drive, 4)
+    self.assertEqual((sent[-1], "left" in sent[1:]), ("right", False))
+    self.assertEqual(set(drive.seen), {OFF})
+
+  def test_the_phone_is_gone(self):
+    drive = Drive()
+    drive.run(1)
+    self.press(drive, "left", 1)
+    sent = drive.run(5)
+    self.assertEqual((sent[200], set(sent[310:])), ("left", {None}))
+    drive.signal.phone = ("left", 2, drive.now - 4)  # what is left of it, read later
+    self.assertEqual(set(drive.run(1)), {None})
+
+  def test_the_phone_and_a_forgotten_press_or_the_stalk(self):
+    drive = Drive()
+    drive.run(1)
+    self.press(drive, "left", 1)
+    sent = self.hold(drive, 64)
+    self.assertEqual((sent[5900], set(sent[6100:])), ("left", {None}))
+    self.press(drive, "left", 2)
+    self.hold(drive, 2)
+    self.assertEqual(drive.sent, "left")
+    drive.stalk = "right"
+    self.hold(drive, 1)
+    self.assertIsNone(drive.sent)
+    drive.stalk = None
+    self.assertEqual(set(self.hold(drive, 3)), {None})
+    self.assertEqual(self.state(drive)["driver"], "right")
+
+  def test_what_the_page_shows_about_the_route(self):
+    drive = Drive()
+    drive.maneuver = [250.0, "turn", "left"]
+    drive.run(1)
+    why, side, distance = self.state(drive)["auto"]
+    self.assertEqual((why, side), ("wait", "left"))
+    self.assertTrue(130 <= distance <= 145, distance)
+    drive.maneuver = [200.0, "turn", "straight"]
+    drive.run(0.1)
+    self.assertEqual(self.state(drive)["auto"], ["none"])
+    drive.maneuver = None
+    drive.run(0.1)
+    self.assertEqual(self.state(drive)["auto"], ["route"])
+    drive.active = False
+    drive.run(0.1)
+    self.assertEqual(self.state(drive)["auto"], ["op"])
+
+  def test_the_param_of_the_phone(self):
+    for data, want in (({"side": "left", "id": 5, "time": 3.0}, ("left", 5, 3.0)), ({"side": "up", "id": 5, "time": 3.0}, ("", 5, 3.0)),
+                       ({"side": []}, None), ("x", None)):
+      values, signal = {"Ev6NavSignal": True, "Ev6PhoneSignal": data}, NavSignal(car_params())
+      params = Obj(get=values.get, get_bool=values.get)
+      nav_signal.Settings(signal, params).update()
+      self.assertEqual((signal.phone, signal.enabled), (want, True))
 
   def test_an_error_never_reaches_card(self):
     drive = Drive()

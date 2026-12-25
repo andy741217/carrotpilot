@@ -41,6 +41,15 @@ html,body{margin:0;height:100%;background:#0e1115;overflow:hidden;color:#fff;fon
 #trip div{font-size:15px;color:#96a0aa;line-height:1.35;white-space:nowrap}#trip b{font-size:21px;color:#fff}
 #trip button{height:44px;border-radius:10px;font-size:15px;padding:0 13px;border:1px solid #3a424c;background:#1a2028;color:#c8d0d8;white-space:nowrap}#trip #stop{background:#b3261e;border-color:#b3261e;color:#fff}
 @media(orientation:landscape){#trip{left:auto;margin:0;width:350px}}
+#sig{position:fixed;left:calc(12px + env(safe-area-inset-left));right:calc(12px + env(safe-area-inset-right));bottom:calc(92px + env(safe-area-inset-bottom));max-width:520px;margin:auto;display:flex;gap:8px;height:56px}
+.parked #sig{right:calc(102px + env(safe-area-inset-right));margin:0;gap:6px}.parked #sig .arrow{width:54px}.parked #sig #auto2{padding:0 4px}.parked #auto2 b{font-size:15px}.driving #sig{bottom:calc(168px + env(safe-area-inset-bottom))}
+#sig button{font:inherit;border:1px solid #3a424c;border-radius:14px;background:#0a0d11e8;color:#c8d0d8;padding:0;min-width:0;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+#sig .arrow{width:68px;flex:none}#sig svg{width:34px;height:34px;display:block;margin:auto;fill:#5c6672}
+#sig .on{border-color:#46d670}#sig .lit svg{fill:#46d670}
+#sig #auto2{flex:1;padding:0 8px;overflow:hidden}#auto2 b,#auto2 small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#auto2 b{font-size:16px;color:#fff}#auto2 small{font-size:13px;color:#96a0aa;margin-top:2px}#auto2 small.on{color:#46d670;border:0}
+.signals #alert{bottom:calc(160px + env(safe-area-inset-bottom))}.signals.driving #alert{bottom:calc(236px + env(safe-area-inset-bottom))}
+@media(orientation:landscape){.signals #sig,.signals.driving #sig{left:calc(12px + env(safe-area-inset-left));right:auto;margin:0;width:min(340px,100vw - 390px);bottom:calc(92px + env(safe-area-inset-bottom))}.signals.driving #alert{bottom:calc(166px + env(safe-area-inset-bottom))}}
 .driving #alert{bottom:calc(166px + env(safe-area-inset-bottom))}
 #sheet{position:fixed;left:0;right:0;bottom:0;max-width:560px;margin:auto;max-height:88%;overflow:auto;box-sizing:border-box;background:#12171d;border-radius:18px 18px 0 0;padding:16px calc(16px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));box-shadow:0 -4px 24px #000a}
 #sheet h2{font-size:18px;margin:0 0 12px;display:flex;justify-content:space-between;align-items:center}
@@ -73,6 +82,7 @@ html,body{margin:0;height:100%;background:#0e1115;overflow:hidden;color:#fff;fon
 <div id="views"><button data-view="chase">追車</button><button data-view="wide">全景</button><button data-view="top">俯視</button><button id="auto">自動回正</button></div>
 <div id="turn" hidden><svg viewBox="0 0 48 48"><path fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b></b><span></span><em hidden></em></div></div>
 <button id="go" hidden>導航</button><div id="trip" hidden><div><b></b><br><span></span></div><button id="mode"></button><button id="stop">結束</button></div>
+<div id="sig" hidden><button class="arrow" data-side="left" aria-label="左方向燈"><svg viewBox="0 0 24 24"><path d="M11 3 2 12l9 9v-5h11V8H11z"/></svg></button><button id="auto2"><b></b><small></small></button><button class="arrow" data-side="right" aria-label="右方向燈"><svg viewBox="0 0 24 24"><path d="M13 3l9 9-9 9v-5H2V8h11z"/></svg></button></div>
 <div id="alert" hidden></div><div id="sheet" hidden></div><div id="cover">連線中…</div>
 <script>
 "use strict";
@@ -326,9 +336,39 @@ function accept(m){
   const set=$("set");set.hidden=!m.live||m.set==null;set.className=m.engaged?"on":"";set.lastChild.textContent=m.set??"";
   showSteer(m.live?m.steer:null);
   $("notes").innerHTML="";for(const n of note?[...m.notes,note]:m.notes){const e=document.createElement("div");e.textContent=n;$("notes").append(e)}
-  guide(m);
+  guide(m);showSignals(m);
   const a=$("alert");a.hidden=!m.alert;if(m.alert){a.textContent=m.alert[0];const s=document.createElement("small");s.textContent=m.alert[1];a.append(s)}
 }
+
+// ---- Turn signals: who uses them, and two buttons that only make light ----
+const HANDS={left:"左",right:"右"},WHO={nav:"導航",phone:"手機",test:"測試"};
+const WAITS={off:"目前沒有打燈",failed:"燈有異常，已停用",op:"等 op 啟動",bus:"收不到車輛訊號",route:"沒有導航",none:"下個路口不用打燈",done:"這個路口由你打燈"};
+let press=null;
+function signalText({on,by,driver,auto:[why,hand,m]}){
+  if(on)return`${WHO[by]}：打${HANDS[on]}燈`;
+  if(driver)return driver==="both"?"雙黃燈":`燈桿：打${HANDS[driver]}燈`;
+  return why==="wait"?`${m>950?(m/1000).toFixed(1)+" 公里":m+" 公尺"}後打${HANDS[hand]}燈`:why==="route"&&trip&&!trip.assist?"只顯示，不自動打":WAITS[why]||"";
+}
+function showSignals(m){
+  const s=m.live&&mapbox&&!plan?m.signals:null,box=$("sig");box.hidden=!s;
+  document.body.classList.toggle("signals",!!s);document.body.classList.toggle("parked",!trip);if(!s)return;
+  const blink=Math.floor(performance.now()/380)%2;
+  for(const b of box.querySelectorAll(".arrow")){const mine=s.on===b.dataset.side,lit=s.lamps[b.dataset.side==="left"?0:1];b.className="arrow"+(mine?" on":"")+(lit&&(blink||!mine)?" lit":"")}
+  const[text,small]=$("auto2").children,on=s.auto[0]!=="off";text.textContent=signalText(s);small.textContent=on?"自動打燈：開":"自動打燈：關";small.className=on?"on":"";
+  // The car ended it: the stalk, a minute, or no light
+  if(press&&press.id&&s.on!==press.side&&performance.now()-press.since>2500)release();
+}
+function release(){if(press){clearInterval(press.timer);press=null}}
+async function pushSignal(hand){
+  const s=state&&state.signals,off=press?press.side===hand:!!s&&s.on===hand;release();
+  const mine=off?null:press={side:hand,since:performance.now(),id:0};
+  try{
+    const{id}=await post("/signal",{side:off?"":hand});if(!mine||press!==mine)return;
+    mine.id=id;mine.timer=setInterval(async()=>{try{if(!(await post("/signal",{repeat:id})).id&&press===mine)release()}catch(e){}},1000);
+  }catch(e){if(press===mine)release()}
+}
+for(const b of document.querySelectorAll("#sig .arrow"))b.onclick=()=>pushSignal(b.dataset.side);
+$("auto2").onclick=async()=>{const s=state&&state.signals;if(s)try{await post("/autosignal",{on:s.auto[0]==="off"})}catch(e){}};
 
 // ---- Camera: one finger turns and tilts, two fingers zoom, a double tap goes back ----
 const fingers=new Map(),BACK_AFTER=10000,limit=(x,[a,b])=>Math.min(Math.max(x,a),b);
@@ -598,7 +638,7 @@ function connect(){
   source.onerror=()=>{if(source.readyState===2)setTimeout(connect,2000)};
 }
 resize();choose(preset);start();
-document.addEventListener("visibilitychange",()=>{if(document.hidden)source.close();else connect()});
+document.addEventListener("visibilitychange",()=>{if(document.hidden){release();source.close()}else connect()});
 if(document.documentElement.requestFullscreen){const b=$("full");b.hidden=false;b.onclick=()=>document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen()}
 requestAnimationFrame(draw);
 </script></body></html>

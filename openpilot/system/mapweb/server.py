@@ -9,6 +9,8 @@ internet connection. Only then, and only for a page showing that map, the positi
 The page can also choose a route. It asks Mapbox for one itself, and this server writes it to NavDestination: the route
 and how much openpilot does with it. selfdrive/navigation/navd.py follows it. In the mode that also turns, the Parallax model sees the route and
 follows it by itself. Other models turn only where the driver also uses the blinker.
+
+The two buttons for the turn signals only make light (selfdrive/car/nav_signal.py): openpilot does not see them as the driver's blinker.
 """
 import importlib.util
 import ipaddress
@@ -31,7 +33,7 @@ PORT = 8099
 RATE = 20.0
 MAX_CLIENTS = 4
 SERVICES = ["carState", "modelV2", "radarTracks", "radarState", "gpsLocationSP", "selfdriveState", "navInstruction", "navRoute",
-            "controlsState", "carOutput", "vehicleParameters", "customReservedRawData1"]
+            "controlsState", "carOutput", "vehicleParameters", "customReservedRawData1", "customReservedRawData2"]
 WHEELBASE = 2.9
 MAX_NOSE = 0.35  # rad
 BRAKING = -0.7  # m/s^2: our brake lamps on the page, also when openpilot slows down
@@ -285,6 +287,10 @@ class Snapshot:
         self.steering_failed = True
 
     out["lamps"] = [int(cs.brakePressed or cs.aEgo < BRAKING), int(cs.leftBlinker), int(cs.rightBlinker)]
+    signals = fresh("customReservedRawData2")
+    if signals and age("customReservedRawData2") < 1.0:
+      out["signals"] = json.loads(bytes(signals))
+      out["lamps"][1:] = [a | b for a, b in zip(out["lamps"][1:], out["signals"]["lamps"], strict=True)]  # carState leaves out ours
 
     lanes = path = None
     if model is not None:
@@ -456,11 +462,32 @@ class Places:
       return places
 
 
+class PhoneSignal:
+  """The turn signal buttons. The page repeats a press as long as it lasts, card switches off without that."""
+  def __init__(self, params):
+    self.params, self.lock = params, threading.Lock()
+    self.id, self.side = 0, ""
+
+  def press(self, data) -> dict:
+    """{"side": "left", "right" or "" for off}: a new press, answers with its id. {"repeat": id}: it is still wanted"""
+    with self.lock:
+      if "repeat" in data:
+        if not self.side or data["repeat"] != self.id:  # another phone or a later press goes before
+          return {"id": 0}
+      else:
+        if data["side"] not in ("left", "right", ""):
+          raise ValueError("side")
+        self.id, self.side = max(time.time_ns() // 1_000_000, self.id + 1), data["side"]
+      self.params.put("Ev6PhoneSignal", {"side": self.side, "id": self.id, "time": time.monotonic()}, block=True)
+      return {"id": self.id}
+
+
 class Trip:
   """The route that the phone chose, in NavDestination. Gone when the car is switched off."""
   def __init__(self, params):
     self.params = params
     self.places = Places()
+    self.signal = PhoneSignal(params)
 
   def show(self) -> dict | None:
     trip = self.params.get("NavDestination")
@@ -475,6 +502,13 @@ class Trip:
         self.params.put("NavDestination", trip | {"assist": clean_assist(data)}, block=True)
     elif path == "/stop":
       self.params.remove("NavDestination")
+    elif path == "/signal":
+      return self.signal.press(data)
+    elif path == "/autosignal":
+      if not isinstance(data["on"], bool):
+        raise ValueError("on")
+      self.params.put_bool("Ev6NavSignal", data["on"], block=True)
+      return {"on": data["on"]}
     elif path == "/keep":
       return {"places": self.places.keep(data)}
     elif path == "/forget":

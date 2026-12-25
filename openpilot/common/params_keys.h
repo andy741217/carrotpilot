@@ -319,6 +319,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"Ev6NavSignal", {PERSISTENT | BACKUP, BOOL, "1"}},  // turn signals for the turns of a route
     {"Ev6NavSignalTest", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, INT, "0"}},  // in P: 1 left, 2 right
     {"Ev6NavSignalStatus", {CLEAR_ON_MANAGER_START, STRING}},
+    {"Ev6PhoneSignal", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, JSON}},  // turn signal buttons of the phone page
     {"CanfdHDA2", {PERSISTENT, INT, "0"}},
     {"HyundaiCameraSCC", {PERSISTENT, INT, "0"}},
     {"EnableRadarTracks", {PERSISTENT, INT, "0"}},

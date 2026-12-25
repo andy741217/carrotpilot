@@ -6,8 +6,12 @@ own (panda/board/drivers/hyundai_spas.h). The ECU is never silenced or asked for
 A signal of ours is not the driver's go-ahead. carState shows it only once the driver uses the stalk, so it starts no lane change. In
 the mode that also turns, it is the go-ahead for that turn at the junction (navigation/route_signal.py). The stalk always wins: ours
 stops at once and does not come back for that turn.
+
+The phone page has two buttons for the lamps as well. That is only light: no lane change and no turn, not even at a junction of the route. The
+page has to repeat a press all the time, so the lamp goes off when the phone is gone.
 """
 import functools
+import json
 import math
 import time
 
@@ -19,6 +23,7 @@ from opendbc.car.hyundai.values import CAR, HyundaiSafetyFlags
 from openpilot.selfdrive.navigation.route import PASSED, SIDES, SLOW, TURN_KINDS, next_turn
 
 PARAM, TEST_PARAM, STATUS_PARAM = "Ev6NavSignal", "Ev6NavSignalTest", "Ev6NavSignalStatus"
+PHONE_PARAM = "Ev6PhoneSignal"  # {"side": "left", "right" or "", "id": one per press, "time": monotonic s of the last repeat}
 BUS = 0
 SPAS1, SPAS2, STALK, LAMPS = 0x165, 0x16A, 0x3C1, 0x413
 SIZES = {SPAS1: 24, SPAS2: 32, STALK: 8, LAMPS: 8}
@@ -35,6 +40,7 @@ NO_LAMP_TIME, NO_LAMP_LIMIT = 2.5, 2  # s without light, and how often until it 
 NEW_ERRORS = 20            # CAN errors while signalling, more than this and it gives up for this drive
 MASK_DARK, MASK_TIME = 0.3, 30.0  # s without light until the lamps count as the driver's again
 TEST_TIME = 6.0            # s
+PHONE_SILENCE, PHONE_TIME = 3.0, 60.0  # s without a repeat of the page, and the longest for one press
 
 
 def supported(CP) -> bool:
@@ -217,6 +223,10 @@ class NavSignal:
     self.bus, self.wish, self.mask = Bus(), TurnWish(), Mask()
     self.sending, self.started, self.flashes, self.presses, self.errors = None, 0.0, 0, 0, 0
     self.testing, self.test_end = None, 0.0
+    self.phone = None  # (side or "", id, time), from the thread that reads the params
+    self.pushed, self.phone_id, self.phone_end = None, None, 0.0
+    self.source = None  # who wants what we send: "nav", "phone" or "test"
+    self.turn, self.drive = None, False
     self.failures, self.given_up = 0, False
     self.lamps = (False, False)
 
@@ -235,14 +245,28 @@ class NavSignal:
     states = [getattr(p, f"canState{i}") for p in sm["pandaStates"] for i in range(3)] if sm.seen["pandaStates"] else []
     return sum(s.totalErrorCnt for s in states), sum(s.busOffCnt for s in states)
 
+  def by_phone(self, pressed, now) -> str | None:
+    """The side that the page wants now"""
+    if self.phone is not None and self.phone[1] != self.phone_id:
+      side, self.phone_id, seen = self.phone
+      if self.testing is None and now - seen < PHONE_SILENCE:
+        self.wish.finish()  # also ends the signal of the route
+        if side != self.sending:
+          self.stop("phone", now)
+        self.pushed, self.phone_end = side or None, now + PHONE_TIME
+    if pressed or self.phone is None or now - self.phone[2] > PHONE_SILENCE or now > self.phone_end or self.given_up:
+      self.pushed = None
+    return self.pushed
+
   def stop(self, reason, now):
+    self.pushed = None
     if self.sending is None:
       return
     text = f"nav signal {self.sending} off after {now - self.started:.1f} s: {reason}, {self.bus.flashes[self.sending] - self.flashes} flashes"
     self.log(text)
     if self.testing is not None:
       self.status = text.removeprefix("nav signal ")
-    self.sending = self.testing = None
+    self.sending = self.testing = self.source = None
 
   @contained(list)
   def update(self, CS, CC, sm, now) -> list[CanData]:
@@ -263,16 +287,20 @@ class NavSignal:
         else:
           self.testing, self.test_end = side, now + TEST_TIME
 
+    phone = self.by_phone(pressed, now)
+    self.turn, self.drive = None, CS.gearShifter == structs.CarState.GearShifter.drive and (CC.enabled or CC.latActive)
     if self.testing is not None:
-      side = self.testing if parked and now < self.test_end else None
+      source, side = "test", self.testing if parked and now < self.test_end else None
       reason = "test done" if parked else "not in P"
     else:
-      drive = CS.gearShifter == structs.CarState.GearShifter.drive and (CC.enabled or CC.latActive)
-      on = self.enabled and drive and CS.canValid and not self.given_up
+      on = self.enabled and self.drive and CS.canValid and not self.given_up
       if pressed:
         self.wish.finish()  # the driver does it himself, or does not want it
-      side = self.wish.update(next_turn(_Sm(sm, CS), now) if on else None, CS.steeringAngleDeg, now)
+      self.turn = next_turn(_Sm(sm, CS), now) if on else None
+      source, side = "nav", self.wish.update(self.turn, CS.steeringAngleDeg, now)
       reason = "done" if on else "not active"
+      if phone is not None:
+        source, side, reason = "phone", phone if CS.canValid else None, "phone"
 
     if self.sending is not None:
       opposite = self.lamps[1] if self.sending == "left" else self.lamps[0]
@@ -289,22 +317,59 @@ class NavSignal:
         self.wish.finish()
         self.stop("no light" if unlit else "no parking ECU messages" if not self.bus.alive(now) else "CAN not valid" if not CS.canValid else "too long", now)
       elif side != self.sending:
+        wanted = self.pushed
         self.stop(reason, now)
+        self.pushed = wanted
+      else:
+        self.source = source
     elif side is not None and not pressed and self.bus.ready(now) and self.bus.stalk == "" and not any(self.lamps) and self.mask.side is None:
-      self.sending, self.started, self.flashes, self.errors = side, now, self.bus.flashes[side], errors
+      self.sending, self.source, self.started, self.flashes, self.errors = side, source, now, self.bus.flashes[side], errors
       self.mask.ours(side, now)
-      self.log(f"nav signal {side} on")
+      self.log(f"nav signal {side} on" + (" by phone" if source == "phone" else ""))
     return FRAMES[self.sending] if self.sending is not None else []
-
 
   def showing(self) -> str:
     """The side that we signal for the route, once the lamp was seen: 'left', 'right' or ''"""
-    lit = self.sending is not None and self.testing is None and self.bus.flashes[self.sending] > self.flashes
+    lit = self.sending is not None and self.source == "nav" and self.bus.flashes[self.sending] > self.flashes
     return self.sending if lit else ""
 
   def message(self):
     # a data field has no service to init, unlike the other messages
     return messaging.new_message(None, valid=True, customReservedRawData1=self.showing().encode())
+
+  def automatic(self, now) -> list:
+    """[what the signal for the route waits for, side, m until it comes on], for the page"""
+    if not self.enabled:
+      return ["off"]
+    if self.given_up:
+      return ["failed"]
+    if not self.drive:
+      return ["op"]
+    if not self.bus.alive(now) or self.bus.stalk is None:
+      return ["bus"]
+    if self.turn is None or self.turn[3] < SLOW:
+      return ["route"]
+    distance, kind, modifier = self.turn[:3]
+    side = SIDES.get(modifier) if kind in TURN_KINDS else None
+    if side is None or distance < PASSED:
+      return ["none"]
+    return ["done"] if self.wish.done else ["wait", side, max(round(distance - DISTANCE), 0)]
+
+  def driver_side(self) -> str:
+    """What the driver has on. Ours can still be lit for a moment after we stopped"""
+    left, right = self.lamps
+    if left and right:
+      return "both"
+    if self.sending is not None or (self.mask.side is not None and self.mask.driver is None):
+      return ""
+    return "left" if left else "right" if right else ""
+
+  @contained(lambda: None)
+  def state(self, now):
+    """For the page: who signals which side, or why nobody does. lamps: what is lit, no matter by whom. The rlog keeps it too"""
+    data = {"on": self.sending or "", "by": self.source or "", "driver": self.driver_side(), "auto": self.automatic(now),
+            "lamps": [int(x) for x in self.lamps]}
+    return messaging.new_message(None, valid=True, customReservedRawData2=json.dumps(data).encode())
 
 
 class Settings:
@@ -312,8 +377,19 @@ class Settings:
   def __init__(self, signal, params):
     self.signal, self.params, self.next = signal, params, 0.0
 
+  def read_phone(self):
+    try:
+      data = self.params.get(PHONE_PARAM)
+      if data:
+        self.signal.phone = (data["side"] if data["side"] in SIGNAL else "", data["id"], float(data["time"]))
+    except Exception:  # nothing that the page could write may end the thread of card
+      self.signal.phone = None
+
   def update(self):
-    if not self.signal.supported or time.monotonic() < self.next:
+    if not self.signal.supported:
+      return
+    self.read_phone()
+    if time.monotonic() < self.next:
       return
     self.next = time.monotonic() + 0.5
     self.signal.enabled = self.params.get_bool(PARAM)

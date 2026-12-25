@@ -110,6 +110,7 @@ _services: dict[str, tuple] = {
   "livestreamCabinEncodeData": (False, 20., None, QueueSize.MEDIUM),
   "customReservedRawData0": (True, 0.),
   "customReservedRawData1": (True, 0.),  # card: our own turn signal, for the Parallax head
+  "customReservedRawData2": (True, 0.),  # card: who uses the turn signals, for the phone page
 }
 SERVICE_LIST = {name: Service(*vals) for
                 idx, (name, vals) in enumerate(_services.items())}

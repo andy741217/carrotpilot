@@ -85,7 +85,8 @@ class Car:
     self.ev6_corner_cluster_smoother = CornerClusterSmoother()
     self.ev6_side_lane_tracker = SideLaneTracker()
     self.ev6_other_radar_points = ()
-    self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks'] + ['carParamsSP', 'carStateSP', 'customReservedRawData1'])
+    self.pm = messaging.PubMaster(['sendcan', 'carState', 'carParams', 'carOutput', 'radarTracks'] + ['carParamsSP', 'carStateSP', 'customReservedRawData1',
+                                                                                                    'customReservedRawData2'])
 
     self.can_rcv_cum_timeout_counter = 0
 
@@ -453,6 +454,8 @@ class Car:
 
     if self.nav_signal.supported and self.sm.frame % 10 == 0:
       self.pm.send('customReservedRawData1', self.nav_signal.message())
+      if (state := self.nav_signal.state(time.monotonic())) is not None:
+        self.pm.send('customReservedRawData2', state)
 
     cs_sp_send = messaging.new_message('carStateSP')
     cs_sp_send.valid = CS.canValid
