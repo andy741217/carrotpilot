@@ -64,10 +64,9 @@ class TestReport(unittest.TestCase):
   def test_which_trial_brought_hda(self):
     stats = nav_check.Stats()
     cruise = (0x1A0, (1 << 68).to_bytes(32, "little"), 2)
-    reset, off_path, on_path = [(0x4B9, bytes.fromhex(d), 130) for d in ("0000808931300100", "0000008931300100", "0000010931300100")]
-    germany, korea = [(0x4A3, bytes.fromhex(d), 130) for d in ("4164140940000100", "41649a0940000100")]
-    nowhere, position = [(0x4B4, bytes.fromhex(d), 130) for d in ("0000000000000000", "06000940808ac8ad")]
-    trials = [(germany, nowhere, off_path), (germany, position, off_path), (germany, position, on_path), (korea, position, on_path)]
+    reset, here, ahead = [(0x4B9, bytes.fromhex(d), 130) for d in ("0000808931300100", "0000018931300100", "cc0701a941340000")]
+    germany, usa, korea = [(0x4A3, bytes.fromhex(d), 130) for d in ("416414093e000000", "8146480b3e000000", "41649a093e000000")]
+    trials = [(germany, here), (usa, here), (korea, here), (germany, ahead)]
     events, t = [], 0
     for i, frames in enumerate(trials):
       for second in range(40):
@@ -76,14 +75,14 @@ class TestReport(unittest.TestCase):
         events.append(can(cruise, reset, *frames, (0x1E0, cluster(hda), 2), t=t))
     stats.add_file(events)
     text = "\n".join(stats.report())
-    for line in ("第 1 組 德國：條件全到 40 秒，HDA 亮 0 秒", "第 2 組 德國＋位置：條件全到 40 秒，HDA 亮 37 秒", "第 3 組 德國＋位置＋路段編號：條件全到 40 秒，HDA 亮 0 秒",
-                 "★ HDA 亮起時是第 2 組 德國＋位置（剛換組不到 5 秒，也可能是前一組：第 1 組 德國）", "★ HDA 亮起時是第 4 組 韓國＋位置＋路段編號\n"):
+    for line in ("第 1 組 德國：條件全到 40 秒，HDA 亮 0 秒", "第 2 組 照抄美規 EV6：條件全到 40 秒，HDA 亮 37 秒", "第 3 組 韓國：條件全到 40 秒，HDA 亮 0 秒",
+                 "★ HDA 亮起時是第 2 組 照抄美規 EV6（剛換組不到 5 秒，也可能是前一組：第 1 組 德國）", "★ HDA 亮起時是第 4 組 德國＋真車路段\n"):
       self.assertIn(line, text)
     self.assertNotIn("其他", text)
 
   def test_trials_are_those_of_the_car_code(self):
     from opendbc.car.hyundai.hyundaicanfd import FREEWAY_TRIALS
-    self.assertEqual(tuple(nav_check.TRIALS), FREEWAY_TRIALS)
+    self.assertEqual(tuple(nav_check.TRIALS), tuple((info, segments[-1]) for info, segments in FREEWAY_TRIALS))
 
   def test_nothing_recorded(self):
     self.assertIn("沒有任何 CAN 資料", nav_check.Stats().report()[-1])

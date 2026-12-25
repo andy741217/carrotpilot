@@ -59,9 +59,9 @@ BUTTONS = {(0x1CF, 23): "方向盤 LFA 鍵", (0x1CF, 19): "巡航主開關鍵", 
 
 
 NEEDED = ("巡航", "LFA", "0x4A3 高速公路", "0x4B9 高速公路")
-# FREEWAY_TRIALS of hyundaicanfd.py: (country, a position on a path, a segment on a path)
-TRIALS = {(276, False, False): "第 1 組 德國", (276, True, False): "第 2 組 德國＋位置", (276, True, True): "第 3 組 德國＋位置＋路段編號",
-          (410, True, True): "第 4 組 韓國＋位置＋路段編號"}
+# FREEWAY_TRIALS of hyundaicanfd.py: (0x4A3, the last segment of a burst of 0x4B9)
+TRIALS = {("416414093e000000", "0000018931300100"): "第 1 組 德國", ("8146480b3e000000", "0000018931300100"): "第 2 組 照抄美規 EV6",
+          ("41649a093e000000", "0000018931300100"): "第 3 組 韓國", ("416414093e000000", "cc0701a941340000"): "第 4 組 德國＋真車路段"}
 OTHER_TRIAL = "其他（換組的瞬間或舊版）"
 JUST_CHANGED = 5e9  # ns
 
@@ -126,13 +126,11 @@ class Stats:
           self.now["巡航"] = bits(frame.dat, 68, 3) in (1, 2)
         elif frame.address == 0x4A3 and frame.src == 130 and len(frame.dat) >= 8:
           self.now["0x4A3 高速公路"] = bits(frame.dat, 0, 3) == 1
-          self.now["國家"] = bits(frame.dat, 16, 10)
-        elif frame.address == 0x4B4 and frame.src == 130 and len(frame.dat) >= 8:
-          self.now["位置"] = bits(frame.dat, 13, 6) != 0
+          self.now["0x4A3"] = bytes(frame.dat).hex()
         elif frame.address == 0x4B9 and frame.src == 130 and len(frame.dat) >= 8 and frame.dat[4] != 0xFF:
           self.now["0x4B9 高速公路"] = bits(frame.dat, 24, 3) == 1
           if bits(frame.dat, 22, 2) != 2:  # a reset is on no path
-            self.now["路段編號"] = bits(frame.dat, 13, 6) != 0
+            self.now["路段"] = bytes(frame.dat).hex()
         elif frame.address == 0x1E0 and frame.src == 2 and len(frame.dat) >= 8:
           self.now["LFA"] = bits(frame.dat, 47, 2) != 0
           self.together["總數"] += 1
@@ -154,7 +152,7 @@ class Stats:
 
   def add_trial(self, t, together, hda):
     if self.now.get("0x4A3 高速公路"):
-      key = (self.now.get("國家"), self.now.get("位置", False), self.now.get("路段編號", False))
+      key = (self.now["0x4A3"], self.now.get("路段"))
       trial = TRIALS.get(key, OTHER_TRIAL)
       if trial != self.trial:
         self.before, self.trial, self.trial_since = self.trial, trial, t
