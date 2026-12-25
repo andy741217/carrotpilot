@@ -1,0 +1,93 @@
+"""Offline tests for the HDA check and its page."""
+import http.client
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace as Obj
+from unittest import mock
+
+from tools.ev6 import nav_check
+from tools.ev6.test_mapweb import server
+
+
+def can(*frames, t=1):
+  return Obj(which=lambda: "can", logMonoTime=t, can=[Obj(address=a, dat=d, src=s) for a, d, s in frames])
+
+
+def cluster(hda):
+  return (hda << 30 | 2 << 47).to_bytes(16, "little")
+
+
+class TestReport(unittest.TestCase):
+  def test_the_adas_ecu_and_our_own_messages_are_apart(self):
+    stats = nav_check.Stats()
+    init = Obj(which=lambda: "initData", initData=Obj(gitBranch="hda-freeway"))
+    ours, theirs = (1 << 72 | 1 << 184).to_bytes(32, "little"), (1 << 72).to_bytes(32, "little")
+    stats.add_file([init, can((0x1E0, cluster(0), 2), (0x1E0, cluster(2), 128), (0x1EA, theirs, 2), (0x1EA, ours, 128)),
+                    can((0x4B9, bytes.fromhex("0000808931300100"), 130), t=int(2e9))])
+    text = "\n".join(stats.report())
+    self.assertIn("HDA：沒開（0.0%", text)
+    self.assertIn("分支 hda-freeway", text)
+    self.assertIn("道路等級=1 道路型態=1 車道=3", text)
+    self.assertIn("bus2: 左前 100.0% 右前 0.0% 左後 0.0% 右後 0.0%", text)
+    self.assertIn("bus128: 左前 100.0% 右前 0.0% 左後 0.0% 右後 100.0%", text)
+    stats.add_file([can((0x1E0, cluster(2), 2))])
+    self.assertIn("HDA：有開（50.0%", stats.report()[0])
+
+  def test_nothing_recorded(self):
+    self.assertIn("沒有任何 CAN 資料", nav_check.Stats().report()[-1])
+
+
+class TestPage(unittest.TestCase):
+  def setUp(self):
+    folder = tempfile.TemporaryDirectory()
+    self.addCleanup(folder.cleanup)
+    for name in ("0001--aa--0", "0001--aa--10", "0001--aa--2", "0002--bb--0"):
+      (Path(folder.name) / name).mkdir()
+      (Path(folder.name) / name / "rlog.zst").touch()
+    self.found = nav_check.drives(folder.name)
+    self.onroad = False
+    self.check = server.DriveCheck(Obj(get_bool=lambda key: self.onroad))
+    self.check.COMMAND = [sys.executable, "-c", "import sys; print('<b>', sys.argv[1])"]
+    patch = mock.patch.object(nav_check, "drives", lambda: self.found)
+    patch.start()
+    self.addCleanup(patch.stop)
+    self.http = server.Server(("127.0.0.1", 0), server.make_handler(None, None, self.check))
+    threading.Thread(target=self.http.serve_forever, daemon=True).start()
+    self.addCleanup(self.http.server_close)
+    self.addCleanup(self.http.shutdown)
+
+  def get(self, path, host=None):
+    connection = http.client.HTTPConnection("127.0.0.1", self.http.server_address[1], timeout=5)
+    connection.request("GET", path, headers={"Host": host} if host else {})
+    answer = connection.getresponse()
+    body = answer.read().decode()
+    connection.close()
+    return answer.status, body
+
+  def test_segments_in_order(self):
+    self.assertEqual([Path(p).parent.name for p in self.found["0001--aa"]], ["0001--aa--0", "0001--aa--2", "0001--aa--10"])
+
+  def test_check_a_drive(self):
+    self.assertIn("/hda?drive=0001--aa", self.get("/hda")[1])
+    self.get("/hda?drive=0001--aa")
+    for _ in range(100):
+      if not self.check.running:
+        break
+      time.sleep(0.05)
+    self.assertIn("&lt;b&gt; 0001--aa", self.get("/hda")[1])
+
+  def test_refused(self):
+    self.get("/hda?drive=../etc")
+    self.assertEqual(self.check.drive, "")
+    self.onroad = True
+    self.assertIn("行車中不能檢查", self.get("/hda?drive=0001--aa")[1])
+    self.assertEqual(self.check.drive, "")
+    self.assertEqual(self.get("/hda", "evil.example")[0], 403)
+
+
+if __name__ == "__main__":
+  unittest.main()

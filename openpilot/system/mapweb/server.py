@@ -10,14 +10,18 @@ The page can also choose a route. It asks Mapbox for one itself, and this server
 and how much openpilot does with it. selfdrive/navigation/navd.py follows it. In the mode that also turns, the Parallax model sees the route and
 follows it by itself. Other models turn only where the driver also uses the blinker.
 
+/hda lists the last drives and checks one of them with tools/ev6/nav_check.py, only while the car is off.
+
 The two buttons for the turn signals only make light (selfdrive/car/nav_signal.py): openpilot does not see them as the driver's blinker.
 """
+import html
 import importlib.util
 import ipaddress
 import json
 import math
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -520,7 +524,61 @@ class Trip:
     return {"trip": self.show()}
 
 
-def make_handler(feed, trip):
+class DriveCheck:
+  """Runs tools/ev6/nav_check.py on one drive at a time, in a process of its own."""
+  COMMAND = [sys.executable, "-m", "tools.ev6.nav_check", "--drive"]
+  SHOWN = 12
+
+  def __init__(self, params):
+    self.params = params
+    self.lock = threading.Lock()
+    self.drive, self.lines, self.running = "", [], False
+
+  def _run(self, name):
+    try:
+      root = Path(__file__).resolve().parents[3]
+      with subprocess.Popen([*self.COMMAND, name], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
+        for line in process.stdout:
+          if self.params.get_bool("IsOnroad"):
+            process.kill()
+            self.lines.append("車子啟動了，已停止檢查。")
+            break
+          self.lines.append(line.rstrip())
+    except OSError as e:
+      self.lines.append(str(e))
+    finally:
+      self.running = False
+
+  def page(self, query) -> bytes:
+    from tools.ev6.nav_check import drives
+    found = drives()
+    name = urllib.parse.parse_qs(query).get("drive", [""])[0]
+    body, onroad = [], self.params.get_bool("IsOnroad")
+    if onroad:
+      body.append("<p>行車中不能檢查，請停車熄火後再開。</p>")
+    elif name in found:
+      with self.lock:
+        if not self.running and self.drive != name:
+          self.drive, self.lines, self.running = name, [], True
+          threading.Thread(target=self._run, args=(name,), daemon=True).start()
+    if self.drive and not onroad:
+      state = "檢查中，會自動更新…" if self.running else "完成。長按下面的文字全選複製。"
+      body.append(f"<h2>{html.escape(self.drive)}</h2><p>{state}</p><pre>{html.escape(chr(10).join(self.lines))}</pre>")
+    body.append("<h2>選一趟</h2>")
+    for drive, files in list(found.items())[:self.SHOWN]:
+      when = time.strftime("%m/%d %H:%M", time.localtime(os.path.getmtime(files[-1])))
+      body.append(f'<a href="/hda?drive={urllib.parse.quote(drive)}">{when} 結束，約 {len(files)} 分鐘</a>')
+    if not found:
+      body.append("<p>還沒有行車紀錄。</p>")
+    refresh = '<meta http-equiv="refresh" content="3;url=/hda">' if self.running and not onroad else ""
+    return ("<!DOCTYPE html><html lang=zh-Hant><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>" + refresh +
+            "<title>HDA 檢查</title><style>body{font:17px sans-serif;margin:16px;background:#111;color:#eee}h2{font-size:19px}"
+            "a{display:block;padding:14px;margin:8px 0;background:#263238;color:#fff;border-radius:10px;text-decoration:none}"
+            "pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;background:#000;padding:10px;border-radius:10px}</style>"
+            "<h1>HDA 檢查</h1>" + "".join(body)).encode()
+
+
+def make_handler(feed, trip, check=None):
   class Handler(BaseHTTPRequestHandler):
     timeout = 10
 
@@ -550,6 +608,8 @@ def make_handler(feed, trip):
           self._reply(200, "application/octet-stream", CAR_FILE.read_bytes())
         except OSError:
           self._reply(404, "text/plain")
+      elif check is not None and self.path.partition("?")[0] == "/hda":
+        self._reply(200, "text/html; charset=utf-8", check.page(self.path.partition("?")[2]))
       elif self.path == "/feed":
         self._feed(False)
       elif self.path == "/feed?geo=1":
@@ -648,10 +708,10 @@ def main():
     return source
 
   feed = Feed(make_source, cloudlog.warning)
-  trip = Trip(Params())
+  trip, check = Trip(Params()), DriveCheck(Params())
   while True:
     try:
-      with Server(("0.0.0.0", PORT), make_handler(feed, trip)) as server:
+      with Server(("0.0.0.0", PORT), make_handler(feed, trip, check)) as server:
         server.serve_forever()
     except OSError:
       cloudlog.exception("mapweb: cannot listen")
