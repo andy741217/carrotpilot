@@ -282,7 +282,7 @@ sections:
   - key: Ev6NavSignal
     widget: toggle
     title: 轉彎前 100 公尺自動打方向燈
-    description: 手機地圖選「減速」或「減速＋轉彎」並啟動 op 時才會打，轉完自動關。自動打的燈不算你同意變換車道或轉彎。自己撥方向燈桿就會停止。請先在 P 檔測試過左右燈再打開。
+    description: 手機地圖選「減速」或「減速＋轉彎」並啟動 op 時才會打，轉完自動關。自動打的燈不會觸發變換車道。用 Parallax 並選「減速＋轉彎」時，它在路口前 30 公尺內看得到這個燈，會自己轉彎。自己撥方向燈桿就會停止。請先在 P 檔測試過左右燈再打開。
   - key: Ev6NavSignalTest
     widget: multiple_button
     title: P 檔測試

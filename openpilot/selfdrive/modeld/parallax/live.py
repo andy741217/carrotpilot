@@ -8,6 +8,7 @@ import numpy as np
 
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log
+from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from opendbc.car.structs import car
@@ -21,11 +22,14 @@ from openpilot.selfdrive.modeld.parallax.mapinput import FEATURE as NAV_FEATURE
 from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
 from openpilot.selfdrive.modeld.parallax.vision.sidenet import SideProcess, has_net
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, WIDTH
-from openpilot.selfdrive.navigation.route import TURN, next_turn
+from openpilot.selfdrive.navigation.route import TURN, next_turn, requested_turn
 
 # up to this many skipped or invalid frames in a row are bridged, more restarts the 1.5 s warm-up
 PARALLAX_MAX_BRIDGE = 2
 PARALLAX_LOG_TIME = [-1e9]
+SIGNAL_STALE_S = .5
+# Our own turn signal comes on 100 m before the turn. The head gets it only at the junction: farther away or faster it could take it for a lane change
+SIGNAL_NEAR, SIGNAL_SPEED = 30., 20 * CV.MPH_TO_MS  # m, m/s (the speed below which lane changes are off)
 NAV_STALE_S = .5  # a map input for a time farther away than this is not used
 SIDE_LOG_TIME = [-1e9]
 SIDE_CUT_LIMIT = .015  # s, Big takes ~36 ms. On a comma four the cut takes 2.1 ms and the encode 4.4 ms (p99)
@@ -99,6 +103,9 @@ class NavReader:
   def __init__(self):
     self.sock = messaging.sub_sock('navModelInput', conflate=True)
     self.feature, self.target_t = None, -math.inf
+    self.signal_sock = messaging.sub_sock('customReservedRawData1', conflate=True)
+    self.signal = None  # what the head gets of the signal
+    self.lit, self.signal_t = None, -math.inf  # the turn signal that card gives for the route by itself, carState does not show it
 
   def update(self, sm, t):
     try:
@@ -112,7 +119,28 @@ class NavReader:
       parallax_log_failure()
     usable = (turn is not None and turn[3] == TURN and abs(t - self.target_t) < NAV_STALE_S and self.feature is not None and
               self.feature.shape == (NAV_FEATURE,) and np.isfinite(self.feature).all())
+    try:
+      msg = messaging.recv_one_or_none(self.signal_sock)
+      if msg is not None:
+        self.lit, self.signal_t = bytes(msg.customReservedRawData1).decode(), msg.logMonoTime * 1e-9
+      lit = self.lit if usable and abs(t - self.signal_t) < SIGNAL_STALE_S else None
+      if not lit or lit != self.signal:
+        v_ego = sm['carState'].vEgo
+        at_turn = bool(lit) and turn[0] <= SIGNAL_NEAR and v_ego < SIGNAL_SPEED and requested_turn(turn, max(v_ego, 1.), False) == lit
+        self.signal = lit if at_turn else None  # then it stays until the signal goes off, the route counts the next turn halfway through this one
+    except Exception:
+      self.signal = None
+      parallax_log_failure()
     return self.feature if usable else None
+
+
+def lamps(runner, car_state):
+  """(left, right) for the head: the driver's, else our own for the turn of the route that the head sees. It turns with more
+  determination with the signal on. Only the head gets it, lane changes and the turn request to other models stay with the driver's"""
+  if car_state.leftBlinker or car_state.rightBlinker:
+    return car_state.leftBlinker, car_state.rightBlinker
+  signal = getattr(runner, 'route_signal', None)
+  return signal == 'left', signal == 'right'
 
 
 def parallax_log_failure():
@@ -131,7 +159,7 @@ def parallax_begin(runner, frame_id, timestamp_eof, car_state, curvature, valid,
     return False, None
   try:
     runner.set_blindspot(car_state.leftBlindspot, car_state.rightBlindspot)
-    return True, runner.begin(frame_id, timestamp_eof, speed, curvature, car_state.leftBlinker, car_state.rightBlinker, audio=audio)
+    return True, runner.begin(frame_id, timestamp_eof, speed, curvature, *lamps(runner, car_state), audio=audio)
   except Exception:
     runner.reset()
     parallax_log_failure()

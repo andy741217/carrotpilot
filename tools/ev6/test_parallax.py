@@ -363,21 +363,57 @@ class TestLoop(unittest.TestCase):
 
 
 class TestNavReader(unittest.TestCase):
-  def read(self, assist="turn", valid=True, age=0.0, alive=True):
+  def read(self, assist="turn", valid=True, age=0.0, alive=True, signal=None, signal_age=0.0, distance=500.0, side="", speed=8.0, reader=None):
     now = time.monotonic()
     msg = messaging.new_message("navModelInput", valid=valid)
     msg.navModelInput.feature, msg.navModelInput.targetMonoTime = [1.0] * mapinput.FEATURE, int((now - age) * 1e9)
-    sm = {"navInstruction": Obj(maneuverDistance=500.0, maneuverType="", maneuverModifier="", allManeuvers=[Obj(type=assist, modifier="")]),
-          "carState": Obj(vEgo=8.0)}
+    sm = {"navInstruction": Obj(maneuverDistance=distance, maneuverType="turn" if side else "", maneuverModifier=side,
+                                allManeuvers=[Obj(type=assist, modifier="")]),
+          "carState": Obj(vEgo=speed)}
     sm = mock.MagicMock(__getitem__=lambda self, key: sm_values[key], seen={"navInstruction": True}, alive={"navInstruction": alive},
                         valid={"navInstruction": True}, logMonoTime={"navInstruction": int(now * 1e9)}) if (sm_values := sm) else None
-    with mock.patch.object(live.messaging, "sub_sock"), mock.patch.object(live.messaging, "recv_one_or_none", return_value=msg):
-      return live.NavReader().update(sm, now)
+    own = None
+    if signal is not None:
+      own = messaging.new_message(None, valid=True, customReservedRawData1=signal, logMonoTime=int((now - signal_age) * 1e9))
+    received = {"navModelInput": msg, "customReservedRawData1": own}
+    with mock.patch.object(live.messaging, "sub_sock", side_effect=lambda name, **kwargs: name), \
+         mock.patch.object(live.messaging, "recv_one_or_none", side_effect=received.get):
+      self.reader = reader or live.NavReader()
+      return self.reader.update(sm, now)
 
   def test_only_in_the_mode_that_turns_and_only_a_fresh_map(self):
     self.assertIsNotNone(self.read())
     for case in ({"assist": "slow"}, {"assist": ""}, {"valid": False}, {"age": 1.0}, {"alive": False}):
       self.assertIsNone(self.read(**case), case)
+
+  def test_our_own_turn_signal_for_the_head(self):
+    def lamps(left=False, right=False, **kwargs):
+      self.read(**({"distance": 25.0, "side": (kwargs["signal"] or b"left").decode()} | kwargs))
+      return live.lamps(Obj(route_signal=self.reader.signal), Obj(leftBlinker=left, rightBlinker=right))
+    self.assertEqual([lamps(signal=s) for s in (b"left", b"right", b"", None)], [(True, False), (False, True), (False, False), (False, False)])
+    for case in ({"assist": "slow"}, {"assist": ""}, {"valid": False}, {"alive": False}, {"signal_age": 1.0}):  # only while it sees the route
+      self.assertEqual(lamps(signal=b"left", **case), (False, False), case)
+    # not where it could take it for a lane change
+    for case in ({"distance": 40.0}, {"distance": 100.0}, {"speed": 9.5}, {"side": "right"}, {"side": "straight"}):
+      self.assertEqual(lamps(signal=b"left", **case), (False, False), case)
+    self.assertEqual(lamps(signal=b"left", speed=0.0), (True, False))
+    self.assertEqual(lamps(signal=b"left", side="right", distance=300.0, reader=self.reader), (True, False))  # halfway through the turn
+    self.assertEqual(lamps(signal=b"", side="right", distance=300.0, reader=self.reader), (False, False))
+    self.assertEqual(lamps(signal=b"left", side="right", distance=300.0, reader=self.reader), (False, False))
+    self.assertEqual(lamps(right=True, signal=b"left"), (False, True))  # the driver's comes first
+    self.assertEqual(live.lamps(Obj(), Obj(leftBlinker=False, rightBlinker=False)), (False, False))
+
+  def test_the_signal_changes_only_what_the_head_does(self):
+    f = np.array(map_message("left", at=(0.0, 92.0)).navModelInput.feature, np.float32)
+    begin = live.parallax_begin
+
+    def with_signal(runner, *args):
+      runner.route_signal = "left"
+      return begin(runner, *args)
+    with mock.patch.object(live, "parallax_begin", with_signal):
+      own = drive(f, frames=80)[-1][1]
+    np.testing.assert_array_equal(own.orientation.z, drive(f, frames=80, left=True)[-1][1].orientation.z)  # as with the driver's
+    self.assertFalse(np.array_equal(own.orientation.z, drive(f, frames=80)[-1][1].orientation.z))
 
 
 class TestDownload(unittest.TestCase):

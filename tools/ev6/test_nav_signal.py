@@ -118,8 +118,29 @@ class TestNavSignal(unittest.TestCase):
       self.assertEqual(set(drive.run(2)), {side})
       drive.angle = 5.0
       self.assertEqual(set(drive.run(3)[1:]), {None})
-      self.assertEqual(set(drive.seen), {OFF})  # never a go-ahead for a lane change or a turn
+      self.assertEqual(set(drive.seen), {OFF})  # carState: never a go-ahead for a lane change or a turn
       self.assertEqual(len(drive.log), 2)
+
+  def test_what_the_parallax_head_gets_to_know(self):
+    drive = Drive()
+    drive.maneuver = [90.0, "turn", "right"]
+    drive.speed = 1.0
+    self.assertEqual(drive.signal.showing(), "")
+    drive.run(2)
+    self.assertEqual(drive.signal.showing(), "right")
+    self.assertEqual(bytes(drive.signal.message().customReservedRawData1), b"right")  # card sends it
+    drive.stalk = "left"
+    drive.run(0.2)
+    self.assertEqual(drive.signal.showing(), "")
+    drive = Drive()
+    drive.works = False  # dark lamps are no signal
+    drive.maneuver = [90.0, "turn", "right"]
+    drive.run(1)
+    self.assertEqual((drive.sent, drive.signal.showing()), ("right", ""))
+    drive = Drive()
+    drive.gear, drive.active, drive.speed, drive.signal.test = Gear.park, False, 0.0, "left"
+    drive.run(3)
+    self.assertEqual((drive.sent, drive.signal.showing()), ("left", ""))
 
   def test_waiting_at_the_light(self):
     drive = Drive()

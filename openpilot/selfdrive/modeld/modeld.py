@@ -501,6 +501,7 @@ def main(demo=False):
     if runner is not None:
       runner.context.rhd = is_rhd
       runner.nav = nav_reader.update(sm, time.monotonic()) if nav_reader is not None else None
+      runner.route_signal = nav_reader.signal if nav_reader is not None else None
       parallax_valid = (cameras_match and extrinsics_calibration_seen and sm.all_checks(['carState', 'controlsState'])
                         and math.isfinite(sm['controlsState'].curvature) and math.isfinite(sm['carState'].vEgo))
       try:

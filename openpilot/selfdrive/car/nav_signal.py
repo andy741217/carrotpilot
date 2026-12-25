@@ -1,15 +1,17 @@
 """Turn signals for the turns of a route: on 100 m before the turn, off after it. For the EV6 with the ADAS harness.
 
-The request goes out as the SPAS messages of the parking ECU, after Carrot's CanfdBlinkerKick. The panda sends ours only right behind the ECU's own
-(panda/board/drivers/hyundai_spas.h). The ECU is never silenced or asked for anything.
+The request goes out as the SPAS messages of the parking ECU, after Carrot's CanfdBlinkerKick. The panda sends ours only right behind the ECU's
+own (panda/board/drivers/hyundai_spas.h). The ECU is never silenced or asked for anything.
 
-A signal of ours is not the driver's go-ahead. carState shows it only once the driver uses the stalk, so it starts no lane change and no turn, and the
-model does not see it. The stalk always wins: ours stops at once and does not come back for that turn.
+A signal of ours is not the driver's go-ahead. carState shows it only once the driver uses the stalk, so it starts no lane change. Only the
+Parallax head gets to know it, for a turn of the route that it sees and follows anyway (modeld/parallax/live.py). The stalk always wins: ours
+stops at once and does not come back for that turn.
 """
 import functools
 import math
 import time
 
+import openpilot.cereal.messaging as messaging
 from opendbc.car import structs
 from opendbc.car.can_definitions import CanData
 from opendbc.car.hyundai.hyundaicanfd import hkg_can_fd_checksum
@@ -293,6 +295,16 @@ class NavSignal:
       self.mask.ours(side, now)
       self.log(f"nav signal {side} on")
     return FRAMES[self.sending] if self.sending is not None else []
+
+
+  def showing(self) -> str:
+    """The side that we signal for the route, once the lamp was seen: 'left', 'right' or ''"""
+    lit = self.sending is not None and self.testing is None and self.bus.flashes[self.sending] > self.flashes
+    return self.sending if lit else ""
+
+  def message(self):
+    # a data field has no service to init, unlike the other messages
+    return messaging.new_message(None, valid=True, customReservedRawData1=self.showing().encode())
 
 
 class Settings:
