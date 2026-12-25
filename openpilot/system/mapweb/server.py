@@ -533,6 +533,7 @@ class DriveCheck:
   def __init__(self, params):
     self.params = params
     self.lock = threading.Lock()
+    self.report = None
     self.drive, self.lines, self.running, self.since = "", [], False, 0.0
 
   def _run(self, name):
@@ -544,7 +545,10 @@ class DriveCheck:
             process.kill()
             self.lines.append("車子啟動了，已停止檢查。")
             break
-          self.lines.append(line.rstrip())
+          if line.startswith("EV6_REPORT "):
+            self.report = json.loads(line[11:])
+          else:
+            self.lines.append(line.rstrip())
       if process.returncode:
         self.lines.append(f"檢查程式中斷了（代碼 {process.returncode}）")
     except Exception as e:
@@ -582,10 +586,15 @@ class DriveCheck:
     elif name in found:
       with self.lock:
         if not self.running:
+          self.report = None
           self.drive, self.lines, self.running, self.since = name, [], True, time.monotonic()
           threading.Thread(target=self._run, args=(name,), daemon=True).start()
     if self.drive and not onroad:
       state = f"檢查中，已經 {time.monotonic() - self.since:.0f} 秒，會自動更新…" if self.running else "完成。長按下面的文字全選複製。"
+      if self.report is not None and not self.running:
+        template = Path(__file__).with_name("ev6_report.html").read_text()
+        data = json.dumps(self.report, ensure_ascii=False).replace("<", r"\u003c")
+        body.append(template.replace("__REPORT__", data))
       body.append(f"<h2>{html.escape(self.drive)}</h2><p>{state}</p><pre>{html.escape(chr(10).join(self.lines))}</pre>")
     if not onroad and not self.running:
       body.append("<h2>選一趟</h2>")

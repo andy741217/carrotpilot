@@ -5,9 +5,15 @@
 SSH：cd /data/openpilot && python3 -m tools.ev6.nav_check 10        （最近 10 段）
 """
 import glob
+import json
 import os
 import sys
 from collections import Counter, defaultdict
+
+if __package__:
+  from tools.ev6.diagnostics import Diagnostics
+else:
+  from diagnostics import Diagnostics
 
 ROOT = "/data/media/0/realdata"
 MAX_SEGMENTS = 15  # of one drive, the last ones
@@ -100,6 +106,7 @@ class Stats:
     self.payloads = defaultdict(Counter)
     self.buses = Counter()
     self.seconds = 0.0
+    self.diagnostics = Diagnostics()
     self.branches = []
     self.stock = None
 
@@ -123,6 +130,7 @@ class Stats:
       if kind != "can":
         continue
       t = event.logMonoTime
+      self.diagnostics.add(t, event.can)
       first = t if first is None else min(first, t)
       last = t if last is None else max(last, t)
       for frame in event.can:
@@ -285,8 +293,11 @@ def main():
       stats.add_file(LogReader(path))
       print(f"讀完 {i + 1}/{len(files)}", flush=True)
     except Exception as e:
+      stats.diagnostics.skipped += 1
       print("跳過", path, e, flush=True)
   print("\n".join(stats.report()))
+  if "--drive" in sys.argv:
+    print("EV6_REPORT " + json.dumps(stats.diagnostics.report(), ensure_ascii=False))
 
 
 if __name__ == "__main__":

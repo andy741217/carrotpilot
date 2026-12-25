@@ -1,0 +1,73 @@
+<section id="ev6">
+<style>
+#ev6{background:#15252b;border-radius:16px;padding:16px;color:#e7f2f2;line-height:1.55}
+#ev6 h2{color:#69e4c5;margin:0}#ev6 small{color:#b3c9cf;display:block}
+#ev6 table{width:100%;font-size:14px;border-collapse:collapse;font-variant-numeric:tabular-nums}
+#ev6 td,#ev6 th{padding:6px 2px;text-align:right;border-bottom:1px solid #375057}
+#ev6 td:first-child,#ev6 th:first-child{text-align:left}
+#ev6 input{width:100%;accent-color:#64e6cd}#ev6 button{width:47%;margin:1%;background:#22685f}
+#ev6 canvas{width:100%;height:64px}#ev6 pre{user-select:text}
+</style>
+<h2>原廠 ADAS 診斷</h2><small>每趟最多分析最後 15 段。秒數以有樣本的一秒區間計算。A 至 D 僅描述觀測結果。</small>
+<p id="verdict"></p><div id="summary"></div>
+<small>bus2 暫視為 DRV 收訊，bus128 是 C4 傳送回報，可能包含複製的原廠資料。每側至少 3 筆前方距離、總計至少 20 筆才判定 A／B。C 只代表這段紀錄沒有前方距離。後方狀態尚未驗證。</small>
+<h3>時間軸 · 前方距離</h3>
+<small>上排 DRV，下排 C4。綠色表示該秒有距離，灰色表示有訊息，空白表示無資料。</small>
+<canvas id="tracks" height="64"></canvas>
+<input id="seek" type="range" min="0" value="0" aria-label="行程秒數">
+<strong id="moment"></strong><div id="sample"></div>
+<small>距離及橫向單位為公尺，橫向右正左負。各來源顯示該秒最後一筆。命中為該秒距離非零且非全 1 的筆數，無法確認是同一輛車。</small>
+<details><summary>原始 0x1EA HEX</summary><pre id="hex"></pre></details>
+<details><summary>導航接收紀錄</summary><div id="navRows"></div>
+<small>內容變化可能來自計數器，無法證明地圖匹配成功。</small></details>
+<button id="csv">匯出 CSV</button><button id="json">匯出 JSON</button>
+</section>
+<script type="application/json" id="ev6data">__REPORT__</script>
+<script>
+(()=>{
+const el=id=>document.getElementById(id), d=JSON.parse(el('ev6data').textContent), rows=d.timeline, c=d.counts;
+function table(id, lines){
+  const t=document.createElement('table');
+  lines.forEach((line,i)=>{
+    const r=t.insertRow();
+    for(const v of line){const cell=document.createElement(i?'td':'th');cell.textContent=v??'—';r.append(cell)}
+  });
+  el(id).replaceChildren(t);
+}
+el('verdict').textContent=d.result+' ｜ 有 CAN 的秒數 '+d.seconds+' ｜ 異常檔案 '+d.skipped+' ｜ 拒絕 '+(c.rejected||0)+' 筆';
+const names=['drv','tx'], pair=(label,fn)=>[label,...names.map(fn)];
+table('summary',[['0x1EA','DRV · 2','C4 · 128'],pair('筆數',n=>c[n]||0),
+pair('每秒平均',n=>((c[n]||0)/(d.seconds||1)).toFixed(1)),pair('有訊息秒數',n=>d.coverage[n]),
+pair('間隔 >150 ms',n=>c[n+'_gaps']||0),pair('格式異常',n=>c[n+'_invalid']||0),
+pair('左前出現秒數',n=>d.coverage[n+'_left']),pair('右前出現秒數',n=>d.coverage[n+'_right']),pair('左前命中',n=>c[n+'_left']||0),pair('右前命中',n=>c[n+'_right']||0),
+['同秒都有距離','左 '+d.coverage.left_both+' 秒','右 '+d.coverage.right_both+' 秒']]);
+table('navRows',[['來源','筆數','內容變化','非零'],...Object.entries(d.navigation).map(([k,v])=>[k,v.frames,v.changes,v.nonzero])]);
+const seek=el('seek'), canvas=el('tracks'), ctx=canvas.getContext('2d');
+const last=rows.length?rows[rows.length-1].second:0;
+seek.max=last;canvas.width=Math.min(4096,Math.max(600,last+1));
+const step=canvas.width/(last+1);
+function draw(){
+  ctx.clearRect(0,0,canvas.width,64);
+  for(const r of rows)names.forEach((n,i)=>{
+    if(!r[n])return;
+    ctx.fillStyle=r[n+'_left_hits']||r[n+'_right_hits']?'#69e4c5':'#52636a';
+    ctx.fillRect(step*r.second,i*33,Math.max(1,step),28);
+  });
+  ctx.fillStyle='#ffcc76';ctx.fillRect(step*seek.value,0,2,64);
+  const r=rows.find(x=>x.second===+seek.value)||{};
+  el('moment').textContent=seek.value+' 秒 ｜ '+(r.can?'HDA 圖示 '+(r.hda||0)+'/'+(r.cluster||0)+' · LFA '+(r.lfa||0)+'/'+(r.cluster||0)+' · 巡航 '+(r.cruise||0)+'/'+(r.scc||0)+' · 導航 '+(r.nav_rx||0)+' 筆':'無資料');
+  const field=(label,k)=>pair(label,n=>r[n]?(r[n+'_'+k]??0):null);
+  table('sample',[['欄位','DRV','C4'],field('時間 ms','ms'),...['left','right'].flatMap((s,i)=>['命中','距離','橫向','狀態'].map((v,j)=>field((i?'右前':'左前')+v,s+'_'+['hits','m','lat','status'][j]))),field('左後狀態','rear_left'),field('右後狀態','rear_right')]);
+  el('hex').textContent=names.map(n=>n+' '+(r[n+'_hex']||'—')).join('\n');
+}
+seek.oninput=draw;draw();
+function save(ext,body,type){
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([body],{type}));a.download='ev6-report.'+ext;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000);
+}
+el('json').onclick=()=>save('json',JSON.stringify(d,null,2),'application/json');
+el('csv').onclick=()=>{
+  const keys=[...new Set(rows.flatMap(Object.keys))];
+  save('csv','\ufeff'+[keys.join(','),...rows.map(r=>keys.map(k=>r[k]??'').join(','))].join('\r\n'),'text/csv');
+};
+})();
+</script>
