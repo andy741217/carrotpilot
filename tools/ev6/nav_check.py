@@ -61,9 +61,10 @@ BUTTONS = {(0x1CF, 23): "方向盤 LFA 鍵", (0x1CF, 19): "巡航主開關鍵", 
 NEEDED = ("巡航", "LFA", "0x4A3 高速公路", "0x4B9 高速公路")
 # FREEWAY_TRIALS of hyundaicanfd.py: (0x4A3, the last segment of a burst of 0x4B9)
 TRIALS = {("416414093e000000", "0000018931300100"): "第 1 組 德國", ("8146480b3e000000", "0000018931300100"): "第 2 組 照抄美規 EV6",
-          ("41649a093e000000", "0000018931300100"): "第 3 組 韓國", ("416414093e000000", "cc0701a941340000"): "第 4 組 德國＋真車路段"}
+          ("41649a093e000000", "0000018931300100"): "第 3 組 韓國", ("416414093e000000", "cc0701a941340000"): "第 4 組 德國＋真車路段和曲線"}
 OTHER_TRIAL = "其他（換組的瞬間或舊版）"
 JUST_CHANGED = 5e9  # ns
+KNOWN_BEFORE = 1e9  # ns, of the freeway before cruise came on
 
 
 class Stats:
@@ -75,6 +76,7 @@ class Stats:
     self.trial = None
     self.before = None
     self.trial_since = 0
+    self.freeway_since = None
     self.hda = False
     self.hda_starts = []  # (trial, the one before if it had just changed)
     self.presses = Counter()
@@ -123,10 +125,17 @@ class Stats:
           self.cruise["主開關"] += bits(frame.dat, 66, 1)
           self.cruise["巡航中"] += bits(frame.dat, 68, 3) in (1, 2)
         if frame.address == 0x1A0 and frame.src == 2 and len(frame.dat) >= 9:
-          self.now["巡航"] = bits(frame.dat, 68, 3) in (1, 2)
+          cruise = bits(frame.dat, 68, 3) in (1, 2)
+          if cruise and self.now.get("巡航") is False and self.freeway_since is not None and t - self.freeway_since >= KNOWN_BEFORE:
+            self.trials[self.trial]["開巡航"] += 1
+          self.now["巡航"] = cruise
         elif frame.address == 0x4A3 and frame.src == 130 and len(frame.dat) >= 8:
           self.now["0x4A3 高速公路"] = bits(frame.dat, 0, 3) == 1
           self.now["0x4A3"] = bytes(frame.dat).hex()
+          if not self.now["0x4A3 高速公路"]:
+            self.freeway_since = None
+          elif self.freeway_since is None:
+            self.freeway_since = t
         elif frame.address == 0x4B9 and frame.src == 130 and len(frame.dat) >= 8 and frame.dat[4] != 0xFF:
           self.now["0x4B9 高速公路"] = bits(frame.dat, 24, 3) == 1
           if bits(frame.dat, 22, 2) != 2:  # a reset is on no path
@@ -136,7 +145,7 @@ class Stats:
           self.together["總數"] += 1
           for name in NEEDED:
             self.together[name] += self.now.get(name, False)
-          together = all(self.now.get(name) for name in NEEDED)
+          together = all(self.now.get(name) for name in NEEDED if name != "LFA")  # in recorded cars LFA came on with HDA
           self.together["全部同時"] += together
           self.add_trial(t, together, bits(frame.dat, 30, 2) != 0)
         if frame.address == 0x1EA and len(frame.dat) == 32:
@@ -175,10 +184,10 @@ class Stats:
     def seconds(n):
       return f"{n * self.seconds / max(self.together['總數'], 1):.0f} 秒"
     if self.trials:
-      out.append("自動輪流的每一組：")
+      out.append("每次關掉巡航就換下一組：")
       for name in (*TRIALS.values(), OTHER_TRIAL):
         if name in self.trials or name != OTHER_TRIAL:
-          out.append(f"    {name}：條件全到 {seconds(self.trials[name]['條件全到'])}，HDA 亮 {seconds(self.trials[name]['HDA'])}")
+          out.append(f"    {name}：先知道高速公路再開巡航 {self.trials[name]['開巡航']} 次，條件全到 {seconds(self.trials[name]['條件全到'])}，HDA 亮 {seconds(self.trials[name]['HDA'])}")
     out.append("按鍵次數（bus0 車主按的，bus130 C4 送給 DRV 的，bus1 鏡頭送給 DRV 的）")
     out += [f"    {name} bus{src}: {self.presses[name, src]} 次" for name, src in sorted(self.seen)] + [""]
     hda = Counter()

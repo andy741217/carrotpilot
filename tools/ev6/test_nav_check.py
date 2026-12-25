@@ -59,7 +59,7 @@ class TestReport(unittest.TestCase):
     lfa_off = bytes(16)
     stats.add_file([can((0x1E0, cluster(0), 2)), can((0x1A0, cruise, 2), (0x4A3, freeway, 130), (0x4B9, segment, 130), (0x4B9, b"\xff" * 8, 130)),
                     can((0x1E0, cluster(0), 2)), can((0x1E0, lfa_off, 2)), can((0x1E0, cluster(0), 2))])
-    self.assertIn("巡航 75%，LFA 75%，0x4A3 高速公路 75%，0x4B9 高速公路 75%，全部同時 50%", "\n".join(stats.report()))
+    self.assertIn("巡航 75%，LFA 75%，0x4A3 高速公路 75%，0x4B9 高速公路 75%，全部同時 75%", "\n".join(stats.report()))
 
   def test_which_trial_brought_hda(self):
     stats = nav_check.Stats()
@@ -75,10 +75,21 @@ class TestReport(unittest.TestCase):
         events.append(can(cruise, reset, *frames, (0x1E0, cluster(hda), 2), t=t))
     stats.add_file(events)
     text = "\n".join(stats.report())
-    for line in ("第 1 組 德國：條件全到 40 秒，HDA 亮 0 秒", "第 2 組 照抄美規 EV6：條件全到 40 秒，HDA 亮 37 秒", "第 3 組 韓國：條件全到 40 秒，HDA 亮 0 秒",
-                 "★ HDA 亮起時是第 2 組 照抄美規 EV6（剛換組不到 5 秒，也可能是前一組：第 1 組 德國）", "★ HDA 亮起時是第 4 組 德國＋真車路段\n"):
+    for line in ("第 1 組 德國：先知道高速公路再開巡航 0 次，條件全到 40 秒，HDA 亮 0 秒", "第 2 組 照抄美規 EV6：先知道高速公路再開巡航 0 次，條件全到 40 秒，HDA 亮 37 秒", "第 3 組 韓國：先知道高速公路再開巡航 0 次，條件全到 40 秒，HDA 亮 0 秒",
+                 "★ HDA 亮起時是第 2 組 照抄美規 EV6（剛換組不到 5 秒，也可能是前一組：第 1 組 德國）", "★ HDA 亮起時是第 4 組 德國＋真車路段和曲線\n"):
       self.assertIn(line, text)
     self.assertNotIn("其他", text)
+
+  def test_cruise_on_after_the_freeway_was_known(self):
+    def scc(on):
+      return (0x1A0, (on << 68).to_bytes(32, "little"), 2)
+    here, usa = (0x4B9, bytes.fromhex("0000018931300100"), 130), (0x4A3, bytes.fromhex("8146480b3e000000"), 130)
+    road, state = (0x4A3, bytes.fromhex("0000000800000000"), 130), (0x1E0, cluster(0), 2)
+    stats = nav_check.Stats()
+    stats.add_file([can(*frames, state, t=int(t * 1e9)) for t, frames in (
+      (1, (scc(0), here, usa)), (3, (scc(1), usa)), (4, (scc(1), usa)), (5, (scc(0), usa)), (6, (scc(1), usa)),
+      (7, (scc(0), road)), (8, (scc(0), usa)), (8.5, (scc(1), usa)))])  # the last one too soon
+    self.assertIn("第 2 組 照抄美規 EV6：先知道高速公路再開巡航 2 次", "\n".join(stats.report()))
 
   def test_trials_are_those_of_the_car_code(self):
     from opendbc.car.hyundai.hyundaicanfd import FREEWAY_TRIALS
