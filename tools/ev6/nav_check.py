@@ -23,11 +23,11 @@ MSGS = {
   0x4A3: ("HDA_INFO", 0),
   0x4B4: ("NAVI_POSITION 舊版", 0),
   0x4B5: ("NAVI_SEGMENT 路段 舊版另一種", 0),
-  0x4B9: ("NAVI_SEGMENT 路段 舊版（bus130 是 C4 送給 DRV 的）", 0),
-  0x4BA: ("道路曲線（bus130 是 C4 送給 DRV 的）", 0),
+  0x4B9: ("NAVI_SEGMENT 路段 舊版（bus130 為傳送回報）", 0),
+  0x4BA: ("道路曲線（bus130 為傳送回報）", 0),
   0x4BE: ("NAVI_PROFILE 舊版", 0),
   0x4BF: ("NAVI_STUB 舊版", 0),
-  0x1E0: ("LFA/HDA 狀態（只看 bus2，那是 DRV 原始值；bus128 是 C4 送的）", 3),
+  0x1E0: ("LFA/HDA 狀態（摘要取 bus2，bus128 為傳送回報）", 3),
 }
 
 
@@ -40,7 +40,7 @@ def fields(addr, dat):
     return (f"LinkClass={bits(dat, 0, 3)} Frwinfo={bits(dat, 3, 3)} SpeedLimit={dat[1]} "
             f"Country={bits(dat, 16, 10)} MapSource={bits(dat, 27, 3)}")
   if addr == 0x1E0 and len(dat) >= 8:
-    return f"LFA={bits(dat, 47, 2)} HDA={bits(dat, 30, 2)} HDA設定={bits(dat, 24, 3)} LFA設定={bits(dat, 27, 3)}"
+    return f"LFA={bits(dat, 47, 2)} HDA={bits(dat, 31, 1)} HDA設定={bits(dat, 24, 3)} LFA設定={bits(dat, 27, 3)}"
   if addr == 0x4B9 and dat != b"\xff" * 8 and len(dat) >= 8:
     return f"道路等級={bits(dat, 24, 3)} 道路型態={bits(dat, 32, 4)} 車道={bits(dat, 36, 4)} 重設={bits(dat, 22, 2) == 2}（等級1+型態1=高速公路）"
   if addr == 0x363 and len(dat) >= 16:
@@ -50,8 +50,8 @@ def fields(addr, dat):
   return ""
 
 
-# 0x1EA 四格車輛的「有車」欄位起始 bit（各 3 bits）
-SLOTS = {"左前": 72, "右前": 96, "左後": 160, "右後": 184}
+# Front distance fields from sunnypilot adas_drv_lead_slots. Rear status is unverified.
+SLOTS = {"左前": (46, 13), "右前": (75, 13), "左後": (160, 3), "右後": (184, 3)}
 
 
 # presses of the LFA button and the cruise main button: (address, bit) -> name
@@ -122,6 +122,8 @@ class Stats:
       last = t if last is None else max(last, t)
       for frame in event.can:
         self.buses[frame.src] += 1
+        if frame.src >= 192:  # Panda rejected frames only count in the bus totals
+          continue
         for (address, bit), name in BUTTONS.items():
           if frame.address == address and len(frame.dat) * 8 > bit:
             key = (name, frame.src)
@@ -156,13 +158,13 @@ class Stats:
           self.together["總數"] += 1
           for name in NEEDED:
             self.together[name] += self.now.get(name, False)
-          together = all(self.now.get(name) for name in NEEDED if name != "LFA")  # in recorded cars LFA came on with HDA
+          together = all(self.now.get(name) for name in NEEDED)
           self.together["全部同時"] += together
-          self.add_trial(t, together, bits(frame.dat, 30, 2) != 0)
+          self.add_trial(t, together, bits(frame.dat, 31, 1) != 0)
         if frame.address == 0x1EA and len(frame.dat) == 32:
           self.cars[frame.src]["總數"] += 1
-          for slot, bit in SLOTS.items():
-            self.cars[frame.src][slot] += bits(frame.dat, bit, 3) != 0
+          for slot, (bit, width) in SLOTS.items():
+            self.cars[frame.src][slot] += bits(frame.dat, bit, width) != 0
         if frame.address in MSGS:
           key = (frame.address, frame.src)
           self.count[key] += 1
@@ -193,7 +195,7 @@ class Stats:
     out.append(f"最高車速 {self.top_speed:.0f}，" + share(self.control, "車速 80 以上", "carState"))
     out.append("C4：" + "，".join(share(self.control, n, "carControl") for n in ("OP 巡航", "OP 轉向", "OP 加減速")))
     out.append("DRV：" + "，".join(share(self.cruise, n, "總數") for n in ("主開關", "巡航中")))
-    out.append("DRV 的 HDA 條件：" + "，".join(share(self.together, n, "總數") for n in (*NEEDED, "全部同時")))
+    out.append("分析條件（依各訊號最近值）：" + "，".join(share(self.together, n, "總數") for n in (*NEEDED, "全部同時")))
     def seconds(n):
       return f"{n * self.seconds / max(self.together['總數'], 1):.0f} 秒"
     if self.trials:
@@ -202,19 +204,20 @@ class Stats:
       out.append("    還沒試到：" + ("、".join(name for name in COUNTRIES.values() if name not in tried) or "無"))
       out.append("    開巡航那一刻：" + ("、".join(f"{name} {n['開巡航']} 次（條件都有 {n['有效']} 次）" for name, n in self.trials.items() if n["開巡航"]) or "無"))
       out += [f"    HDA 亮：{name} {seconds(n['HDA'])}" for name, n in self.trials.items() if n["HDA"]]
-    out.append("按鍵次數（bus0 車主按的，bus130 C4 送給 DRV 的，bus1 鏡頭送給 DRV 的）")
+    out.append("按鍵次數（bus0 車主按的，bus130 傳送回報，bus1 鏡頭送給 DRV 的）")
     out += [f"    {name} bus{src}: {self.presses[name, src]} 次" for name, src in sorted(self.seen)] + [""]
     hda = Counter()
     for payload, n in self.payloads.get((0x1E0, 2), {}).items():
-      hda[bits(bytes(3) + payload, 30, 2) != 0] += n
+      hda[bits(bytes(3) + payload, 31, 1) != 0] += n
     if hda:
-      out.insert(0, f"DRV 自己的 HDA：{'有開' if hda[True] else '沒開'}（{100 * hda[True] / sum(hda.values()):.1f}% 的時間）")
+      out.insert(0, f"bus2 HDA 圖示：{'有開' if hda[True] else '沒開'}（{100 * hda[True] / sum(hda.values()):.1f}% 的樣本）")
     else:
-      out.insert(0, "DRV 自己的 HDA：看不出來，沒有 bus2 的 0x1E0")
+      out.insert(0, "bus2 HDA 圖示：看不出來，沒有 bus2 的 0x1E0")
     for trial, before in self.hda_starts[:5]:
       out.insert(1, f"★ HDA 亮起時是{trial}" + (f"（剛換不到 1 秒，也可能是前一個：{before}）" if before else ""))
     if not self.buses:
       return out + ["沒有任何 CAN 資料：請確認是 rlog 而不是 qlog。"]
+    out.append("bus128/130 是傳送回報，不代表 ECU 採用。bus192 以上為拒絕紀錄，僅列入 BUS 總數。")
     for addr, (name, skip) in MSGS.items():
       keys = sorted(k for k in self.count if k[0] == addr)
       if not keys:
@@ -227,7 +230,7 @@ class Stats:
         for payload, n in seen.most_common(4):
           text = fields(addr, bytes(skip) + payload)
           out.append(f"    x{n} {payload.hex()} {text}".rstrip())
-    out.append("\n0x1EA 周圍車輛，各格有車的時間比例（bus2 = DRV 自己填的，bus128 = C4 送去儀表板的）")
+    out.append("\n0x1EA 非零樣本比例（左前、右前為距離，左後、右後為未驗證狀態，不代表有車）")
     for src in sorted(self.cars):
       n = self.cars[src]["總數"]
       out.append(f"    bus{src}: " + " ".join(f"{slot} {100 * self.cars[src][slot] / n:.1f}%" for slot in SLOTS))

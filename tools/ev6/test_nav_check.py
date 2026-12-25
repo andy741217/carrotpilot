@@ -27,17 +27,17 @@ class TestReport(unittest.TestCase):
   def test_the_adas_ecu_and_our_own_messages_are_apart(self):
     stats = nav_check.Stats()
     init = Obj(which=lambda: "initData", initData=Obj(gitBranch="hda-freeway"))
-    ours, theirs = (1 << 72 | 1 << 184).to_bytes(32, "little"), (1 << 72).to_bytes(32, "little")
+    ours, theirs = (1 << 46 | 1 << 184).to_bytes(32, "little"), (1 << 46).to_bytes(32, "little")
     stats.add_file([init, can((0x1E0, cluster(0), 2), (0x1E0, cluster(2), 128), (0x1EA, theirs, 2), (0x1EA, ours, 128)),
                     can((0x4B9, bytes.fromhex("0000808931300100"), 130), t=int(2e9))])
     text = "\n".join(stats.report())
-    self.assertIn("HDA：沒開（0.0%", text)
+    self.assertIn("HDA 圖示：沒開（0.0%", text)
     self.assertIn("分支 hda-freeway", text)
     self.assertIn("道路等級=1 道路型態=1 車道=3", text)
     self.assertIn("bus2: 左前 100.0% 右前 0.0% 左後 0.0% 右後 0.0%", text)
     self.assertIn("bus128: 左前 100.0% 右前 0.0% 左後 0.0% 右後 100.0%", text)
     stats.add_file([can((0x1E0, cluster(2), 2))])
-    self.assertIn("HDA：有開（50.0%", stats.report()[0])
+    self.assertIn("HDA 圖示：有開（50.0%", stats.report()[0])
 
   def test_who_pressed_lfa(self):
     stats = nav_check.Stats()
@@ -61,7 +61,7 @@ class TestReport(unittest.TestCase):
     lfa_off = bytes(16)
     stats.add_file([can((0x1E0, cluster(0), 2)), can((0x1A0, cruise, 2), (0x4A3, freeway, 130), (0x4B9, segment, 130), (0x4B9, b"\xff" * 8, 130)),
                     can((0x1E0, cluster(0), 2)), can((0x1E0, lfa_off, 2)), can((0x1E0, cluster(0), 2))])
-    self.assertIn("巡航 75%，LFA 75%，0x4A3 高速公路 75%，0x4B9 高速公路 75%，全部同時 75%", "\n".join(stats.report()))
+    self.assertIn("巡航 75%，LFA 75%，0x4A3 高速公路 75%，0x4B9 高速公路 75%，全部同時 50%", "\n".join(stats.report()))
 
   def test_which_country_brought_hda(self):
     stats = nav_check.Stats()
