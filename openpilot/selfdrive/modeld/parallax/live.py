@@ -1,4 +1,4 @@
-"""The Parallax head in modeld: what commaai/openpilot parallax-v3 (62b672a9) does in its modeld.py, for the V4 head on Big. The own-vision
+"""The Parallax head in modeld: what commaai/openpilot parallax-v3 (53f65996) does in its modeld.py, for the V4 head on Big. The own-vision
 head, the fits to human driving and the driver view are left out."""
 import math
 import time
