@@ -59,6 +59,11 @@ BUTTONS = {(0x1CF, 23): "方向盤 LFA 鍵", (0x1CF, 19): "巡航主開關鍵", 
 
 
 NEEDED = ("巡航", "LFA", "0x4A3 高速公路", "0x4B9 高速公路")
+# FREEWAY_TRIALS of hyundaicanfd.py: (country, a position on a path, a segment on a path)
+TRIALS = {(276, False, False): "第 1 組 德國", (276, True, False): "第 2 組 德國＋位置", (276, True, True): "第 3 組 德國＋位置＋路段編號",
+          (410, True, True): "第 4 組 韓國＋位置＋路段編號"}
+OTHER_TRIAL = "其他（換組的瞬間或舊版）"
+JUST_CHANGED = 5e9  # ns
 
 
 class Stats:
@@ -66,6 +71,12 @@ class Stats:
     self.held = {}
     self.now = {}  # the three things that HDA needs, as last seen
     self.together = Counter()
+    self.trials = defaultdict(Counter)
+    self.trial = None
+    self.before = None
+    self.trial_since = 0
+    self.hda = False
+    self.hda_starts = []  # (trial, the one before if it had just changed)
     self.presses = Counter()
     self.seen = Counter()
     self.cruise = Counter()  # SCC_CONTROL of the ADAS ECU itself: bus 2
@@ -115,14 +126,21 @@ class Stats:
           self.now["巡航"] = bits(frame.dat, 68, 3) in (1, 2)
         elif frame.address == 0x4A3 and frame.src == 130 and len(frame.dat) >= 8:
           self.now["0x4A3 高速公路"] = bits(frame.dat, 0, 3) == 1
+          self.now["國家"] = bits(frame.dat, 16, 10)
+        elif frame.address == 0x4B4 and frame.src == 130 and len(frame.dat) >= 8:
+          self.now["位置"] = bits(frame.dat, 13, 6) != 0
         elif frame.address == 0x4B9 and frame.src == 130 and len(frame.dat) >= 8 and frame.dat[4] != 0xFF:
           self.now["0x4B9 高速公路"] = bits(frame.dat, 24, 3) == 1
+          if bits(frame.dat, 22, 2) != 2:  # a reset is on no path
+            self.now["路段編號"] = bits(frame.dat, 13, 6) != 0
         elif frame.address == 0x1E0 and frame.src == 2 and len(frame.dat) >= 8:
           self.now["LFA"] = bits(frame.dat, 47, 2) != 0
           self.together["總數"] += 1
           for name in NEEDED:
             self.together[name] += self.now.get(name, False)
-          self.together["全部同時"] += all(self.now.get(name) for name in NEEDED)
+          together = all(self.now.get(name) for name in NEEDED)
+          self.together["全部同時"] += together
+          self.add_trial(t, together, bits(frame.dat, 30, 2) != 0)
         if frame.address == 0x1EA and len(frame.dat) == 32:
           self.cars[frame.src]["總數"] += 1
           for slot, bit in SLOTS.items():
@@ -134,6 +152,18 @@ class Stats:
     if first is not None:
       self.seconds += (last - first) / 1e9
 
+  def add_trial(self, t, together, hda):
+    if self.now.get("0x4A3 高速公路"):
+      key = (self.now.get("國家"), self.now.get("位置", False), self.now.get("路段編號", False))
+      trial = TRIALS.get(key, OTHER_TRIAL)
+      if trial != self.trial:
+        self.before, self.trial, self.trial_since = self.trial, trial, t
+      self.trials[trial]["條件全到"] += together
+      self.trials[trial]["HDA"] += hda
+      if hda and not self.hda:
+        self.hda_starts.append((trial, self.before if t - self.trial_since < JUST_CHANGED else None))
+    self.hda = hda
+
   def report(self):
     out = [f"CAN 時間 {self.seconds:.0f} 秒，各 BUS 訊息數 {dict(sorted(self.buses.items()))}"]
     if self.branches:
@@ -144,6 +174,13 @@ class Stats:
     out.append("C4：" + "，".join(share(self.control, n, "carControl") for n in ("OP 巡航", "OP 轉向", "OP 加減速")))
     out.append("DRV：" + "，".join(share(self.cruise, n, "總數") for n in ("主開關", "巡航中")))
     out.append("DRV 的 HDA 條件：" + "，".join(share(self.together, n, "總數") for n in (*NEEDED, "全部同時")))
+    def seconds(n):
+      return f"{n * self.seconds / max(self.together['總數'], 1):.0f} 秒"
+    if self.trials:
+      out.append("自動輪流的每一組：")
+      for name in (*TRIALS.values(), OTHER_TRIAL):
+        if name in self.trials or name != OTHER_TRIAL:
+          out.append(f"    {name}：條件全到 {seconds(self.trials[name]['條件全到'])}，HDA 亮 {seconds(self.trials[name]['HDA'])}")
     out.append("按鍵次數（bus0 車主按的，bus130 C4 送給 DRV 的，bus1 鏡頭送給 DRV 的）")
     out += [f"    {name} bus{src}: {self.presses[name, src]} 次" for name, src in sorted(self.seen)] + [""]
     hda = Counter()
@@ -153,6 +190,8 @@ class Stats:
       out.insert(0, f"DRV 自己的 HDA：{'有開' if hda[True] else '沒開'}（{100 * hda[True] / sum(hda.values()):.1f}% 的時間）")
     else:
       out.insert(0, "DRV 自己的 HDA：看不出來，沒有 bus2 的 0x1E0")
+    for trial, before in self.hda_starts[:5]:
+      out.insert(1, f"★ HDA 亮起時是{trial}" + (f"（剛換組不到 5 秒，也可能是前一組：{before}）" if before else ""))
     if not self.buses:
       return out + ["沒有任何 CAN 資料：請確認是 rlog 而不是 qlog。"]
     for addr, (name, skip) in MSGS.items():
