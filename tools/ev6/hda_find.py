@@ -4,6 +4,7 @@
 停車後：cd /data/openpilot && python3 -m tools.ev6.hda_find        （找到 3 段或看完 60 段就停）
         python3 -m tools.ev6.hda_find when   （找 HDA 剛好亮起或熄滅的瞬間，看前幾秒是什麼變了）
 """
+import os
 import random
 import sys
 from collections import Counter, defaultdict
@@ -171,6 +172,7 @@ def search(segments, read, find=FIND, look=LOOK):
 
 
 def main():
+  os.environ["DISABLE_FILEREADER_CACHE"] = "1"  # it would fill the small /tmp, which openpilot needs too
   sys.path.insert(0, "/data/openpilot")
   from openpilot.tools.lib.comma_car_segments import get_comma_car_segments_database, get_url
   from openpilot.tools.lib.logreader import LogReader
