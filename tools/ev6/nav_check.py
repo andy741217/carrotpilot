@@ -50,8 +50,12 @@ def fields(addr, dat):
   return ""
 
 
-# Front distance fields from sunnypilot adas_drv_lead_slots. Rear status is unverified.
-SLOTS = {"左前": (46, 13), "右前": (75, 13), "左後": (160, 3), "右後": (184, 3)}
+# Front distance fields from sunnypilot adas_drv_lead_slots: distance != 0 means a car, unambiguous.
+FRONT_SLOTS = {"左前": (46, 13), "右前": (75, 13)}
+# Rear fields are unverified 3-bit status, not distance. Per sunnypilot's own comment on the front
+# status field it replaces (status: 1 or 4 with a car, 0 or 4 empty), 4 is ambiguous either way, so we
+# report the raw value distribution instead of collapsing it into one has-a-car percentage.
+REAR_SLOTS = {"左後": (160, 3), "右後": (184, 3)}
 
 
 # presses of the LFA button and the cruise main button: (address, bit) -> name
@@ -91,6 +95,7 @@ class Stats:
     self.control = Counter()
     self.top_speed = 0.0
     self.cars = defaultdict(Counter)
+    self.rear = defaultdict(Counter)
     self.count = Counter()
     self.payloads = defaultdict(Counter)
     self.buses = Counter()
@@ -163,8 +168,10 @@ class Stats:
           self.add_trial(t, together, bits(frame.dat, 31, 1) != 0)
         if frame.address == 0x1EA and len(frame.dat) == 32:
           self.cars[frame.src]["總數"] += 1
-          for slot, (bit, width) in SLOTS.items():
+          for slot, (bit, width) in FRONT_SLOTS.items():
             self.cars[frame.src][slot] += bits(frame.dat, bit, width) != 0
+          for slot, (bit, width) in REAR_SLOTS.items():
+            self.rear[frame.src][(slot, bits(frame.dat, bit, width))] += 1
         if frame.address in MSGS:
           key = (frame.address, frame.src)
           self.count[key] += 1
@@ -230,10 +237,16 @@ class Stats:
         for payload, n in seen.most_common(4):
           text = fields(addr, bytes(skip) + payload)
           out.append(f"    x{n} {payload.hex()} {text}".rstrip())
-    out.append("\n0x1EA 非零樣本比例（左前、右前為距離，左後、右後為未驗證狀態，不代表有車）")
+    out.append("\n0x1EA 前方兩格非零比例，distance != 0 才算有車（左前、右前）")
     for src in sorted(self.cars):
       n = self.cars[src]["總數"]
-      out.append(f"    bus{src}: " + " ".join(f"{slot} {100 * self.cars[src][slot] / n:.1f}%" for slot in SLOTS))
+      out.append(f"    bus{src}: " + " ".join(f"{slot} {100 * self.cars[src][slot] / n:.1f}%" for slot in FRONT_SLOTS))
+    out.append("\n0x1EA 後方兩格 status 原始數值分布（0/1/4 意義未必跟前方一樣，不要當成有車的比例看）")
+    for src in sorted(self.rear):
+      n = sum(c for (slot, _), c in self.rear[src].items() if slot == next(iter(REAR_SLOTS)))
+      for slot in REAR_SLOTS:
+        dist = {v: c for (s, v), c in self.rear[src].items() if s == slot}
+        out.append(f"    bus{src} {slot}: " + " ".join(f"{v}={100 * c / n:.1f}%" for v, c in sorted(dist.items())))
     return out
 
 
