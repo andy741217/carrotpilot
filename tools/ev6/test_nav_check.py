@@ -65,7 +65,7 @@ class TestReport(unittest.TestCase):
     stats = nav_check.Stats()
     cruise = (0x1A0, (1 << 68).to_bytes(32, "little"), 2)
     reset, here, ahead = [(0x4B9, bytes.fromhex(d), 130) for d in ("0000808931300100", "0000018931300100", "cc0701a941340000")]
-    germany, usa, korea = [(0x4A3, bytes.fromhex(d), 130) for d in ("416414093e000000", "8146480b3e000000", "41649a093e000000")]
+    germany, usa, korea = [(0x4A3, bytes.fromhex(d), 130) for d in ("416414093e000000", "4164480b3e000000", "41649a093e000000")]
     trials = [(germany, ahead), (usa, ahead), (korea, ahead), (germany, here)]
     events, t = [], 0
     for i, frames in enumerate(trials):
@@ -75,22 +75,22 @@ class TestReport(unittest.TestCase):
         events.append(can(cruise, reset, *frames, (0x1E0, cluster(hda), 2), t=t))
     stats.add_file(events)
     text = "\n".join(stats.report())
-    for line in ("第 1 組 德國：先知道高速公路再開巡航 0 次（LFA 和曲線都有 0 次），條件全到 40 秒，HDA 亮 0 秒", "第 2 組 照抄美規 EV6：先知道高速公路再開巡航 0 次（LFA 和曲線都有 0 次），條件全到 40 秒，HDA 亮 37 秒", "第 3 組 韓國：先知道高速公路再開巡航 0 次（LFA 和曲線都有 0 次），條件全到 40 秒，HDA 亮 0 秒",
-                 "★ HDA 亮起時是第 2 組 照抄美規 EV6（剛換組不到 5 秒，也可能是前一組：第 1 組 德國）", "★ HDA 亮起時是第 4 組 德國＋腳下路段\n"):
+    for line in ("第 1 組 德國：先知道高速公路再開巡航 0 次（LFA 和曲線都有 0 次），條件全到 40 秒，HDA 亮 0 秒", "第 2 組 美國：先知道高速公路再開巡航 0 次（LFA 和曲線都有 0 次），條件全到 40 秒，HDA 亮 37 秒", "第 3 組 韓國：先知道高速公路再開巡航 0 次（LFA 和曲線都有 0 次），條件全到 40 秒，HDA 亮 0 秒",
+                 "★ HDA 亮起時是第 2 組 美國（剛換組不到 5 秒，也可能是前一組：第 1 組 德國）", "★ HDA 亮起時是第 4 組 德國＋腳下路段\n"):
       self.assertIn(line, text)
     self.assertNotIn("其他", text)
 
   def test_cruise_on_after_the_freeway_was_known(self):
     def scc(on):
       return (0x1A0, (on << 68).to_bytes(32, "little"), 2)
-    here, usa = (0x4B9, bytes.fromhex("cc0701a941340000"), 130), (0x4A3, bytes.fromhex("8146480b3e000000"), 130)
+    here, usa = (0x4B9, bytes.fromhex("cc0701a941340000"), 130), (0x4A3, bytes.fromhex("4164480b3e000000"), 130)
     curve = (0x4BA, bytes.fromhex("c1078102ca07206c"), 130)
     road, state = (0x4A3, bytes.fromhex("0000000800000000"), 130), (0x1E0, cluster(0), 2)
     stats = nav_check.Stats()
     stats.add_file([can(*frames, state, t=int(t * 1e9)) for t, frames in (
       (1, (scc(0), here, usa)), (3, (scc(1), usa)), (4, (scc(1), usa)), (5, (scc(0), usa)), (5.5, (curve, usa)), (6, (scc(1), usa)),
       (7, (scc(0), road)), (8, (scc(0), usa)), (8.5, (scc(1), usa)))])  # the last one too soon
-    self.assertIn("第 2 組 照抄美規 EV6：先知道高速公路再開巡航 2 次（LFA 和曲線都有 1 次）", "\n".join(stats.report()))
+    self.assertIn("第 2 組 美國：先知道高速公路再開巡航 2 次（LFA 和曲線都有 1 次）", "\n".join(stats.report()))
 
   def test_trials_are_those_of_the_car_code(self):
     from opendbc.car.hyundai.hyundaicanfd import FREEWAY_TRIALS
