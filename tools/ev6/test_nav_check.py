@@ -50,7 +50,7 @@ class TestPage(unittest.TestCase):
       (Path(folder.name) / name / "rlog.zst").touch()
     self.found = nav_check.drives(folder.name)
     self.onroad = False
-    self.check = server.DriveCheck(Obj(get_bool=lambda key: self.onroad))
+    self.check = server.DriveCheck(Obj(get_bool=self.get_bool))
     self.check.COMMAND = [sys.executable, "-c", "import sys; print('<b>', sys.argv[1])"]
     patch = mock.patch.object(nav_check, "drives", lambda: self.found)
     patch.start()
@@ -59,6 +59,18 @@ class TestPage(unittest.TestCase):
     threading.Thread(target=self.http.serve_forever, daemon=True).start()
     self.addCleanup(self.http.server_close)
     self.addCleanup(self.http.shutdown)
+
+  def get_bool(self, key):
+    keys = (Path(__file__).resolve().parents[2] / "openpilot/common/params_keys.h").read_text()
+    self.assertIn(f'{{"{key}", ', keys)  # Params refuses names that are not in this list
+    self.assertEqual(key, "IsOffroad")
+    return not self.onroad
+
+  def test_errors_are_shown(self):
+    self.found = None
+    status, body = self.get("/hda")
+    self.assertEqual(status, 200)
+    self.assertIn("HDA 檢查出錯", body)
 
   def get(self, path, host=None):
     connection = http.client.HTTPConnection("127.0.0.1", self.http.server_address[1], timeout=5)

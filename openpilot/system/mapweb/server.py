@@ -539,7 +539,7 @@ class DriveCheck:
       root = Path(__file__).resolve().parents[3]
       with subprocess.Popen([*self.COMMAND, name], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
         for line in process.stdout:
-          if self.params.get_bool("IsOnroad"):
+          if not self.params.get_bool("IsOffroad"):
             process.kill()
             self.lines.append("車子啟動了，已停止檢查。")
             break
@@ -553,7 +553,7 @@ class DriveCheck:
     from tools.ev6.nav_check import drives
     found = drives()
     name = urllib.parse.parse_qs(query).get("drive", [""])[0]
-    body, onroad = [], self.params.get_bool("IsOnroad")
+    body, onroad = [], not self.params.get_bool("IsOffroad")
     if onroad:
       body.append("<p>行車中不能檢查，請停車熄火後再開。</p>")
     elif name in found:
@@ -609,7 +609,11 @@ def make_handler(feed, trip, check=None):
         except OSError:
           self._reply(404, "text/plain")
       elif check is not None and self.path.partition("?")[0] == "/hda":
-        self._reply(200, "text/html; charset=utf-8", check.page(self.path.partition("?")[2]))
+        try:
+          body = check.page(self.path.partition("?")[2])
+        except Exception as e:  # there is no other place where the driver could see it
+          body = f"<!DOCTYPE html><meta charset=utf-8><h1>HDA 檢查出錯</h1><pre>{html.escape(repr(e))}</pre>".encode()
+        self._reply(200, "text/html; charset=utf-8", body)
       elif self.path == "/feed":
         self._feed(False)
       elif self.path == "/feed?geo=1":
