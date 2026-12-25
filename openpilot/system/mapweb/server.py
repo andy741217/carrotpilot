@@ -532,7 +532,7 @@ class DriveCheck:
   def __init__(self, params):
     self.params = params
     self.lock = threading.Lock()
-    self.drive, self.lines, self.running = "", [], False
+    self.drive, self.lines, self.running, self.since = "", [], False, 0.0
 
   def _run(self, name):
     try:
@@ -544,8 +544,10 @@ class DriveCheck:
             self.lines.append("車子啟動了，已停止檢查。")
             break
           self.lines.append(line.rstrip())
-    except OSError as e:
-      self.lines.append(str(e))
+      if process.returncode:
+        self.lines.append(f"檢查程式中斷了（代碼 {process.returncode}）")
+    except Exception as e:
+      self.lines.append(repr(e))
     finally:
       self.running = False
 
@@ -555,24 +557,26 @@ class DriveCheck:
     name = urllib.parse.parse_qs(query).get("drive", [""])[0]
     body, onroad = [], not self.params.get_bool("IsOffroad")
     if onroad:
-      body.append("<p>行車中不能檢查，請停車熄火後再開。</p>")
+      body.append("<h2 class=stop>現在不能檢查</h2><p>C4 還在行車狀態。請停好車，把 C4 切到 off-road（或熄火），再按下面的按鈕。</p>"
+                  '<a href="/hda">重新整理</a>')
     elif name in found:
       with self.lock:
-        if not self.running and self.drive != name:
-          self.drive, self.lines, self.running = name, [], True
+        if not self.running:
+          self.drive, self.lines, self.running, self.since = name, [], True, time.monotonic()
           threading.Thread(target=self._run, args=(name,), daemon=True).start()
     if self.drive and not onroad:
-      state = "檢查中，會自動更新…" if self.running else "完成。長按下面的文字全選複製。"
+      state = f"檢查中，已經 {time.monotonic() - self.since:.0f} 秒，會自動更新…" if self.running else "完成。長按下面的文字全選複製。"
       body.append(f"<h2>{html.escape(self.drive)}</h2><p>{state}</p><pre>{html.escape(chr(10).join(self.lines))}</pre>")
-    body.append("<h2>選一趟</h2>")
-    for drive, files in list(found.items())[:self.SHOWN]:
+    if not onroad and not self.running:
+      body.append("<h2>選一趟</h2>")
+    for drive, files in list(found.items())[:0 if onroad or self.running else self.SHOWN]:
       when = time.strftime("%m/%d %H:%M", time.localtime(os.path.getmtime(files[-1])))
       body.append(f'<a href="/hda?drive={urllib.parse.quote(drive)}">{when} 結束，約 {len(files)} 分鐘</a>')
     if not found:
       body.append("<p>還沒有行車紀錄。</p>")
     refresh = '<meta http-equiv="refresh" content="3;url=/hda">' if self.running and not onroad else ""
     return ("<!DOCTYPE html><html lang=zh-Hant><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>" + refresh +
-            "<title>HDA 檢查</title><style>body{font:17px sans-serif;margin:16px;background:#111;color:#eee}h2{font-size:19px}"
+            "<title>HDA 檢查</title><style>body{font:17px sans-serif;margin:16px;background:#111;color:#eee}h2{font-size:19px}.stop{color:#ff8a80}"
             "a{display:block;padding:14px;margin:8px 0;background:#263238;color:#fff;border-radius:10px;text-decoration:none}"
             "pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px;background:#000;padding:10px;border-radius:10px}</style>"
             "<h1>HDA 檢查</h1>" + "".join(body)).encode()

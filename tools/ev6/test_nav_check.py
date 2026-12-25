@@ -92,11 +92,22 @@ class TestPage(unittest.TestCase):
       time.sleep(0.05)
     self.assertIn("&lt;b&gt; 0001--aa", self.get("/hda")[1])
 
+  def test_a_crash_is_shown(self):
+    self.check.COMMAND = [sys.executable, "-c", "raise SystemExit(3)"]
+    self.get("/hda?drive=0001--aa")
+    for _ in range(100):
+      if not self.check.running:
+        break
+      time.sleep(0.05)
+    self.assertIn("代碼 3", self.get("/hda")[1])
+
   def test_refused(self):
     self.get("/hda?drive=../etc")
     self.assertEqual(self.check.drive, "")
     self.onroad = True
-    self.assertIn("行車中不能檢查", self.get("/hda?drive=0001--aa")[1])
+    body = self.get("/hda?drive=0001--aa")[1]
+    self.assertIn("現在不能檢查", body)
+    self.assertNotIn("drive=", body)  # nothing to tap that would do nothing
     self.assertEqual(self.check.drive, "")
     self.assertEqual(self.get("/hda", "evil.example")[0], 403)
 
