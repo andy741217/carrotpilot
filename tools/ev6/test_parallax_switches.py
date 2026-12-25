@@ -40,6 +40,7 @@ class TestAccelBoost(unittest.TestCase):
                       v_solution=np.full(13, 20.0), a_solution=np.full(13, 9.0), j_solution=np.zeros(12))
     planner.dt, planner.accel_boost, planner.curve_speed = 0.05, AccelBoost(), Obj(update=lambda *a: 0.0, reset=mock.Mock())
     planner.turn_speed = planner.arrival = Obj(update=lambda *a: None)
+    planner.curve_slowdown = None
     planner.v_desired_filter = lp.FirstOrderFilter(20.0, 2.0, 0.05)
     planner.a_cruise, planner.output_a_target, planner.stop_hold = 0.0, 0.0, mock.Mock()
     planner.params, planner.parallax_boost, planner.params_read_t = Obj(get=lambda key, return_default: switch), False, -np.inf

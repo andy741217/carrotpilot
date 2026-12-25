@@ -88,14 +88,12 @@ class TestSlowdown(unittest.TestCase):
 class TestTogether(unittest.TestCase):
   def test_the_curve_is_kept_better(self):
     for side in (1, -1):
-      t, speed, _, torque, angle, target, _ = drive(slow=False, side=side)
+      t, _, _, torque, angle, target, _ = drive(slow=False, side=side)
       late = (t > 5) & (t < 7.9)
       before = np.abs(target - angle)[late].mean()
       self.assertGreaterEqual(abs(torque).max(), AT_LIMIT)
-      t, slower, accel, torque, angle, target, _ = drive(side=side)
+      t, _, accel, torque, angle, target, _ = drive(side=side)
       after = np.abs(target - angle)[late].mean()
-      print(f"\n{'left' if side > 0 else 'right'}: behind by {before:.1f} -> {after:.1f} deg, {speed[790] * 3.6:.0f} -> {slower[790] * 3.6:.0f} km/h, "
-            f"over by {np.max((angle - target)[t < 8] * side):.1f}, at the end {abs(angle[-1]):.1f} deg")
       self.assertLess(after, before * 0.85)
       self.assertGreaterEqual(accel.min(), BRAKE)
       self.assertLess(np.max((angle - target)[t < 8] * side), 2.0)  # not into the inside of the curve
