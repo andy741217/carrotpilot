@@ -16,7 +16,7 @@ from openpilot.sunnypilot.models.helpers import ACTIVE_BUNDLE_KEYS, get_active_s
 from openpilot.sunnypilot.models.model_name import DEFAULT_BIG_MODEL, DEFAULT_MODEL
 
 
-PARALLAX = "Parallax V4.2.20"  # NAME in modeld/parallax/heads/v4.py, which the screen does not load
+PARALLAX = "Parallax V4.2.22"  # NAME in modeld/parallax/heads/v4.py, which the screen does not load
 
 
 def parallax_name() -> str | None:

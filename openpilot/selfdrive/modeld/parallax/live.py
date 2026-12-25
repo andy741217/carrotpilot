@@ -1,4 +1,4 @@
-"""The Parallax head in modeld: what commaai/openpilot parallax-v3 (53f65996) does in its modeld.py, for the V4 head on Big. The own-vision
+"""The Parallax head in modeld: what commaai/openpilot parallax-v3 (8820253e) does in its modeld.py, for the V4 head on Big. The own-vision
 head, the fits to human driving and the driver view are left out."""
 import math
 import time
@@ -85,8 +85,9 @@ def prepare_side(runner, strips, rpy, buf, frame_id):
   try:
     strips.calibrate(rpy)
     luma = np.frombuffer(buf.data, dtype=np.uint8, count=buf.stride * buf.height).reshape(buf.height, buf.stride)
-    cut = strips.extract(luma[:, :buf.width])
-    runner.prepare_side(frame_id, cut, encode=time.monotonic() - start < SIDE_CUT_LIMIT)
+    cut = strips.extract(luma[:, :buf.width], runner.side_wide)
+    cut, wide = cut if runner.side_wide else (cut, None)
+    runner.prepare_side(frame_id, cut, wide=wide, encode=time.monotonic() - start < SIDE_CUT_LIMIT)
   except Exception:
     # a traceback every frame slows modeld down, log at most every 10 s
     if start - SIDE_LOG_TIME[0] > 10.:
