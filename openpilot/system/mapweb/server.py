@@ -31,7 +31,7 @@ PORT = 8099
 RATE = 20.0
 MAX_CLIENTS = 4
 SERVICES = ["carState", "modelV2", "radarTracks", "radarState", "gpsLocationSP", "selfdriveState", "navInstruction", "navRoute",
-            "controlsState", "carOutput", "vehicleParameters"]
+            "controlsState", "carOutput", "vehicleParameters", "customReservedRawData1"]
 WHEELBASE = 2.9
 MAX_NOSE = 0.35  # rad
 BRAKING = -0.7  # m/s^2: our brake lamps on the page, also when openpilot slows down
@@ -254,6 +254,8 @@ class Snapshot:
       return dumps(out)
 
     out["nav"] = self.navigation(sm, fresh)
+    own = fresh("customReservedRawData1")  # the side that openpilot signals by itself for the route
+    out["signal"] = bytes(own).decode() if own and age("customReservedRawData1") < 1.0 else ""
     head = getattr(model, "parallaxHead", "") if model is not None else ""
     if head and self.long_only():
       out["notes"].append(f"PARALLAX {head} 只管加減速")  # the model that steers does not see the route

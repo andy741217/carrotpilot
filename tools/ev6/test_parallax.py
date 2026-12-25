@@ -376,6 +376,7 @@ class TestNavReader(unittest.TestCase):
     if signal is not None:
       own = messaging.new_message(None, valid=True, customReservedRawData1=signal, logMonoTime=int((now - signal_age) * 1e9))
     received = {"navModelInput": msg, "customReservedRawData1": own}
+    # route_signal uses the same messaging module
     with mock.patch.object(live.messaging, "sub_sock", side_effect=lambda name, **kwargs: name), \
          mock.patch.object(live.messaging, "recv_one_or_none", side_effect=received.get):
       self.reader = reader or live.NavReader()
@@ -398,6 +399,8 @@ class TestNavReader(unittest.TestCase):
       self.assertEqual(lamps(signal=b"left", **case), (False, False), case)
     self.assertEqual(lamps(signal=b"left", speed=0.0), (True, False))
     self.assertEqual(lamps(signal=b"left", side="right", distance=300.0, reader=self.reader), (True, False))  # halfway through the turn
+    self.assertEqual(lamps(signal=b"left", speed=9.5, reader=self.reader), (False, False))  # it did not turn and drives on
+    self.assertEqual(lamps(signal=b"left"), (True, False))
     self.assertEqual(lamps(signal=b"", side="right", distance=300.0, reader=self.reader), (False, False))
     self.assertEqual(lamps(signal=b"left", side="right", distance=300.0, reader=self.reader), (False, False))
     self.assertEqual(lamps(right=True, signal=b"left"), (False, True))  # the driver's comes first

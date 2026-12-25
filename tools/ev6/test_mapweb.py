@@ -52,6 +52,13 @@ class TestSnapshot(unittest.TestCase):
     model.parallaxHead = ""
     self.assertNotIn("sees", self.snapshot(Sm(carState=car_state(), modelV2=model)))
 
+  def test_our_own_turn_signal(self):
+    sm = Sm(carState=car_state(), customReservedRawData1=b"left")
+    self.assertEqual(self.snapshot(sm)["signal"], "left")
+    sm.logMonoTime["customReservedRawData1"] = int(8e9)
+    self.assertEqual(self.snapshot(sm)["signal"], "")
+    self.assertEqual(self.snapshot(Sm(carState=car_state()))["signal"], "")
+
   def test_missing_parts(self):
     out = self.snapshot(Sm(carState=car_state()))
     self.assertEqual((out["speed"], out["set"], out["blind"], out["engaged"]), (37, 50, [0, 1], False))

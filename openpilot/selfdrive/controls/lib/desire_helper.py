@@ -40,8 +40,9 @@ class DesireHelper:
   def get_lane_change_direction(CS):
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
 
-  def update(self, carstate, lateral_active, lane_change_prob, left_edge_detected=False, right_edge_detected=False, nav_turn=None):
-    """nav_turn: 'left' or 'right' where the route turns, see selfdrive/navigation/route.py"""
+  def update(self, carstate, lateral_active, lane_change_prob, left_edge_detected=False, right_edge_detected=False, nav_turn=None, route_signal=None):
+    """nav_turn: 'left' or 'right' where the route turns, see selfdrive/navigation/route.py
+    route_signal: 'left' or 'right' while openpilot itself signals at that turn. It counts for the turn only, never for a lane change"""
     self.alc.update_params()
     self.lane_turn_controller.update_params()
     v_ego = carstate.vEgo
@@ -56,8 +57,10 @@ class DesireHelper:
     self.lane_turn_controller.update_lane_turn(blindspot_left=carstate.leftBlindspot, blindspot_right=carstate.rightBlindspot,
                                                left_blinker=carstate.leftBlinker, right_blinker=carstate.rightBlinker, v_ego=v_ego)
     self.lane_turn_direction = self.lane_turn_controller.get_turn_direction()
-    # The route only asks for a turn, the driver's blinker is the go-ahead for each one
+    # The route only asks for a turn. The go-ahead is the driver's blinker, or our own where he switched on the automatic turn signals
     blinker = ('left' if carstate.leftBlinker else 'right') if one_blinker and lateral_active and below_lane_change_speed else None
+    if route_signal is not None and lateral_active and below_lane_change_speed and not (carstate.leftBlinker or carstate.rightBlinker):
+      blinker = route_signal
     if nav_turn is not None and nav_turn == blinker:
       self.nav_turn, self.nav_turn_timer = nav_turn, 0.0
     elif nav_turn is not None or blinker != self.nav_turn or self.nav_turn_timer > NAV_TURN_HOLD:

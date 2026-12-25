@@ -3,8 +3,8 @@
 The request goes out as the SPAS messages of the parking ECU, after Carrot's CanfdBlinkerKick. The panda sends ours only right behind the ECU's
 own (panda/board/drivers/hyundai_spas.h). The ECU is never silenced or asked for anything.
 
-A signal of ours is not the driver's go-ahead. carState shows it only once the driver uses the stalk, so it starts no lane change. Only the
-Parallax head gets to know it, for a turn of the route that it sees and follows anyway (modeld/parallax/live.py). The stalk always wins: ours
+A signal of ours is not the driver's go-ahead. carState shows it only once the driver uses the stalk, so it starts no lane change. In
+the mode that also turns, it is the go-ahead for that turn at the junction (navigation/route_signal.py). The stalk always wins: ours
 stops at once and does not come back for that turn.
 """
 import functools

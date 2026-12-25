@@ -187,10 +187,10 @@ class TestDesire(unittest.TestCase):
   def setUp(self):
     self.dh = desire.DesireHelper()
 
-  def step(self, nav_turn, blinker, v=5.0, active=True, frames=1, **blind):
+  def step(self, nav_turn, blinker, v=5.0, active=True, frames=1, own=None, **blind):
     for _ in range(frames):
       self.dh.update(Obj(vEgo=v, leftBlinker="l" in blinker, rightBlinker="r" in blinker, steeringPressed=False, steeringTorque=0.0, brakePressed=False,
-                         leftBlindspot=blind.get("left", False), rightBlindspot=blind.get("right", False)), active, 0.0, nav_turn=nav_turn)
+                         leftBlindspot=blind.get("left", False), rightBlindspot=blind.get("right", False)), active, 0.0, nav_turn=nav_turn, route_signal=own)
     return self.dh.desire
 
   def test_the_blinker_is_the_go_ahead(self):
@@ -200,6 +200,23 @@ class TestDesire(unittest.TestCase):
     self.assertEqual(self.step("left", "lr"), log.Desire.none)
     self.assertEqual(self.step("left", "l"), log.Desire.turnLeft)
     self.assertEqual(self.step("right", "r"), log.Desire.turnRight)
+
+  def test_our_own_signal_is_the_go_ahead_for_the_turn(self):
+    self.assertEqual(self.step("left", "", own="left"), log.Desire.turnLeft)
+    self.assertEqual(self.step(None, "", own="left", frames=40), log.Desire.turnLeft)  # on through the turn
+    self.assertEqual(self.step(None, ""), log.Desire.none)
+    self.assertEqual(self.step("right", "", own="right"), log.Desire.turnRight)
+
+  def test_our_own_signal_does_nothing_else(self):
+    for case in ({"nav_turn": None}, {"nav_turn": "right"}, {"active": False}, {"v": 9.5}, {"left": True}, {"blinker": "r"}, {"blinker": "lr"}):
+      self.setUp()
+      self.assertEqual(self.step(**({"nav_turn": "left", "blinker": "", "own": "left", "frames": 60} | case)), log.Desire.none, case)
+      self.assertEqual(self.dh.lane_change_state, log.LaneChangeState.off, case)
+    for v in (9.5, 20.0):  # and never a lane change
+      self.setUp()
+      self.step(None, "", v=v)
+      self.step(None, "", v=v, own="left", frames=100)
+      self.assertEqual(self.dh.lane_change_state, log.LaneChangeState.off)
 
   def test_a_blinker_alone_does_nothing(self):
     self.assertEqual(self.step(None, "l", frames=50), log.Desire.none)
