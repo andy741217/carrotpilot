@@ -42,12 +42,12 @@ class TestSnapshot(unittest.TestCase):
     self.assertFalse(self.snapshot(Sm())["live"])
 
   def test_whether_the_model_sees_the_route(self):
-    model = Obj(laneLines=[], laneLineProbs=[], roadEdges=[], roadEdgeStds=[], position=Obj(x=[], y=[]), parallaxHead="V4.2.16", parallaxNav=True)
+    model = Obj(laneLines=[], laneLineProbs=[], roadEdges=[], roadEdgeStds=[], position=Obj(x=[], y=[]), parallaxHead="V4.2.17", parallaxNav=True)
     out = self.snapshot(Sm(carState=car_state(), modelV2=model))
-    self.assertEqual((out["sees"], out["notes"][0]), (1, "PARALLAX V4.2.16"))
+    self.assertEqual((out["sees"], out["notes"][0]), (1, "PARALLAX V4.2.17"))
     out = self.snapshot(Sm(carState=car_state(), modelV2=model), long_only=True)  # Big steers, it does not see the route
     self.assertNotIn("sees", out)
-    self.assertEqual(out["notes"][0], "PARALLAX V4.2.16 只管加減速")
+    self.assertEqual(out["notes"][0], "PARALLAX V4.2.17 只管加減速")
     model.parallaxHead = ""
     self.assertNotIn("sees", self.snapshot(Sm(carState=car_state(), modelV2=model)))
 
