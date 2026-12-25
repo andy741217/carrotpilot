@@ -2,6 +2,7 @@
 import http.client
 import importlib.util
 import json
+import math
 import sys
 import tempfile
 import threading
@@ -65,6 +66,70 @@ class TestSnapshot(unittest.TestCase):
     out = self.snapshot(Sm(carState=car_state(), radarTracks=Obj(errors=errors, points=points[:1], displayPoints=points)))
     self.assertEqual(out["vehicles"], [[20.0, 0.1, "front", 0, 0.0]])
     self.assertEqual(out["returns"], [])  # the stationary one is not sent
+
+
+class TestSteering(unittest.TestCase):
+  """The numbers of the steering on the page, for an EV6 with the harness"""
+  def setUp(self):
+    from opendbc.car.car_helpers import interfaces
+    from opendbc.car.hyundai.values import CAR, HyundaiFlags
+    CP = interfaces[CAR.KIA_EV6].get_non_essential_params(CAR.KIA_EV6)
+    CP.flags |= int(HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CANFD_LKA_STEER_MSG)
+    self.CP = CP
+    self.vehicle = Obj(stiffnessFactor=1.0, steerRatio=16.0, roll=0.02, angleOffsetDeg=1.5)
+    self.output = Obj(actuatorsOutput=Obj(torque=0.25, torqueOutputCan=68.0))
+
+  def steering(self, mode=1):
+    from opendbc.car.structs import car
+    data = self.CP if isinstance(self.CP, bytes) else car.CarParams.new_message(**self.CP.to_dict()).to_bytes()
+    return server.Steering(Params(CarParams=data, Ev6AngleServo=mode))
+
+  def controls(self, curvature=0.0, active=True):
+    torque = Obj(active=active)
+    return Obj(desiredCurvature=curvature, lateralControlState=Obj(which=lambda: "torqueState", torqueState=torque))
+
+  def car(self, angle=0.0, speed=10.0):
+    state = car_state()
+    state.steeringAngleDeg, state.vEgo = angle, speed
+    return state
+
+  def test_the_target_is_the_wheel_when_the_car_does_what_is_asked(self):
+    from opendbc.car.vehicle_model import VehicleModel
+    VM = VehicleModel(self.CP)
+    VM.update_params(1.0, 16.0)
+    for angle in (-90.0, -5.0, 0.0, 12.0):  # controlsd: how the wheel becomes a curvature
+      curvature = -VM.calc_curvature(math.radians(angle - 1.5), 10.0, 0.02)
+      out = self.steering()(self.car(angle), self.controls(curvature), self.output, self.vehicle, 10.0)
+      self.assertAlmostEqual(out["target"], angle, delta=0.06)
+      self.assertEqual((out["wheel"], out["torque"], out["raw"], out["servo"]), (angle, 25, 68, 1.0))
+
+  def test_who_steers(self):
+    def share(mode, speed):
+      return self.steering(mode)(self.car(speed=speed), self.controls(), self.output, self.vehicle, 10.0)["servo"]
+    self.assertEqual([share(1, v) for v in (10.0, 26.0)], [1.0, 0.0])
+    self.assertEqual([share(2, v) for v in (26.0, 37.0)], [1.0, 0.0])
+    self.assertTrue(0 < share(1, 24.2) < 1)
+    self.assertEqual(share(0, 10.0), 0.0)
+    self.CP.flags = 0  # another car or no harness: the servo never runs
+    self.assertEqual(share(1, 10.0), 0.0)
+
+  def test_only_the_wheel_when_nobody_steers(self):
+    for controls, output in ((None, self.output), (self.controls(), None), (self.controls(active=False), self.output)):
+      self.assertEqual(self.steering()(self.car(-3.14), controls, output, self.vehicle, 10.0), {"wheel": -3.1})
+
+  def test_missing_and_odd_values(self):
+    out = self.steering()(self.car(), self.controls(float("nan")), self.output, self.vehicle, 10.0)
+    self.assertNotIn("target", out)
+    self.assertNotIn("target", server.Steering(Params())(self.car(), self.controls(), self.output, self.vehicle, 10.0))  # no CarParams yet
+    self.assertIsNone(self.steering()(self.car(float("nan")), None, None, None, 10.0))
+
+  def test_the_map_goes_on_without_it(self):
+    log, sm = [], Sm(carState=car_state())
+    with tempfile.TemporaryDirectory() as root:
+      snapshot = server.Snapshot(root, 1.52, True, log.append, steering=mock.Mock(side_effect=ValueError))
+      for t in (10.0, 10.05):
+        out = json.loads(snapshot.update(sm, t))
+    self.assertEqual((out["speed"], "steer" in out, len(log)), (37, False, 1))
 
 
 class Params(dict):

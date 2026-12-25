@@ -20,6 +20,8 @@ html,body{margin:0;height:100%;background:#0e1115;overflow:hidden;color:#fff;fon
 #set{display:inline-block;margin-top:8px;padding:5px 12px;border:2px solid #96a0aa;border-radius:10px;font-size:24px;font-weight:700;color:#96a0aa;background:#0a0d11c8}
 #set small{font-size:12px;font-weight:500;color:#96a0aa;margin-right:8px;vertical-align:3px}
 #set.on{border-color:#46d670;color:#46d670}
+#steer{margin-top:8px;font-size:14px;line-height:1.45;font-variant-numeric:tabular-nums;white-space:nowrap}
+#steer div{display:flex;gap:8px}#steer span{color:#96a0aa;width:44px}#steer b{font-weight:600}#steer .servo b{color:#46d670}
 #notes{position:fixed;right:calc(16px + env(safe-area-inset-right));top:calc(14px + env(safe-area-inset-top));text-align:right;color:#ffb83c;font-size:15px;line-height:1.5}
 #full{position:fixed;right:calc(14px + env(safe-area-inset-right));bottom:calc(14px + env(safe-area-inset-bottom));min-width:44px;height:44px;border:1px solid #3a424c;border-radius:10px;background:#0a0d11c8;color:#c8d0d8;font-size:15px;padding:0 12px}
 .mapbox #hud{background:#0a0d11d8;border-radius:14px;padding:8px 14px 10px;left:calc(12px + env(safe-area-inset-left));top:calc(10px + env(safe-area-inset-top))}
@@ -66,7 +68,7 @@ html,body{margin:0;height:100%;background:#0e1115;overflow:hidden;color:#fff;fon
 [hidden]{display:none!important}
 </style></head><body>
 <div id="map"></div><canvas id="c"></canvas><div id="touch"></div>
-<div id="hud"><span id="speed">--</span><span id="unit">km/h</span><br><span id="set" hidden><small>SET</small><b></b></span></div>
+<div id="hud"><span id="speed">--</span><span id="unit">km/h</span><br><span id="set" hidden><small>SET</small><b></b></span><div id="steer" hidden></div></div>
 <div id="notes"></div><button id="full" hidden>全螢幕</button>
 <div id="views"><button data-view="chase">追車</button><button data-view="wide">全景</button><button data-view="top">俯視</button><button id="auto">自動回正</button></div>
 <div id="turn" hidden><svg viewBox="0 0 48 48"><path fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b></b><span></span><em hidden></em></div></div>
@@ -294,6 +296,18 @@ function draw(now){
   }
 }
 
+// Steering: the wheel now, the angle that is asked for, and the torque that went to the car. Left is positive
+const side=(x,s)=>(x>0?"左 ":x<0?"右 ":"")+s;
+function showSteer(s){
+  const box=$("steer");box.hidden=!s;if(!s)return;
+  const rows=[["方向盤",side(s.wheel,Math.abs(s.wheel).toFixed(1)+"°")]];
+  if(s.target!=null)rows.push(["目標",side(s.target,Math.abs(s.target).toFixed(1)+"°")]);
+  if(s.torque!=null)rows.push(["送出",side(s.raw,Math.abs(s.torque)+"% ("+Math.abs(s.raw)+")")],["控制",s.servo>=1?"角度伺服":s.servo>0?"伺服 "+Math.round(s.servo*100)+"%":"原扭力"]);
+  else rows.push(["送出","未介入"]);
+  box.replaceChildren(...rows.map(([name,value])=>{
+    const row=document.createElement("div"),a=document.createElement("span"),b=document.createElement("b");
+    a.textContent=name;b.textContent=value;if(name==="控制"&&s.servo>0)row.className="servo";row.append(a,b);return row}));
+}
 function accept(m){
   const now=performance.now();state=m;received=now;
   const pose=mapbox?geo&&local(geo):m.pose;
@@ -310,6 +324,7 @@ function accept(m){
   cars=next;
   $("speed").textContent=m.live?m.speed:"--";$("unit").textContent=m.metric?"km/h":"mph";
   const set=$("set");set.hidden=!m.live||m.set==null;set.className=m.engaged?"on":"";set.lastChild.textContent=m.set??"";
+  showSteer(m.live?m.steer:null);
   $("notes").innerHTML="";for(const n of note?[...m.notes,note]:m.notes){const e=document.createElement("div");e.textContent=n;$("notes").append(e)}
   guide(m);
   const a=$("alert");a.hidden=!m.alert;if(m.alert){a.textContent=m.alert[0];const s=document.createElement("small");s.textContent=m.alert[1];a.append(s)}

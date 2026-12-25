@@ -30,7 +30,8 @@ from openpilot.selfdrive.car.moving import STEER_TO_CURVE, turn_rate
 PORT = 8099
 RATE = 20.0
 MAX_CLIENTS = 4
-SERVICES = ["carState", "modelV2", "radarTracks", "radarState", "gpsLocationSP", "selfdriveState", "navInstruction", "navRoute"]
+SERVICES = ["carState", "modelV2", "radarTracks", "radarState", "gpsLocationSP", "selfdriveState", "navInstruction", "navRoute",
+            "controlsState", "carOutput", "vehicleParameters"]
 WHEELBASE = 2.9
 MAX_NOSE = 0.35  # rad
 BRAKING = -0.7  # m/s^2: our brake lamps on the page, also when openpilot slows down
@@ -135,9 +136,70 @@ def follow_link(url) -> str:
   return ""
 
 
+class Steering:
+  """What the page shows of the steering: the wheel, the angle that is asked for, and the torque that went to the car.
+
+  Only reads messages. The asked angle comes from the same formula that feeds the angle servo (latcontrol_torque.py), with the sensor offset added
+  so that it compares to the wheel. The small highway damping above 90 km/h is not in it. Angles in degrees and torque, left positive.
+  """
+  def __init__(self, params):
+    self.params = params
+    self.model = None
+    self.harness = False
+    self.speeds = None  # where the servo hands over to the original controller, None: servo off
+    self.checked = -10.0
+
+  def refresh(self):
+    from opendbc.car.hyundai.values import CAR, HyundaiFlags
+    from opendbc.car.structs import car
+    from opendbc.car.vehicle_model import VehicleModel
+    from openpilot.cereal import messaging
+    from openpilot.selfdrive.controls.lib import ev6_angle_servo
+    if self.model is None:
+      data = self.params.get("CarParams")
+      if not data:
+        return
+      CP = messaging.log_from_bytes(data, car.CarParams)
+      flags = HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CANFD_LKA_STEER_MSG
+      self.harness = CP.carFingerprint == CAR.KIA_EV6 and CP.flags & flags == flags  # is_ev6_harness, without loading the controller
+      self.model = VehicleModel(CP)
+    mode = ev6_angle_servo.read_mode(self.params) if self.harness else ev6_angle_servo.OFF
+    self.speeds = None if mode == ev6_angle_servo.OFF else ev6_angle_servo.blend_speeds(mode)
+
+  def share(self, speed):
+    """How much of the torque is the servo's, 0..1"""
+    if self.speeds is None:
+      return 0.0
+    from openpilot.selfdrive.controls.lib import ev6_angle_servo
+    return ev6_angle_servo.weight(speed, self.speeds)
+
+  def __call__(self, cs, controls, output, vehicle, now) -> dict | None:
+    """wheel, and while openpilot steers: target, torque in percent of the most it may send, the raw number for the car, share of the servo"""
+    if not math.isfinite(cs.steeringAngleDeg):
+      return None
+    if now - self.checked > 2.0:
+      self.checked = now
+      self.refresh()
+    out = {"wheel": round(cs.steeringAngleDeg, 1)}
+    if controls is None or output is None or controls.lateralControlState.which() != "torqueState" or not controls.lateralControlState.torqueState.active:
+      return out
+    torque, raw = output.actuatorsOutput.torque, output.actuatorsOutput.torqueOutputCan
+    if math.isfinite(torque) and math.isfinite(raw):
+      out |= {"torque": round(torque * 100), "raw": round(raw), "servo": round(self.share(cs.vEgo), 2)}
+    if self.model is not None and vehicle is not None:
+      self.model.update_params(max(vehicle.stiffnessFactor, 0.1), max(vehicle.steerRatio, 0.1))
+      target = math.degrees(self.model.get_steer_from_curvature(-controls.desiredCurvature, cs.vEgo, vehicle.roll)) + vehicle.angleOffsetDeg
+      if math.isfinite(target):
+        out["target"] = round(target, 1)
+    return out
+
+
 class Snapshot:
   """Turns the latest messages into what the page draws."""
-  def __init__(self, map_root, camera_to_bumper, metric, log=lambda message: None, model_status=lambda: "", long_only=lambda: False):
+  def __init__(self, map_root, camera_to_bumper, metric, log=lambda message: None, model_status=lambda: "", long_only=lambda: False, steering=None):
+    self.steering = steering
+    self.log = log
+    self.steering_failed = False
     self.model_status = model_status
     self.long_only = long_only
     self.loader = tiles.RoadLoader(Path(map_root) / "offline", log)
@@ -211,6 +273,14 @@ class Snapshot:
     # Our own nose points where the front wheels go, not while standing with the wheel turned
     nose = math.atan(WHEELBASE * STEER_TO_CURVE * cs.steeringAngleDeg) * min(max(cs.vEgo, 0.0) / 2.0, 1.0)
     out["nose"] = round(min(max(nose, -MAX_NOSE), MAX_NOSE), 3)
+
+    if self.steering is not None:
+      try:
+        out["steer"] = self.steering(cs, fresh("controlsState"), fresh("carOutput"), fresh("vehicleParameters"), now)
+      except Exception as e:  # only numbers to look at, the map goes on without them
+        if not self.steering_failed:
+          self.log(f"mapweb steering: {e!r}")
+        self.steering_failed = True
 
     out["lamps"] = [int(cs.brakePressed or cs.aEgo < BRAKING), int(cs.leftBlinker), int(cs.rightBlinker)]
 
@@ -534,7 +604,7 @@ def main():
 
     def long_only():
       return has_long_only and params.get_bool("ParallaxLongOnly")
-    snapshot = Snapshot(Paths.mapd_root(), 1.52, params.get_bool("IsMetric"), cloudlog.warning, model_status, long_only)
+    snapshot = Snapshot(Paths.mapd_root(), 1.52, params.get_bool("IsMetric"), cloudlog.warning, model_status, long_only, Steering(params))
 
     def source():
       sm.update(0)
