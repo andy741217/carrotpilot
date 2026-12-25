@@ -37,6 +37,21 @@ class TestReport(unittest.TestCase):
     stats.add_file([can((0x1E0, cluster(2), 2))])
     self.assertIn("HDA：有開（50.0%", stats.report()[0])
 
+  def test_who_pressed_lfa(self):
+    stats = nav_check.Stats()
+    def key(down):
+      return (down << 23).to_bytes(8, "little")
+    def camera(down):
+      return (down << 56).to_bytes(16, "little")
+    state = Obj(which=lambda: "carState", carState=Obj(vEgo=25.0))
+    control = Obj(which=lambda: "carControl", carControl=Obj(enabled=False, latActive=True, longActive=False))
+    scc = (1 << 66).to_bytes(32, "little")
+    stats.add_file([state, control] + [can((0x1CF, key(0), 0), (0x1CF, key(d), 130), (0x50, camera(0), 1), (0x1A0, scc, 2)) for d in (0, 1, 1, 0, 1)])
+    text = "\n".join(stats.report())
+    for line in ("方向盤 LFA 鍵 bus0: 0 次", "方向盤 LFA 鍵 bus130: 2 次", "鏡頭轉送的 LFA 鍵 0x50 bus1: 0 次", "最高車速 90，車速 80 以上 100%",
+                 "OP 巡航 0%，OP 轉向 100%，OP 加減速 0%", "主開關 100%，巡航中 0%"):
+      self.assertIn(line, text)
+
   def test_nothing_recorded(self):
     self.assertIn("沒有任何 CAN 資料", nav_check.Stats().report()[-1])
 

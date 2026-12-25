@@ -54,8 +54,18 @@ def fields(addr, dat):
 SLOTS = {"左前": 72, "右前": 96, "左後": 160, "右後": 184}
 
 
+# presses of the LFA button and the cruise main button: (address, bit) -> name
+BUTTONS = {(0x1CF, 23): "方向盤 LFA 鍵", (0x1CF, 19): "巡航主開關鍵", (0x50, 56): "鏡頭轉送的 LFA 鍵 0x50", (0x110, 56): "鏡頭轉送的 LFA 鍵 0x110"}
+
+
 class Stats:
   def __init__(self):
+    self.held = {}
+    self.presses = Counter()
+    self.seen = Counter()
+    self.cruise = Counter()  # SCC_CONTROL of the ADAS ECU itself: bus 2
+    self.control = Counter()
+    self.top_speed = 0.0
     self.cars = defaultdict(Counter)
     self.count = Counter()
     self.payloads = defaultdict(Counter)
@@ -69,6 +79,15 @@ class Stats:
       kind = event.which()
       if kind == "initData" and event.initData.gitBranch not in self.branches:
         self.branches.append(event.initData.gitBranch)
+      if kind == "carState":
+        self.top_speed = max(self.top_speed, event.carState.vEgo * 3.6)
+        self.control["車速 80 以上"] += event.carState.vEgo * 3.6 > 80
+        self.control["carState"] += 1
+      elif kind == "carControl":
+        self.control["OP 巡航"] += event.carControl.enabled
+        self.control["OP 轉向"] += event.carControl.latActive
+        self.control["OP 加減速"] += event.carControl.longActive
+        self.control["carControl"] += 1
       if kind != "can":
         continue
       t = event.logMonoTime
@@ -76,6 +95,17 @@ class Stats:
       last = t if last is None else max(last, t)
       for frame in event.can:
         self.buses[frame.src] += 1
+        for (address, bit), name in BUTTONS.items():
+          if frame.address == address and len(frame.dat) * 8 > bit:
+            key = (name, frame.src)
+            down = bits(frame.dat, bit, 1)
+            self.presses[key] += down and not self.held.get(key, 0)
+            self.held[key] = down
+            self.seen[key] += 1
+        if frame.address == 0x1A0 and frame.src == 2 and len(frame.dat) >= 9:
+          self.cruise["總數"] += 1
+          self.cruise["主開關"] += bits(frame.dat, 66, 1)
+          self.cruise["巡航中"] += bits(frame.dat, 68, 3) in (1, 2)
         if frame.address == 0x1EA and len(frame.dat) == 32:
           self.cars[frame.src]["總數"] += 1
           for slot, bit in SLOTS.items():
@@ -91,6 +121,13 @@ class Stats:
     out = [f"CAN 時間 {self.seconds:.0f} 秒，各 BUS 訊息數 {dict(sorted(self.buses.items()))}"]
     if self.branches:
       out.insert(0, "分支 " + "、".join(self.branches))
+    def share(counter, name, total):
+      return f"{name} {100 * counter[name] / max(counter[total], 1):.0f}%"
+    out.append(f"最高車速 {self.top_speed:.0f}，" + share(self.control, "車速 80 以上", "carState"))
+    out.append("C4：" + "，".join(share(self.control, n, "carControl") for n in ("OP 巡航", "OP 轉向", "OP 加減速")))
+    out.append("DRV：" + "，".join(share(self.cruise, n, "總數") for n in ("主開關", "巡航中")))
+    out.append("按鍵次數（bus0 車主按的，bus130 C4 送給 DRV 的，bus1 鏡頭送給 DRV 的）")
+    out += [f"    {name} bus{src}: {self.presses[name, src]} 次" for name, src in sorted(self.seen)] + [""]
     hda = Counter()
     for payload, n in self.payloads.get((0x1E0, 2), {}).items():
       hda[bits(bytes(3) + payload, 30, 2) != 0] += n
