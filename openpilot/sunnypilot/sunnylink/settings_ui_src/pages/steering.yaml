@@ -271,6 +271,33 @@ sections:
     description: 熄火時打開，幾秒內清除學到的資料並自動跳回關。之後從原本的力道表重新學。換輪胎或學壞時使用。
     enablement:
     - $ref: '#/macros/offroad'
+- id: ev6_nav_signal
+  title: EV6 導航自動方向燈
+  description: Turn signals for the turns of a route, for the Kia EV6 with an ADAS harness
+  visibility:
+  - type: capability
+    field: brand
+    equals: hyundai
+  items:
+  - key: Ev6NavSignal
+    widget: toggle
+    title: 轉彎前 100 公尺自動打方向燈
+    description: 手機地圖選「減速」或「減速＋轉彎」並啟動 op 時才會打，轉完自動關。自動打的燈不算你同意變換車道或轉彎。自己撥方向燈桿就會停止。請先在 P 檔測試過左右燈再打開。
+  - key: Ev6NavSignalTest
+    widget: multiple_button
+    title: P 檔測試
+    description: 車子發動、停在 P 檔、op 沒有啟動時按一次，亮約 6 秒。結果顯示在下面。
+    options:
+    - value: 0
+      label: 關
+    - value: 1
+      label: 左燈
+    - value: 2
+      label: 右燈
+  - key: Ev6NavSignalStatus
+    widget: info
+    title: 測試結果
+    description: 測試結束後更新。
 - id: lane_change
   title: Lane Change
   description: Automatic lane change timing and behavior

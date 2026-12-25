@@ -1,7 +1,7 @@
 [submodule "panda"]
   path = panda
-  url = https://github.com/chiachunli08/panda.git
-	branch = ev6-adas-harness
+	url = https://github.com/andy741217/carrotpilot.git
+	branch = panda-ev6-blinker
 [submodule "opendbc"]
   path = opendbc_repo
   url = https://github.com/andy741217/opendbc.git

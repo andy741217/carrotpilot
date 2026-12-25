@@ -579,6 +579,52 @@
           ]
         },
         {
+          "id": "ev6_nav_signal",
+          "title": "EV6 \u5c0e\u822a\u81ea\u52d5\u65b9\u5411\u71c8",
+          "description": "Turn signals for the turns of a route, for the Kia EV6 with an ADAS harness",
+          "visibility": [
+            {
+              "type": "capability",
+              "field": "brand",
+              "equals": "hyundai"
+            }
+          ],
+          "items": [
+            {
+              "key": "Ev6NavSignal",
+              "widget": "toggle",
+              "title": "\u8f49\u5f4e\u524d 100 \u516c\u5c3a\u81ea\u52d5\u6253\u65b9\u5411\u71c8",
+              "description": "\u624b\u6a5f\u5730\u5716\u9078\u300c\u6e1b\u901f\u300d\u6216\u300c\u6e1b\u901f\uff0b\u8f49\u5f4e\u300d\u4e26\u555f\u52d5 op \u6642\u624d\u6703\u6253\uff0c\u8f49\u5b8c\u81ea\u52d5\u95dc\u3002\u81ea\u52d5\u6253\u7684\u71c8\u4e0d\u7b97\u4f60\u540c\u610f\u8b8a\u63db\u8eca\u9053\u6216\u8f49\u5f4e\u3002\u81ea\u5df1\u64a5\u65b9\u5411\u71c8\u687f\u5c31\u6703\u505c\u6b62\u3002\u8acb\u5148\u5728 P \u6a94\u6e2c\u8a66\u904e\u5de6\u53f3\u71c8\u518d\u6253\u958b\u3002"
+            },
+            {
+              "key": "Ev6NavSignalTest",
+              "widget": "multiple_button",
+              "title": "P \u6a94\u6e2c\u8a66",
+              "description": "\u8eca\u5b50\u767c\u52d5\u3001\u505c\u5728 P \u6a94\u3001op \u6c92\u6709\u555f\u52d5\u6642\u6309\u4e00\u6b21\uff0c\u4eae\u7d04 6 \u79d2\u3002\u7d50\u679c\u986f\u793a\u5728\u4e0b\u9762\u3002",
+              "options": [
+                {
+                  "value": 0,
+                  "label": "\u95dc"
+                },
+                {
+                  "value": 1,
+                  "label": "\u5de6\u71c8"
+                },
+                {
+                  "value": 2,
+                  "label": "\u53f3\u71c8"
+                }
+              ]
+            },
+            {
+              "key": "Ev6NavSignalStatus",
+              "widget": "info",
+              "title": "\u6e2c\u8a66\u7d50\u679c",
+              "description": "\u6e2c\u8a66\u7d50\u675f\u5f8c\u66f4\u65b0\u3002"
+            }
+          ]
+        },
+        {
           "id": "lane_change",
           "title": "Lane Change",
           "description": "Automatic lane change timing and behavior",
