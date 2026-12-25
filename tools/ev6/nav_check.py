@@ -13,7 +13,7 @@ ROOT = "/data/media/0/realdata"
 MAX_SEGMENTS = 15  # of one drive, the last ones
 # 位址: (名稱, 內容從第幾個 byte 開始；前面是校驗碼和計數器)
 MSGS = {
-  0x093: ("NAVI_PROFILE 道路曲線", 3),
+  0x093: ("NAVI_PROFILE 新款車的，這台沒有是正常的", 3),
   0x094: ("NAVI_PROSHORT", 3),
   0x098: ("NAVI_RAMP 匝道", 3),
   0x099: ("NAVI_SEGMENT 路段", 3),
@@ -24,7 +24,7 @@ MSGS = {
   0x4B4: ("NAVI_POSITION 舊版", 0),
   0x4B5: ("NAVI_SEGMENT 路段 舊版另一種", 0),
   0x4B9: ("NAVI_SEGMENT 路段 舊版（bus130 是 C4 送給 DRV 的）", 0),
-  0x4BA: ("NAVI_PROSHORT 舊版", 0),
+  0x4BA: ("道路曲線（bus130 是 C4 送給 DRV 的）", 0),
   0x4BE: ("NAVI_PROFILE 舊版", 0),
   0x4BF: ("NAVI_STUB 舊版", 0),
   0x1E0: ("LFA/HDA 狀態（只看 bus2，那是 DRV 原始值；bus128 是 C4 送的）", 3),
@@ -60,8 +60,8 @@ BUTTONS = {(0x1CF, 23): "方向盤 LFA 鍵", (0x1CF, 19): "巡航主開關鍵", 
 
 NEEDED = ("巡航", "LFA", "0x4A3 高速公路", "0x4B9 高速公路")
 # FREEWAY_TRIALS of hyundaicanfd.py: (0x4A3, the last segment of a burst of 0x4B9)
-TRIALS = {("416414093e000000", "0000018931300100"): "第 1 組 德國", ("8146480b3e000000", "0000018931300100"): "第 2 組 照抄美規 EV6",
-          ("41649a093e000000", "0000018931300100"): "第 3 組 韓國", ("416414093e000000", "cc0701a941340000"): "第 4 組 德國＋真車路段和曲線"}
+TRIALS = {("416414093e000000", "cc0701a941340000"): "第 1 組 德國", ("8146480b3e000000", "cc0701a941340000"): "第 2 組 照抄美規 EV6",
+          ("41649a093e000000", "cc0701a941340000"): "第 3 組 韓國", ("416414093e000000", "0000018931300100"): "第 4 組 德國＋腳下路段"}
 OTHER_TRIAL = "其他（換組的瞬間或舊版）"
 JUST_CHANGED = 5e9  # ns
 KNOWN_BEFORE = 1e9  # ns, of the freeway before cruise came on
@@ -76,6 +76,7 @@ class Stats:
     self.trial = None
     self.before = None
     self.trial_since = 0
+    self.curve = None  # when the last one was sent
     self.freeway_since = None
     self.hda = False
     self.hda_starts = []  # (trial, the one before if it had just changed)
@@ -128,7 +129,11 @@ class Stats:
           cruise = bits(frame.dat, 68, 3) in (1, 2)
           if cruise and self.now.get("巡航") is False and self.freeway_since is not None and t - self.freeway_since >= KNOWN_BEFORE:
             self.trials[self.trial]["開巡航"] += 1
+            lfa, curve = self.now.get("LFA"), self.curve is not None and t - self.curve < JUST_CHANGED
+            self.trials[self.trial]["有效"] += bool(lfa and curve)
           self.now["巡航"] = cruise
+        elif frame.address == 0x4BA and frame.src == 130 and bytes(frame.dat) != b"\xff" * 8:
+          self.curve = t
         elif frame.address == 0x4A3 and frame.src == 130 and len(frame.dat) >= 8:
           self.now["0x4A3 高速公路"] = bits(frame.dat, 0, 3) == 1
           self.now["0x4A3"] = bytes(frame.dat).hex()
@@ -187,7 +192,7 @@ class Stats:
       out.append("每次關掉巡航就換下一組：")
       for name in (*TRIALS.values(), OTHER_TRIAL):
         if name in self.trials or name != OTHER_TRIAL:
-          out.append(f"    {name}：先知道高速公路再開巡航 {self.trials[name]['開巡航']} 次，條件全到 {seconds(self.trials[name]['條件全到'])}，HDA 亮 {seconds(self.trials[name]['HDA'])}")
+          out.append(f"    {name}：先知道高速公路再開巡航 {self.trials[name]['開巡航']} 次（LFA 和曲線都有 {self.trials[name]['有效']} 次），條件全到 {seconds(self.trials[name]['條件全到'])}，HDA 亮 {seconds(self.trials[name]['HDA'])}")
     out.append("按鍵次數（bus0 車主按的，bus130 C4 送給 DRV 的，bus1 鏡頭送給 DRV 的）")
     out += [f"    {name} bus{src}: {self.presses[name, src]} 次" for name, src in sorted(self.seen)] + [""]
     hda = Counter()
