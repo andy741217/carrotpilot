@@ -16,6 +16,7 @@ spec = importlib.util.spec_from_file_location("mapweb_server", Path(__file__).re
 server = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = server
 spec.loader.exec_module(server)
+stock_camera = sys.modules[server.StockCamera.__module__]
 
 
 class Sm(dict):
@@ -147,6 +148,117 @@ class TestSteering(unittest.TestCase):
     self.assertEqual((out["speed"], "steer" in out, len(log)), (37, False, 1))
 
 
+def packed(*fields):
+  """Bytes of a frame from (start bit, length, value)"""
+  raw = 0
+  for start, size, value in fields:
+    raw |= (int(value) & ((1 << size) - 1)) << start
+  return raw.to_bytes(32, "little")
+
+
+def line_frame(left, right, bend=0.0, quality=(3, 3)):
+  """0x1B5 with both lines at these places in m from the camera, right positive"""
+  fields = []
+  for a, b, y, q in ((24, 64, left, quality[0]), (96, 128, right, quality[1])):
+    fields += [(a, 3, q), (a + 5, 14, round(min(max(y, -2.0248), 2.0249) / 0.0039625)), (b, 16, round(bend / 1e-6))]
+  return packed(*fields)
+
+
+def vehicle_frame(*boxes):
+  """0x2BA with (left edge, right edge, distance code)"""
+  fields = []
+  for i, (a, b, c) in enumerate(stock_camera.PLACES):
+    left, right, code = boxes[i] if i < len(boxes) else (26.1, 26.1, 0)
+    fields += [(a, 9, round((left + 25) * 10)), (b, 9, round((right + 25) * 10)), (c, 4, code)]
+  return packed(*fields)
+
+
+class TestStockCamera(unittest.TestCase):
+  def setUp(self):
+    self.camera = stock_camera.StockCamera(1.52)
+
+  def test_a_recorded_frame(self):
+    left, right = stock_camera.read_lines(int.from_bytes(bytes.fromhex("dbd21263d32f00007b005bf5e33f2800890095fc" + "00" * 12), "little"))
+    self.assertEqual((left[0], round(left[1], 2), right[0], round(right[1], 2)), (3, -1.41, 3, 2.02))
+    self.assertAlmostEqual(left[3], 123e-6)
+
+  def test_lines(self):
+    self.camera.frame(10.0, stock_camera.LINES, line_frame(-1.6, 1.8))
+    left, right = self.camera.lines(10.05, 10.0)
+    self.assertEqual((left[0][0], left[0][-1], right[0][-1]), (-6.0, 40.0, 40.0))
+    self.assertTrue(all(abs(y - 1.8) < 0.02 for y in left[1]))  # left positive, and moved over to openpilot's camera
+    self.assertTrue(all(abs(y + 1.6) < 0.02 for y in right[1]))
+    self.assertEqual(self.camera.lines(10.05, 30.0)[0][0][-1], 60.0)
+    self.camera.frame(10.1, stock_camera.LINES, line_frame(-1.6, 1.8, bend=0.002))  # to the right
+    self.assertLess(self.camera.lines(10.1, 10.0)[0][1][-1], 1.8 - 1.2)
+
+  def test_a_lost_line_goes_away(self):
+    self.assertEqual(self.camera.lines(10.0, 10.0), [None, None])
+    self.camera.frame(10.0, stock_camera.LINES, line_frame(-1.6, 1.8))
+    self.camera.frame(10.5, stock_camera.LINES, line_frame(0, 1.8, quality=(0, 3)))
+    self.assertEqual([line is None for line in self.camera.lines(10.6, 10.0)], [False, False])
+    self.camera.frame(11.2, stock_camera.LINES, line_frame(0, 1.8, quality=(1, 3)))
+    self.assertEqual([line is None for line in self.camera.lines(11.2, 10.0)], [True, False])
+    self.assertEqual(self.camera.lines(13.0, 10.0), [None, None])
+
+  def test_a_line_at_the_limit_comes_from_the_other_one(self):
+    self.camera.frame(10.0, stock_camera.LINES, line_frame(-1.7, 1.8))
+    self.camera.frame(10.05, stock_camera.LINES, line_frame(-0.9, 2.6))
+    self.assertAlmostEqual(self.camera.lines(10.05, 10.0)[1][1][3], -2.4, delta=0.03)
+    self.camera.frame(10.1, stock_camera.LINES, line_frame(-1.7, 2.6))  # nearer than the limit it would have been measured
+    self.assertAlmostEqual(self.camera.lines(10.1, 10.0)[1][1][3], -1.82, delta=0.03)
+
+  def follow(self, box, vehicle, frames, start=0):
+    for i in range(start, start + frames):
+      self.camera.frame(10 + i / 20, stock_camera.VEHICLES, vehicle_frame(box))
+      out = self.camera.scooters([vehicle], 10 + i / 20)
+    return out
+
+  def box(self, d, lat, width, code):
+    middle, half = math.degrees(math.atan2(-lat, d + 2)), math.degrees(math.atan2(width / 2, d + 2))
+    return middle - half, middle + half, code
+
+  def test_a_scooter_needs_half_a_second(self):
+    self.assertEqual(self.follow(self.box(18, -2, 0.6, 2), (18.0, -2.0), 9), [])
+    self.assertEqual(self.follow(self.box(18, -2, 0.6, 2), (18.0, -2.0), 1, 9), [0])
+    self.assertEqual(self.follow((20.0, 21.0, 2), (18.0, -2.0), 30, 10), [0])  # not seen for a moment
+    self.assertEqual(self.follow(self.box(18, -2, 1.8, 2), (18.0, -2.0), 30, 40), [])
+
+  def test_what_is_not_a_scooter(self):
+    for box, vehicle in ((self.box(18, -2, 1.8, 2), (18.0, -2.0)),    # a car
+                         (self.box(18, -2, 1.25, 2), (18.0, -2.0)),   # undecided
+                         (self.box(18, -2, 0.6, 7), (18.0, -2.0)),    # something else, much further away
+                         (self.box(70, -2, 0.6, 7), (70.0, -2.0)),    # too far to tell
+                         (self.box(-9, -2, 0.6, 1), (-9.0, -2.0)),    # behind us
+                         ((23.0, 25.0, 1), (6.0, -3.5))):             # cut off at the edge
+      self.camera = stock_camera.StockCamera(1.52)
+      self.assertEqual(self.follow(box, vehicle, 40), [], (box, vehicle))
+
+  def test_one_frame_counts_once(self):
+    self.camera.frame(10.0, stock_camera.VEHICLES, vehicle_frame(self.box(18, -2, 0.6, 2)))
+    for i in range(20):
+      out = self.camera.scooters([(18.0, -2.0)], 10 + i / 200)
+    self.assertEqual(out, [])
+
+  def test_other_messages_are_dropped_unread(self):
+    self.camera.message(b"\x00" * 64)
+    self.assertEqual(self.camera.seen, [None, None])
+
+  def test_in_the_feed_only_when_asked_for(self):
+    with tempfile.TemporaryDirectory() as root:
+      log = []
+      snapshot = server.Snapshot(root, 1.52, True, log.append)
+      self.assertNotIn("camera", json.loads(snapshot.update(Sm(carState=car_state()), 10.0)))
+      self.camera.frame(10.0, stock_camera.LINES, line_frame(-1.6, 1.8, quality=(3, 0)))
+      snapshot.camera = self.camera
+      out = json.loads(snapshot.update(Sm(carState=car_state()), 10.05))
+      self.assertEqual((len(out["camera"]["lines"][0][0]), out["camera"]["lines"][1], out["camera"]["scooters"]), (17, None, []))
+      snapshot.camera = mock.Mock(lines=mock.Mock(side_effect=ValueError))  # the map goes on without it
+      for t in (10.1, 10.15):
+        out = json.loads(snapshot.update(Sm(carState=car_state()), t))
+      self.assertEqual((out["speed"], "camera" in out, len(log)), (37, False, 1))
+
+
 class Params(dict):
   def put(self, key, value, block=False):
     self[key] = json.loads(json.dumps(value))
@@ -221,6 +333,27 @@ class TestServer(unittest.TestCase):
     self.assertEqual(self.get("/../server.py").status, 404)
     self.assertEqual(self.get("/", "example.com").status, 403)
     self.assertEqual(self.made, 0)  # looking at the page alone reads nothing from the car
+
+  def test_vision_page(self):
+    page = self.get("/tesla").read().decode()
+    self.assertIn('src="/three.js"', page)
+    self.assertIn(b"SPDX-License-Identifier: MIT", self.get("/three.js").read()[:200])
+    self.assertIn('id="vision"', self.get("/").read().decode())
+    self.assertEqual(self.made, 0)
+
+  def test_the_stock_camera_is_read_only_for_the_vision_page(self):
+    def until(value):
+      deadline = time.monotonic() + 5
+      while self.feed.watching != value and time.monotonic() < deadline:
+        time.sleep(0.05)
+      return self.feed.watching
+    plain, vision = self.get("/feed?geo=1"), self.get("/feed?geo=1&camera=1")
+    self.addCleanup(plain.close)
+    vision.readline()
+    self.assertEqual((self.feed.watching, self.feed.clients), (1, 2))
+    vision.close()
+    self.assertEqual(until(0), 0)
+    self.assertEqual(self.feed.clients, 1)
 
   def test_car_model(self):
     data = self.get("/car").read()

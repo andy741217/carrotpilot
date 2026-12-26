@@ -14,6 +14,7 @@ html,body{margin:0;height:100%;background:#0e1115;overflow:hidden;color:#fff;fon
 #views{position:fixed;left:calc(14px + env(safe-area-inset-left));bottom:calc(14px + env(safe-area-inset-bottom));display:flex;gap:6px}
 #views button{height:44px;border:1px solid #3a424c;border-radius:10px;background:#0a0d11c8;color:#c8d0d8;font-size:15px;padding:0 11px}
 #views button.on{border-color:#46d670;color:#46d670}
+@media(max-width:430px){#views{gap:4px}#views button{padding:0 7px}#full{width:44px;padding:0!important;font-size:0!important}#full::before{content:"⛶";font-size:20px}}
 #hud{position:fixed;left:calc(18px + env(safe-area-inset-left));top:calc(12px + env(safe-area-inset-top))}
 #speed{font-size:64px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
 #unit{font-size:18px;color:#96a0aa;margin-left:6px}
@@ -80,7 +81,7 @@ html,body{margin:0;height:100%;background:#0e1115;overflow:hidden;color:#fff;fon
 <div id="map"></div><canvas id="c"></canvas><div id="touch"></div>
 <div id="hud"><span id="speed">--</span><span id="unit">km/h</span><br><span id="set" hidden><small>SET</small><b></b></span><div id="steer" hidden></div></div>
 <div id="notes"></div><button id="full" hidden>全螢幕</button>
-<div id="views"><button data-view="chase">追車</button><button data-view="wide">全景</button><button data-view="top">俯視</button><button id="auto">自動回正</button></div>
+<div id="views"><button data-view="chase">追車</button><button data-view="wide">全景</button><button data-view="top">俯視</button><button id="auto">自動回正</button><button id="vision">視覺</button></div>
 <div id="turn" hidden><svg viewBox="0 0 48 48"><path fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg><div><b></b><span></span><em hidden></em></div></div>
 <button id="go" hidden>導航</button><div id="trip" hidden><div><b></b><br><span></span></div><button id="mode"></button><button id="stop">結束</button></div>
 <div id="sig" hidden><button class="arrow" data-side="left" aria-label="左方向燈"><svg viewBox="0 0 24 24"><path d="M11 3 2 12l9 9v-5h11V8H11z"/></svg></button><button id="auto2"><b></b><small></small></button><button class="arrow" data-side="right" aria-label="右方向燈"><svg viewBox="0 0 24 24"><path d="M13 3l9 9-9 9v-5H2V8h11z"/></svg></button></div>
@@ -398,7 +399,8 @@ for(const type of["pointerup","pointercancel"])glass.addEventListener(type,e=>{
   if(type==="pointerup"&&!fingers.size&&moved<6){const now=performance.now();if(now-tap<350){choose("chase");tap=0}else tap=now}
 });
 glass.addEventListener("wheel",e=>{e.preventDefault();goal.zoom=limit(goal.zoom*Math.exp(e.deltaY*.001),ZOOM);touched=performance.now()},{passive:false});
-for(const b of document.querySelectorAll("#views button"))b.onclick=()=>{if(b.id==="auto"){auto=!auto;if(auto)touched=performance.now();show()}else choose(b.dataset.view)};
+$("vision").onclick=()=>{location.href="/tesla"};
+for(const b of document.querySelectorAll("#views button:not(#vision)"))b.onclick=()=>{if(b.id==="auto"){auto=!auto;if(auto)touched=performance.now();show()}else choose(b.dataset.view)};
 try{const saved=JSON.parse(localStorage.getItem("view"));if(saved&&VIEWS[saved.preset]){preset=saved.preset;auto=saved.auto!==false}}catch(e){}
 
 // ---- Mapbox, used instead of the offline map when a token is set ----

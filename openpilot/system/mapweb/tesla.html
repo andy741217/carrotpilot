@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="icon" href="data:,">
+<title>視覺</title>
+<style>
+:root{--bg:#eef0f1;--ink:#15191d;--dim:#59636d;--card:#fffffff0;--blue:#1f5fe8}
+:root.night{--bg:#111417;--ink:#f3f6f8;--dim:#a3adb6;--card:#1d2227f0;--blue:#5a90ff}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+html,body{height:100%;margin:0;overflow:hidden}
+body{background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,"PingFang TC","Noto Sans TC",Roboto,sans-serif;-webkit-user-select:none;user-select:none}
+#c{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:block}
+#hud{position:fixed;left:calc(20px + env(safe-area-inset-left));top:calc(14px + env(safe-area-inset-top));pointer-events:none}
+#speed{font-size:76px;font-weight:600;line-height:.95;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+#hud p{margin:4px 0 0;color:var(--dim);font-size:15px}#set.on{color:var(--blue);font-weight:600}
+#notes{color:#b26a00;font-size:13px;margin-top:4px}.night #notes{color:#ffb83c}
+#nav{position:fixed;right:calc(14px + env(safe-area-inset-right));top:calc(14px + env(safe-area-inset-top));max-width:min(56vw,330px);display:flex;gap:10px;align-items:center;background:var(--card);border-radius:16px;padding:9px 14px 9px 9px;pointer-events:none;z-index:2}
+#nav svg{width:38px;height:38px;flex:none;fill:none;stroke:currentColor;stroke-width:5;stroke-linecap:round;stroke-linejoin:round}
+#nav b{display:block;font-size:21px;line-height:1.15;font-variant-numeric:tabular-nums}#nav span{display:block;font-size:14px;line-height:1.3;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#nav em{display:block;font-style:normal;font-size:13px;font-weight:700;color:#b26a00}.night #nav em{color:#ffcf5c}
+#pane{position:fixed;overflow:hidden;background:var(--card);z-index:1}#map{position:absolute;inset:0}
+#me{position:absolute;left:50%;top:66%;width:38px;height:38px;margin:-19px;pointer-events:none}
+#wait{position:absolute;left:8px;top:6px;font-size:13px;background:var(--card);border-radius:8px;padding:2px 8px}
+#zoom{position:absolute;right:8px;bottom:34px;display:grid;background:var(--card);border-radius:12px}#zoom button{width:44px;font-size:22px;padding:0}
+#deck{position:fixed;left:calc(12px + env(safe-area-inset-left));bottom:calc(12px + env(safe-area-inset-bottom));display:flex;gap:8px;z-index:2}
+button{font:inherit;font-size:15px;color:var(--ink);border:0;background:none;min-height:44px;border-radius:12px;padding:0 13px;-webkit-tap-highlight-color:transparent;touch-action:manipulation;white-space:nowrap}
+#deck button{background:var(--card)}#deck .on{background:var(--ink);color:var(--bg);font-weight:600}
+#alert{position:fixed;left:50%;bottom:calc(72px + env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:88%;background:#b3261e;color:#fff;border-radius:12px;padding:10px 18px;text-align:center;font-weight:700;font-size:20px;z-index:4;pointer-events:none}#alert small{display:block;font-weight:500;font-size:15px}
+#cover{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;white-space:pre-line;background:var(--bg);font-size:21px;text-align:center;padding:24px;z-index:1}
+@media(orientation:portrait){#pane{border-radius:16px;box-shadow:0 1px 8px #0003}}
+@media(max-height:560px){#speed{font-size:58px}}
+</style></head><body>
+<canvas id="c"></canvas>
+<div id="pane" hidden><div id="map"></div><svg id="me" viewBox="-19 -19 38 38"><circle r="17" fill="#fff" stroke="#0003"/><path d="M0-11 8.5 9 0 4.5-8.5 9Z" fill="#2f7bf6"/></svg><div id="wait">等待 GPS</div><div id="zoom"><button id="in" aria-label="放大">＋</button><button id="out" aria-label="縮小">－</button></div></div>
+<div id="hud"><div id="speed">--</div><p><span id="unit">km/h</span>　<span id="set"></span></p><div id="notes"></div></div>
+<div id="nav" hidden><svg viewBox="0 0 48 48"><path/></svg><div><b></b><span></span><em hidden></em></div></div>
+<div id="cover">連線中…</div><div id="alert" hidden></div>
+<div id="deck"><button id="back">原地圖</button><button id="top">俯視</button><button id="split" hidden>地圖</button><button id="dark">夜間</button></div>
+<script src="/three.js"></script>
+<script>
+"use strict";
+// The same feed as index.html, drawn another way. Forward from the front bumper and to the left are positive, as there.
+const $=i=>document.getElementById(i),T=window.THREE,{sin,cos,min,max,abs,PI,hypot,floor}=Math;
+const clamp=(x,a,b)=>min(max(x,a),b),mix=(a,b,t)=>a+(b-a)*t,ease=t=>{t=clamp(t,0,1);return t*t*(3-2*t)};
+const LEN=4.6,MIDDLE=-2.34,BUMPER=1.52,EARTH=6378137,RAD=PI/180,N=40;
+const DAY={sky:0xeef0f1,road:0xcdd2d6,line:0xffffff,edge:0x8b949c,car:0xaab1b8,lead:0x59636d,glass:0x3b434b,sun:.75,air:.62,path:0x1f5fe8,idle:0x8f99a3};
+const NIGHT={sky:0x111417,road:0x23282d,line:0xe4eaee,edge:0x606a73,car:0x747d86,lead:0xb4bdc5,glass:0x15191d,sun:.55,air:.6,path:0x3f7dff,idle:0x6d7780};
+const hour=new Date().getHours(),opt={night:hour<6||hour>=18,top:false,split:true,span:500};
+try{const o=JSON.parse(localStorage.getItem("vision"));if(o){opt.top=!!o.top;opt.split=o.split!==false;opt.span=clamp(+o.span||500,120,3000)}}catch(e){}
+const keep=()=>{try{localStorage.setItem("vision",JSON.stringify({top:opt.top,split:opt.split,span:opt.span}))}catch(e){}};
+let state=null,received=0,token=null,trip=null,map=null,ready=false,note="",source;
+
+let gl=null;
+try{gl=new T.WebGLRenderer({canvas:$("c"),antialias:true})}catch(e){$("cover").textContent="這支手機畫不出 3D 畫面，請用原地圖。"}
+$("back").onclick=()=>{location.href="/"};
+if(gl)begin();
+function begin(){
+gl.setPixelRatio(min(devicePixelRatio||1,2));
+const scene=new T.Scene(),eye=new T.PerspectiveCamera(50,1,.5,600);eye.up.set(0,0,1);scene.fog=new T.Fog(0,55,150);
+const air=new T.HemisphereLight(0xffffff,0x9aa3ab,1),sun=new T.DirectionalLight(0xffffff,1);air.position.set(0,0,1);sun.position.set(-.5,.6,1);scene.add(air,sun);
+const mats={};
+for(const n of["road","edge"])mats[n]=new T.MeshBasicMaterial({depthTest:false,depthWrite:false,side:T.DoubleSide});
+for(const n of["car","lead","glass"])mats[n]=new T.MeshLambertMaterial();
+const dull=new T.MeshBasicMaterial({color:0x8c3a36}),black=new T.MeshLambertMaterial({color:0x22272c});
+
+// ---- Other road users: a car, or a scooter where the stock camera is sure ----
+function body(points,width,mat,bevel=.12){
+  const s=new T.Shape(points.map(p=>new T.Vector2(...p))),g=new T.ExtrudeGeometry(s,{depth:width-2*bevel,bevelThickness:bevel,bevelSize:bevel*.7,bevelSegments:4,curveSegments:6});
+  g.translate(0,0,-(width-2*bevel)/2);g.rotateX(PI/2);return new T.Mesh(g,mat);
+}
+const box=(l,w,h,x,y,z,mat)=>{const m=new T.Mesh(new T.BoxGeometry(l,w,h),mat);m.position.set(x,y,z);return m};
+const wheel=(x,y,r=.34,w=.24)=>{const m=new T.Mesh(new T.CylinderGeometry(r,r,w,18),black);m.position.set(x,y,r);return m};
+const blob=(()=>{const c=document.createElement("canvas");c.width=c.height=64;const g=c.getContext("2d"),f=g.createRadialGradient(32,32,8,32,32,32);f.addColorStop(0,"rgba(0,0,0,.42)");f.addColorStop(.55,"rgba(0,0,0,.26)");f.addColorStop(1,"rgba(0,0,0,0)");g.fillStyle=f;g.fillRect(0,0,64,64);return new T.CanvasTexture(c)})();
+function shadow(l,w){const m=new T.Mesh(new T.PlaneGeometry(l*1.28,w*1.6),new T.MeshBasicMaterial({map:blob,blending:T.CustomBlending,depthTest:false,depthWrite:false}));m.position.z=.03;m.renderOrder=-4;return m}
+const SHAPES={
+  sedan(){const g=new T.Group();g.paint=[body([[-2.25,.38],[2.2,.38],[2.25,.62],[1.95,.8],[.95,.92],[-1.5,.98],[-2.2,.94],[-2.3,.7]],1.82,mats.car)];g.add(...g.paint,body([[-1.65,.95],[1.05,.9],[.3,1.36],[-.75,1.38]],1.5,mats.glass,.2));return[g,4.6,1.85,1.42,.7]},
+  scooter(){const g=new T.Group();g.paint=[body([[-.75,.45],[.3,.38],[.62,.95],[.5,1],[.15,.52],[-.2,.52],[-.3,.78],[-.85,.78]],.34,mats.car,.06),body([[-.42,.82],[.02,.82],[.08,1.35],[-.18,1.42],[-.36,1.35]],.42,mats.car,.1)];
+    const head=new T.Mesh(new T.SphereGeometry(.17,18,12),mats.glass);head.position.set(-.08,0,1.63);g.add(...g.paint,head,box(.5,.1,.1,.2,.2,1.2,mats.car),box(.5,.1,.1,.2,-.2,1.2,mats.car),box(.06,.66,.05,.46,0,1.08,black));return[g,1.8,.62,1.7,.68]}
+};
+function build(type){
+  const[g,l,w,,z]=SHAPES[type](),u=g.userData={type,l,lights:[],blink:[]};g.add(shadow(l,w));
+  if(type==="scooter"){g.add(wheel(.62,0,.24,.12),wheel(-.62,0,.24,.12));const t=box(.06,.2,.1,-.93,0,.68,dull);u.lights.push(t);g.add(t)}
+  else{const r=l>6?.48:.35;for(const x of l>6?[-l/2+1.7,l/2-1.6]:[-1.38,1.4])for(const y of[1,-1])g.add(wheel(x,y*(w/2-.12),r));
+    for(const y of[1,-1]){const t=box(.08,.36,.13,-l/2-.04,y*(w/2-.3),z,dull);u.lights.push(t);g.add(t)}}
+  return g;
+}
+// ---- Our own car: the model of the phone map, with its own shading ----
+const lamps=new T.Vector3(),ego=new T.Group();ego.add(shadow(4.7,1.9));scene.add(ego);
+let shell=null;
+function loadShell(data){
+  const d=new DataView(data),nv=d.getUint32(4,true),ni=d.getUint32(8,true),hub=[];
+  for(let i=0;i<4;i++)hub.push(new T.Vector3(d.getFloat32(12+i*12,true)-2.34,d.getFloat32(16+i*12,true),d.getFloat32(20+i*12,true)));
+  const p=new Float32Array(nv*3),n=new Float32Array(nv*3),c=new Float32Array(nv*3),wk=new Float32Array(nv*2),big=nv>65535,ix=new Uint32Array(ni);
+  for(let i=0,o=60;i<nv;i++,o+=16){for(let j=0;j<3;j++){p[i*3+j]=d.getInt16(o+j*2,true)/1e4;n[i*3+j]=d.getInt8(o+8+j)/127;c[i*3+j]=d.getUint8(o+12+j)/255}wk[i*2]=d.getUint8(o+6);wk[i*2+1]=d.getUint8(o+7)}
+  for(let i=0,o=60+nv*16;i<ni;i++)ix[i]=big?d.getUint32(o+i*4,true):d.getUint16(o+i*2,true);
+  const g=new T.BufferGeometry();for(const[k,v,s]of[["position",p,3],["normal",n,3],["wk",wk,2],["tint",c,3]])g.setAttribute(k,new T.BufferAttribute(v,s));g.setIndex(new T.BufferAttribute(ix,1));
+  shell=new T.Mesh(g,new T.ShaderMaterial({side:T.DoubleSide,uniforms:{hub:{value:hub},turn:{value:0},roll:{value:0},lamps:{value:lamps},dim:{value:1}},
+    vertexShader:`attribute vec2 wk;attribute vec3 tint;uniform vec3 hub[4];uniform float turn,roll;varying vec3 N,V,C;varying float K,Y;
+void main(){vec3 q=position,m=normal;
+if(wk.x>.5){vec3 h=wk.x<1.5?hub[0]:wk.x<2.5?hub[1]:wk.x<3.5?hub[2]:hub[3];float a=cos(roll),b=sin(roll);q-=h;q.xz=mat2(a,-b,b,a)*q.xz;m.xz=mat2(a,-b,b,a)*m.xz;
+if(wk.x<2.5){float e=cos(turn),f=sin(turn);q.xy=mat2(e,f,-f,e)*q.xy;m.xy=mat2(e,f,-f,e)*m.xy;}q+=h;}
+vec4 w=modelMatrix*vec4(q,1.);N=mat3(modelMatrix)*m;V=w.xyz-cameraPosition;K=wk.y;C=K<.5?vec3(.93,.945,.96):tint;Y=q.y;gl_Position=projectionMatrix*viewMatrix*w;}`,
+    fragmentShader:`varying vec3 N,V,C;varying float K,Y;uniform vec3 lamps;uniform float dim;
+void main(){float side=Y>.4?lamps.y:Y<-.4?lamps.z:0.,G=K>3.5&&side>.5?2.:lamps.x;vec3 v=normalize(V),n=normalize(N);if(dot(n,v)>0.)n=-n;
+vec3 L=normalize(vec3(-.35,.45,.85));float s=max(dot(n,L),0.),up=n.z*.5+.5,rim=pow(1.-max(-dot(n,v),0.),4.);
+vec3 r=reflect(v,n);float sky=smoothstep(-.1,.6,r.z),shine=K<.5?.22:K<1.5?.03:K<2.5?.45:K<3.5?.4:.15;
+vec3 o=(C*(.34+.27*up+.42*s)+vec3(.8,.88,1.)*sky*shine*(.3+rim)+pow(max(dot(r,L),0.),40.)*shine*1.6)*dim;
+if(G>1.5)o=vec3(1.,.6,.05);else if(K>4.5)o=G>.5?vec3(1.,.13,.08):o;else if(K>3.5)o=vec3(.95,.97,1.);gl_FragColor=vec4(o,1.);}`}));
+  ego.add(shell);
+}
+fetch("/car").then(r=>r.ok?r.arrayBuffer():Promise.reject()).then(loadShell).then(paint).catch(()=>{if(!shell)ego.add(build("sedan"))});
+
+// ---- Bands on the ground: road, edges, our lane's lines, the path ----
+function band(mat,order,n=N){
+  const g=new T.BufferGeometry(),ix=[];g.setAttribute("position",new T.BufferAttribute(new Float32Array(n*6),3));g.setAttribute("a",new T.BufferAttribute(new Float32Array(n*2),1));
+  for(let i=1;i<n;i++){const k=i*2;ix.push(k-2,k-1,k,k-1,k+1,k)}g.setIndex(ix);
+  const m=new T.Mesh(g,mat);m.frustumCulled=false;m.renderOrder=order;m.visible=false;scene.add(m);return m;
+}
+const fading=()=>new T.ShaderMaterial({blending:T.CustomBlending,depthTest:false,depthWrite:false,side:T.DoubleSide,uniforms:{c:{value:new T.Color()}},
+  vertexShader:"attribute float a;varying float f;void main(){f=a;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}",fragmentShader:"uniform vec3 c;varying float f;void main(){gl_FragColor=vec4(c,f);}"});
+// The feed is rounded, so two points of a short path can be the same
+const look=(curve,d)=>{const[x,y]=curve,n=x.length;if(d<=x[0])return y[0]+(d-x[0])*(y[1]-y[0])/(x[1]-x[0]||1);let i=1;while(i<n-1&&x[i]<d)i++;return y[i-1]+(y[i]-y[i-1])*clamp((d-x[i-1])/(x[i]-x[i-1]||1),0,1)};
+function lay(m,from,to,at,left,right,alpha){
+  const{position:p,a}=m.geometry.attributes,n=p.count/2;
+  for(let i=0;i<n;i++){const f=i/(n-1),d=mix(from,to,f),l=at(d),b=Math.atan2(at(d+.5)-l,.5),s=sin(b),c=cos(b);p.setXYZ(i*2,d-s*left,l+c*left,0);p.setXYZ(i*2+1,d-s*right,l+c*right,0);const v=alpha?alpha(f):1;a.setX(i*2,v);a.setX(i*2+1,v)}
+  p.needsUpdate=a.needsUpdate=true;m.visible=true;
+}
+const ground=band(mats.road,-9),edges=[0,1].map(()=>band(mats.edge,-7)),rails=[0,1].map(()=>band(fading(),-6)),way=band(fading(),-5);
+const railNow=[null,null],railShow=[0,0];let pathNow=null;
+const blind=[1,-1].map(y=>{const m=new T.Mesh(new T.PlaneGeometry(9,2.6),new T.MeshBasicMaterial({color:0xe23a34,blending:T.CustomBlending,opacity:0,depthTest:false,depthWrite:false}));m.position.set(-4.5,y*2.9,0);m.renderOrder=-6;scene.add(m);return m});
+
+// Ease a curve towards the newest one, point by point
+function follow(now,to,k){if(!now||now[0].length!==to[0].length)return to.map(v=>[...v]);for(const j of[0,1])for(let i=0;i<now[j].length;i++)now[j][i]=mix(now[j][i],to[j][i],k);return now}
+const even=curve=>{const a=curve[0][0],b=curve[0][curve[0].length-1],x=[],y=[];for(let i=0;i<24;i++){x.push(mix(a,b,i/23));y.push(look(curve,x[i]))}return[x,y]};
+
+// ---- The roads of the offline map ----
+const roads=new T.Group();scene.add(roads);let roadsId=0,pending=null,pose=null;
+function pave(data){
+  for(const m of roads.children)m.geometry.dispose();roads.clear();
+  const p=[],ix=[];
+  for(const[l,r]of data.roads){const n=p.length/3;for(let i=0;i<l.length;i+=2){p.push(l[i],l[i+1],0,r[i],r[i+1],0);if(i){const k=n+i;ix.push(k-2,k-1,k,k-1,k+1,k)}}}
+  const g=new T.BufferGeometry();g.setAttribute("position",new T.Float32BufferAttribute(p,3));g.setIndex(ix);
+  const m=new T.Mesh(g,mats.road);m.frustumCulled=false;m.renderOrder=-10;roads.add(m);roadsId=data.id;
+}
+const ahead=(p,dt)=>[p[0]+sin(p[2])*p[3]*dt,p[1]+cos(p[2])*p[3]*dt,...p.slice(2)],wrap=a=>Math.atan2(sin(a),cos(a));
+// Move with the car between messages and ease out what the network delays
+function glide(view,target,dt,k){
+  if(!target)return null;const want=ahead(target,min((performance.now()-received)/1000,.5));if(!view||view[5]!==want[5])return want;
+  const v=ahead(view,dt);if(hypot(v[0]-want[0],v[1]-want[1])>15)return want;
+  v[0]+=(want[0]-v[0])*k;v[1]+=(want[1]-v[1])*k;v[2]+=wrap(want[2]-v[2])*k;v[3]=want[3];v[4]+=(want[4]-v[4])*k;return v;
+}
+
+// ---- The Mapbox map at the right ----
+const NOTHING={type:"FeatureCollection",features:[]};let geo=null,route=[],place=null,origin=null,span=opt.span;
+const local=([lat,lon,b,v,shift])=>{if(!origin||abs(lat-origin[0])>.2||abs(lon-origin[1])>.2)origin=[lat,lon];return[(lon-origin[1])*RAD*EARTH*cos(origin[0]*RAD),(lat-origin[0])*RAD*EARTH,b,v,shift,"geo"]};
+const add=(tag,values)=>new Promise((ok,bad)=>{const e=Object.assign(document.createElement(tag),values);e.onload=ok;e.onerror=bad;document.head.append(e)});
+async function openMap(){
+  try{
+    const base="https://api.mapbox.com/mapbox-gl-js/v3.37.1/mapbox-gl.";await Promise.all([add("link",{rel:"stylesheet",href:base+"css"}),add("script",{src:base+"js"})]);
+    mapboxgl.accessToken=token;
+    map=new mapboxgl.Map({container:"map",style:"mapbox://styles/mapbox/standard",config:{basemap:{lightPreset:opt.night?"night":"day",show3dObjects:false,showPointOfInterestLabels:false,showTransitLabels:false}},
+      language:"zh-Hant",center:[121,23.7],zoom:15,pitch:0,fadeDuration:0,interactive:false,attributionControl:true});
+  }catch(e){map=null;$("wait").textContent="地圖載入失敗，請確認手機網路";return}
+  map.on("style.load",()=>{
+    map.addSource("way",{type:"geojson",data:NOTHING});
+    map.addLayer({id:"way",type:"line",source:"way",slot:"middle",layout:{"line-join":"round","line-cap":"round"},paint:{"line-width":["interpolate",["linear"],["zoom"],10,4,17,9],"line-color":"#2f7bf6","line-emissive-strength":1}});
+    map.addSource("traffic",{type:"vector",url:"mapbox://mapbox.mapbox-traffic-v1"});
+    map.addLayer({id:"traffic",type:"line",source:"traffic","source-layer":"traffic",slot:"middle",filter:["match",["get","congestion"],["moderate","heavy","severe"],true,false],
+      paint:{"line-width":3,"line-emissive-strength":1,"line-offset":["interpolate",["linear"],["zoom"],14,2,19,8],"line-color":["match",["get","congestion"],"moderate","#ffb83c","heavy","#f0643c","#c8281e"]}});
+    ready=true;drawRoute();
+  });
+  map.on("error",e=>{const c=e.error&&e.error.status;if(c===401||c===403)note="Mapbox 金鑰無效";else if(c===undefined&&/fetch|load|network/i.test(e.error&&e.error.message||""))note="手機沒有網路，地圖不更新"});
+  map.on("data",e=>{if(e.dataType==="source"&&e.tile&&e.tile.state==="loaded")note=""});
+}
+function drawRoute(){if(ready)map.getSource("way").setData(route.length>1&&trip!==null?{type:"Feature",properties:{},geometry:{type:"LineString",coordinates:route}}:NOTHING)}
+function moveMap(k){
+  if(!map||$("pane").hidden)return;const h=$("pane").clientHeight,wait=!place;$("me").style.visibility=wait?"hidden":"";
+  $("wait").hidden=!wait&&!note;$("wait").textContent=wait?"等待 GPS":note;if(wait||!h)return;
+  span=mix(span,opt.span,k);const lat=origin[0]+place[1]/(RAD*EARTH),lon=origin[1]+place[0]/(RAD*EARTH*cos(origin[0]*RAD));
+  map.jumpTo({center:[lon,lat],bearing:place[2]/RAD,zoom:Math.log2(2*PI*EARTH*cos(lat*RAD)*h/(512*span)),padding:{top:h*.32,bottom:0,left:0,right:0}});
+}
+
+// ---- Messages ----
+let cars=[];const spare={sedan:[],scooter:[]};
+function mesh(type){let m=spare[type].pop();if(!m){m=build(type);scene.add(m)}m.visible=true;return m}
+function drop(m){m.visible=false;spare[m.userData.type].push(m)}
+function accept(m){
+  state=m;received=performance.now();
+  if(pending&&m.pose&&m.pose[5]===pending.id){pave(pending);pending=null}
+  const left=cars,next=[],scooters=new Set(m.camera?m.camera.scooters:[]);
+  m.vehicles.forEach(([d,lat,kind,on,angle=0],n)=>{
+    let best=-1,gap=4;left.forEach((v,i)=>{const e=abs(v.to[0]-d)+2*abs(v.to[1]-lat);if(v.on===on&&e<gap){gap=e;best=i}});
+    const v=best<0?{d,lat,angle}:left.splice(best,1)[0],type=scooters.has(n)?"scooter":"sedan";
+    if(!v.mesh||v.mesh.userData.type!==type){if(v.mesh)drop(v.mesh);v.mesh=mesh(type)}
+    v.to=[d,lat,angle];v.kind=kind;v.on=on;next.push(v);
+  });
+  for(const v of left)drop(v.mesh);cars=next;
+  $("speed").textContent=m.live?m.speed:"--";$("unit").textContent=m.metric?"km/h":"mph";
+  $("set").textContent=m.live&&m.set!=null?"設定 "+m.set:"";$("set").className=m.engaged?"on":"";
+  $("notes").replaceChildren(...m.notes.filter(n=>!token||!n.startsWith("MAP ")).map(n=>Object.assign(document.createElement("div"),{textContent:n})));
+  const a=$("alert");a.hidden=!m.alert;if(m.alert)a.replaceChildren(m.alert[0],Object.assign(document.createElement("small"),{textContent:m.alert[1]}));
+  guide(m);
+}
+const ARROWS={straight:"M24 42V8M13 19 24 8 35 19","slight left":"M30 42V26L14 10M14 23V10H27","slight right":"M18 42V26L34 10M34 23V10H21",left:"M35 42V20H10M21 9 10 20 21 31",right:"M13 42V20H38M27 9 38 20 27 31",
+  "sharp left":"M34 42V10L12 30M12 16V30H26","sharp right":"M14 42V10L36 30M36 16V30H22",uturn:"M34 42V18A10 10 0 0 0 14 18V34M5 25 14 34 23 25",round:"M24 44V34M24 34A11 11 0 1 1 35 23M29 17 35 23 41 17",arrive:"M24 42S38 27 38 18A14 14 0 0 0 10 18C10 27 24 42 24 42ZM24 18V18.1"};
+const far=m=>m<950?max(0,Math.round(m/10)*10)+" 公尺":(m/1000).toFixed(m<9950?1:0)+" 公里";
+// As in index.html, which also has the buttons for the route
+function guide(m){
+  const n=trip&&m.nav;$("nav").hidden=!n;if(!n)return;
+  const[d,type,side,words]=n,[b,s,em]=$("nav").lastElementChild.children,round=/roundabout|rotary/.test(type);
+  $("nav").querySelector("path").setAttribute("d",type==="arrive"?ARROWS.arrive:round?ARROWS.round:ARROWS[side]||ARROWS.straight);b.textContent=far(d);s.textContent=words;
+  const hand=/left/.test(side)?"左":/right/.test(side)?"右":"",turns=["turn","end of road","continue"].includes(type)&&hand&&!/slight/.test(side);
+  const near=trip.assist>0&&type==="arrive"&&d<200&&d>-30,lost=trip.assist===2&&m.sees===0;
+  em.hidden=!(lost||trip.assist===2&&turns&&d<200||near);
+  em.textContent=lost?"模型現在看不到路線，請自己開":near?"要停請打右方向燈，自己靠邊":turns&&m.signal&&side.includes(m.signal)?`已自動打${hand}燈，請扶方向盤`:`要轉請打${hand}方向燈`;
+}
+let asked=0;
+async function config(){asked=performance.now();try{const c=await(await fetch("/config")).json();token=c.mapbox;trip=c.trip;drawRoute()}catch(e){}}
+function connect(){
+  if(source)source.close();geo=null;source=new EventSource("/feed?geo=1&camera=1");
+  source.addEventListener("geo",e=>{geo=JSON.parse(e.data)});
+  source.addEventListener("route",e=>{route=JSON.parse(e.data);config()});
+  source.addEventListener("roads",e=>{pending=JSON.parse(e.data)});
+  source.onmessage=e=>accept(JSON.parse(e.data));
+  source.onerror=()=>{if(source.readyState===2)setTimeout(connect,2000)};
+}
+
+// ---- Drawing ----
+const cam={yaw:0,pitch:17,dist:20,look:6},hand={yaw:0,pitch:0,zoom:1,at:-1e9},fingers=new Map();let nose=0,last=0;
+function draw(now){
+  requestAnimationFrame(draw);if(now-last<30)return;  // 30 a second is enough and keeps the phone cooler
+  const dt=min((now-last)/1000,.1),k=1-Math.exp(-dt/.12);last=now;
+  const stale=performance.now()-received>1500,on=state&&state.live&&!stale,cover=$("cover");cover.hidden=!!on;
+  if(performance.now()-asked>5000)config();
+  if(!on){cover.textContent=!state||stale?"連線中斷，重新連線中…":"等待車輛啟動"+(state.model?`\nParallax：${state.model}`:"");$("alert").hidden=true;if(!state||stale)$("nav").hidden=true;pathNow=railNow[0]=railNow[1]=place=pose=null;moveMap(k);return}
+  place=glide(place,geo&&local(geo),dt,k);pose=glide(pose,state.pose,dt,k);
+  const m=state,v=m.speed/(m.metric?3.6:2.237),blink=floor(now/380)%2;
+  nose=mix(nose,m.nose||0,k);ego.rotation.z=nose;ego.position.x=MIDDLE;
+  if(shell){const u=shell.material.uniforms;u.turn.value=nose*.8;u.roll.value=(u.roll.value+v*dt/.373)%(2*PI)}
+  lamps.set(m.lamps[0]?1:0,m.lamps[1]&&blink?1:0,m.lamps[2]&&blink?1:0);
+  roads.visible=!!pose&&pose[5]===roadsId;
+  if(roads.visible){const a=PI/2-pose[2];roads.rotation.z=-a;roads.position.set(-(pose[0]*cos(a)+pose[1]*sin(a))-BUMPER,pose[0]*sin(a)-pose[1]*cos(a)+pose[4],0)}
+  // The path; also where the road under our lane goes when the map has none
+  if(m.path&&m.path[0].length>1){
+    pathNow=follow(pathNow,even(m.path),k);const at=d=>d<0?pathNow[1][0]:look(pathNow,d),end=pathNow[0][23];
+    way.material.uniforms.c.value.set((opt.night?NIGHT:DAY)[m.engaged?"path":"idle"]);
+    lay(way,.4,max(end,.8),at,.92,-.92,f=>(m.engaged?.82:.4)*min(1,f*8+.25)*(1-ease((f-.45)/.55)));
+    lay(ground,-30,100,at,4.6,-4.6);
+  }else{way.visible=false;pathNow=null;lay(ground,-30,100,()=>0,4.6,-4.6)}
+  const sides=m.lines.filter(l=>l[0]===1);edges.forEach((e,i)=>{if(sides[i])lay(e,sides[i][1][0][0],sides[i][1][0].at(-1),d=>look(sides[i][1],d),.1,-.1);else e.visible=false});
+  // The lines of our lane as the car's own camera sees them. Gone means it does not see them
+  rails.forEach((r,i)=>{const l=m.camera&&m.camera.lines[i];if(l)railNow[i]=follow(railNow[i],l,k);railShow[i]=clamp(railShow[i]+(l?dt:-dt)*4,0,1);if(!l&&!railShow[i])railNow[i]=null;const c=railNow[i];
+    if(c){r.material.uniforms.c.value.copy(railInk);lay(r,c[0][0],c[0].at(-1),d=>look(c,d),.08,-.08,f=>railShow[i]*min(1,f*6)*(1-ease((f-.72)/.28)))}else r.visible=false});
+  for(const c of cars){
+    c.d+=(c.to[0]-c.d)*k*.8;c.lat+=(c.to[1]-c.lat)*k*.8;c.angle+=wrap(c.to[2]-c.angle)*k;
+    const g=c.mesh,half=g.userData.l/2;g.position.set(c.d+(c.d<-LEN/2?LEN-half:half),c.lat,0);g.rotation.z=c.angle+(c.on?PI:0);for(const b of g.paint)b.material=c.kind==="lead"?mats.lead:mats.car;
+  }
+  blind.forEach((b,i)=>{b.material.opacity=mix(b.material.opacity,m.blind[i]?.42:0,k)});
+  if(now-hand.at>8000&&!fingers.size){hand.yaw=hand.pitch=0;hand.zoom=1}
+  const e=1-Math.exp(-dt/.25),slow=mix(.82,1.12,ease(v/25));
+  cam.yaw=mix(cam.yaw,hand.yaw,e);cam.pitch=mix(cam.pitch,(opt.top?76:17)+hand.pitch,e);cam.dist=mix(cam.dist,(opt.top?44:20*slow)*hand.zoom,e);cam.look=mix(cam.look,opt.top?7:6,e);
+  const tall=innerHeight>innerWidth,p=clamp(cam.pitch,8,86)*RAD,dist=cam.dist*(tall?1.12:.95),tx=MIDDLE+cam.look*(abs(cam.yaw)>.6?.3:1),back=dist*cos(p);
+  eye.position.set(tx-cos(cam.yaw)*back,-sin(cam.yaw)*back,dist*sin(p));eye.lookAt(tx,0,0);gl.render(scene,eye);moveMap(e);
+}
+const railInk=new T.Color();
+function paint(){
+  const c=opt.night?NIGHT:DAY;document.documentElement.classList.toggle("night",opt.night);
+  for(const n in mats)mats[n].color.set(c[n]);railInk.set(c.line);gl.setClearColor(c.sky);scene.fog.color.set(c.sky);air.intensity=c.air;sun.intensity=c.sun;if(shell)shell.material.uniforms.dim.value=opt.night?.86:1;
+  [scene.fog.near,scene.fog.far]=opt.top?[90,210]:[55,150];$("top").className=opt.top?"on":"";$("split").className=opt.split?"on":"";$("dark").textContent=opt.night?"白天":"夜間";
+  if(ready)map.setConfigProperty("basemap","lightPreset",opt.night?"night":"day");
+}
+function resize(){
+  const w=innerWidth,h=innerHeight,tall=h>w,pane=$("pane"),show=!!token&&opt.split,mw=show?Math.round(w*(tall?.46:.45)):0;pane.hidden=!show;$("split").hidden=!token;
+  const inset=tall?parseFloat(getComputedStyle($("nav")).top)||14:0,top=tall?inset+92:0;
+  Object.assign(pane.style,{width:mw-(tall?10:0)+"px",right:tall?"10px":0,top:top+"px",height:h-top-(tall?72+(parseFloat(getComputedStyle($("deck")).bottom)||12)-12:0)+"px"});if(map)map.resize();
+  gl.setSize(w,h,false);eye.aspect=w/h;eye.fov=tall?56:40;eye.updateProjectionMatrix();
+  // The middle of the picture lies in the middle of what the map leaves free
+  eye.setViewOffset(w,h,mw/2,tall?-h*.02:h>560?h*.05:h*.09,w,h);
+}
+$("top").onclick=()=>{opt.top=!opt.top;keep();paint()};$("split").onclick=()=>{opt.split=!opt.split;keep();resize();paint()};$("dark").onclick=()=>{opt.night=!opt.night;paint()};
+$("in").onclick=()=>{opt.span=max(opt.span/1.5,120);keep()};$("out").onclick=()=>{opt.span=min(opt.span*1.5,3000);keep()};
+// One finger turns and tilts, two fingers zoom, let go and it comes back by itself
+const glass=$("c"),spread=()=>{const[a,b]=[...fingers.values()];return hypot(a[0]-b[0],a[1]-b[1])};
+glass.addEventListener("pointerdown",e=>{glass.setPointerCapture(e.pointerId);fingers.set(e.pointerId,[e.clientX,e.clientY])});
+glass.addEventListener("pointermove",e=>{const p=fingers.get(e.pointerId);if(!p)return;const was=fingers.size===2?spread():0,dx=e.clientX-p[0],dy=e.clientY-p[1];fingers.set(e.pointerId,[e.clientX,e.clientY]);
+  if(was)hand.zoom=clamp(hand.zoom*was/max(spread(),1),.45,3);else if(fingers.size===1){const base=opt.top?76:17;hand.yaw-=dx*.007;hand.pitch=clamp(hand.pitch+dy*.25,8-base,86-base)}hand.at=performance.now()});
+for(const t of["pointerup","pointercancel"])glass.addEventListener(t,e=>{fingers.delete(e.pointerId);hand.at=performance.now()});
+addEventListener("resize",resize);
+document.addEventListener("visibilitychange",()=>{if(document.hidden)source.close();else connect()});
+config().then(()=>{resize();paint();connect();if(token)openMap();requestAnimationFrame(draw)});
+}
+</script></body></html>

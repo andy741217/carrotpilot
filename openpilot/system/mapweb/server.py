@@ -10,6 +10,9 @@ The page can also choose a route. It asks Mapbox for one itself, and this server
 and how much openpilot does with it. selfdrive/navigation/navd.py follows it. In the mode that also turns, the Parallax model sees the route and
 follows it by itself. Other models turn only where the driver also uses the blinker.
 
+/tesla is another picture of the same drive, "視覺": the road in 3D at the left, the Mapbox map from above at the right. It takes the lines of our lane
+from the car's own camera (stock_camera.py), which is read only while a phone shows that page.
+
 The two buttons for the turn signals only make light (selfdrive/car/nav_signal.py): openpilot does not see them as the driver's blinker.
 """
 import importlib.util
@@ -28,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from openpilot.selfdrive.car.moving import STEER_TO_CURVE, turn_rate
+from openpilot.system.mapweb.stock_camera import StockCamera
 
 PORT = 8099
 RATE = 20.0
@@ -40,6 +44,8 @@ BRAKING = -0.7  # m/s^2: our brake lamps on the page, also when openpilot slows 
 SHOW_STATIONARY = False  # radar returns that never moved: guard rails, signs, parked cars
 RADAR_ERRORS = ("canError", "radarFault", "wrongConfig", "radarUnavailableTemporary")
 PAGE = Path(__file__).with_name("index.html")
+VISION_PAGE = Path(__file__).with_name("tesla.html")
+THREE_FILE = Path(__file__).with_name("three.min.js")  # three.js r128, MIT license
 TOKEN_FILE = Path("/data/ev6_mapbox_token")
 PLACES_FILE = Path("/data/ev6_places.json")  # where the driver often goes, kept on the C4 for every phone
 MAX_PLACES = 12
@@ -202,6 +208,8 @@ class Snapshot:
     self.steering = steering
     self.log = log
     self.steering_failed = False
+    self.camera = None  # the car's own camera, while a phone shows what it sees
+    self.camera_failed = False
     self.model_status = model_status
     self.long_only = long_only
     self.loader = tiles.RoadLoader(Path(map_root) / "offline", log)
@@ -319,6 +327,13 @@ class Snapshot:
     vehicles, returns = self.filter.update(points, leads, cs.vEgo, age("radarTracks"), now, turn)
     angles = self.headings.update(vehicles, cs.vEgo, turn, now, path)
     out["vehicles"] = [[round(v.d, 1), round(v.lat, 2), v.kind, int(v.oncoming), round(a, 3)] for v, a in zip(vehicles, angles, strict=True)]
+    if self.camera is not None:
+      try:
+        out["camera"] = {"lines": self.camera.lines(now, cs.vEgo), "scooters": self.camera.scooters(vehicles, now)}
+      except Exception as e:
+        if not self.camera_failed:
+          self.log(f"mapweb camera: {e!r}")
+        self.camera_failed = True
     out["returns"] = [rounded(r, 1) for r in returns] if SHOW_STATIONARY else []
 
     gps = fresh("gpsLocationSP")
@@ -358,6 +373,7 @@ class Feed:
     self.log = log
     self.condition = threading.Condition()
     self.clients = 0
+    self.watching = 0  # of them, those that show what the car's own camera sees
     self.sequence = 0
     self.state = b""
     self.roads = (0, b"")
@@ -365,17 +381,19 @@ class Feed:
     self.route = (0, b"")
     threading.Thread(target=self._run, daemon=True).start()
 
-  def join(self) -> bool:
+  def join(self, camera=False) -> bool:
     with self.condition:
       if self.clients >= MAX_CLIENTS:
         return False
       self.clients += 1
+      self.watching += camera
       self.condition.notify_all()
       return True
 
-  def leave(self):
+  def leave(self, camera=False):
     with self.condition:
       self.clients -= 1
+      self.watching -= camera
 
   def wait(self, sequence, timeout):
     with self.condition:
@@ -543,6 +561,10 @@ def make_handler(feed, trip):
         self._reply(403, "text/plain")
       elif self.path == "/":
         self._reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
+      elif self.path == "/tesla":
+        self._reply(200, "text/html; charset=utf-8", VISION_PAGE.read_bytes())
+      elif self.path == "/three.js":
+        self._reply(200, "text/javascript; charset=utf-8", THREE_FILE.read_bytes())
       elif self.path == "/config":
         self._reply(200, "application/json", dumps({"mapbox": mapbox_token(), "trip": trip.show(), "places": trip.places.show()}))
       elif self.path == "/car":
@@ -554,6 +576,8 @@ def make_handler(feed, trip):
         self._feed(False)
       elif self.path == "/feed?geo=1":
         self._feed(mapbox_token() is not None)
+      elif self.path == "/feed?geo=1&camera=1":
+        self._feed(mapbox_token() is not None, True)
       else:
         self._reply(404, "text/plain")
 
@@ -576,8 +600,8 @@ def make_handler(feed, trip):
       else:
         self._reply(200, "application/json", dumps(answer))
 
-    def _feed(self, with_geo):
-      if not feed.join():
+    def _feed(self, with_geo, camera=False):
+      if not feed.join(camera):
         self._reply(503, "text/plain", b"too many viewers")
         return
       try:
@@ -602,7 +626,7 @@ def make_handler(feed, trip):
       except OSError:  # the phone left
         pass
       finally:
-        feed.leave()
+        feed.leave(camera)
   return Handler
 
 
@@ -642,8 +666,28 @@ def main():
       return has_long_only and params.get_bool("ParallaxLongOnly")
     snapshot = Snapshot(Paths.mapd_root(), 1.52, params.get_bool("IsMetric"), cloudlog.warning, model_status, long_only, Steering(params))
 
+    camera, can = StockCamera(1.52), []
+
+    def look():
+      """All of `can`: one message in five has the lines. A socket is made once and kept, like the others"""
+      if not feed.watching:
+        snapshot.camera = None
+        return
+      if not can:
+        can.append(messaging.sub_sock("can"))
+      if snapshot.camera is None:  # what waited in the queue is old
+        messaging.drain_sock_raw(can[0])
+        snapshot.camera = camera
+      for raw in messaging.drain_sock_raw(can[0]):
+        camera.message(raw)
+
     def source():
       sm.update(0)
+      try:
+        look()
+      except Exception as e:  # the map goes on without it
+        cloudlog.warning(f"mapweb camera: {e!r}")
+        snapshot.camera = None
       return snapshot.update(sm, time.monotonic()), (snapshot.roads_id, snapshot.roads_json), snapshot.geo_json, (snapshot.route_id, snapshot.route_json)
     return source
 
