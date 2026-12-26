@@ -17,7 +17,8 @@ USEFUL = {  # address: (name, what it could give)
   0x2AF: ("方向盤手握偵測", "手有沒有放在方向盤上"),
   0x11A: ("遠光燈與碰撞輔助", "會車狀態、鏡頭與雷達融合狀態"),
 }
-LENGTHS = {0x1B5: 32, 0x2A4: 24, 0x1FA: 32, 0x2BA: 32}
+LENGTHS = {0x1B5: 20, 0x2A4: 8, 0x1FA: 20, 0x2BA: 32}  # bytes that the fields read here need, a car may send more or fewer than the DBC says
+LEAD_LENGTH = 28    # of 0x1B5, for the car ahead in it
 COLOURS = {0: "沒有", 1: "白", 2: "黃", 3: "藍"}
 # bits of 0x2A4 without a known meaning, those that fit into its 24 bytes: (start, length)
 UNKNOWN = ((80, 10), (96, 10), (112, 16), (128, 16), (144, 16), (160, 16), (176, 16))
@@ -34,6 +35,7 @@ STEP = 0.2          # s between two samples of the comparison
 GOOD = 2            # quality of a line from which on the camera calls it good
 SURE = 0.5          # probability of a line of the model
 ENOUGH = 100        # samples
+FEW = 20            # samples from which on numbers are shown, with their count
 CLEAR = 0.9         # correlation worth showing
 MIN_SPREAD = {"左線位置": 0.15, "右線位置": 0.15, "彎度": 0.0005}  # less change than this tells nothing
 
@@ -77,6 +79,9 @@ class StockCamera:
     self.sides = Counter()      # how many of them the radar has too, for both ways round of the angle
     self.pairs = {1: [], -1: []}  # (distance of the radar, width in m, distance code)
     self.matched = -1e9
+    self.bytes = {}             # address -> bytes of a frame
+    self.examples = {}          # address -> (what is in it, hex): the frame with the most in it
+    self.why = Counter()        # why a frame of the model was not compared
 
   def can(self, t, frames):
     for f in frames:
@@ -84,9 +89,16 @@ class StockCamera:
       if source >= 128 or address not in USEFUL:
         continue
       self.seen[address, source] += 1
-      if address not in LENGTHS or len(f.dat) != LENGTHS[address] or source != self.source(address):
+      if source != self.source(address):
+        continue
+      self.bytes[address] = len(f.dat)
+      if len(f.dat) < LENGTHS.get(address, 99):
+        self.examples.setdefault(address, (0, bytes(f.dat).hex()))
         continue
       raw = int.from_bytes(f.dat, "little")
+      full = len(vehicles(raw)) if address == 0x2BA else sum(x in (GOOD, 3) for x in (bits(raw, 24, 3), bits(raw, 96, 3))) if address == 0x1B5 else 0
+      if address not in self.examples or full > self.examples[address][0]:
+        self.examples[address] = full, bytes(f.dat).hex()
       self.last[address] = t, raw
       if address == 0x2A4:
         for side, kind, colour in (("left", 40, 48), ("right", 44, 52)):
@@ -106,7 +118,7 @@ class StockCamera:
 
   def fresh(self, address, t):
     stamp, raw = self.last.get(address, (-1e9, 0))
-    return raw if 0 <= t - stamp < FRESH else None
+    return raw if abs(t - stamp) < FRESH else None  # the log is not strictly in the order of time
 
   @property
   def limit(self):
@@ -118,11 +130,14 @@ class StockCamera:
       return
     self.sampled = t
     probs = list(m.laneLineProbs)
+    self.why["n"] += 1
     if len(probs) != 4 or speed < 5.0:
+      self.why["slow"] += len(probs) == 4
       return
     left, right = (float(m.laneLines[i].y[0]) for i in (1, 2))
     sure = min(probs[1], probs[2]) > SURE
     raw = self.fresh(0x1B5, t)
+    self.why["old"] += raw is None
     if raw is not None:
       seen = lanes(raw)
       good = min(seen[s]["quality"] for s in seen if s in ("left", "right")) >= GOOD and max(seen[s]["quality"] for s in ("left", "right")) < 4
@@ -138,7 +153,9 @@ class StockCamera:
 
   def radar(self, t, lead):
     raw = self.fresh(0x1B5, t)
-    if raw is None or not lead.present or not lead.radar or lead.dRel < 3 or (self.leads and 0 <= t - self.leads[-1][0] < STEP):
+    if raw is None or self.bytes[0x1B5] < LEAD_LENGTH or not lead.present or not lead.radar or lead.dRel < 3:
+      return
+    if self.leads and 0 <= t - self.leads[-1][0] < STEP:
       return
     seen = lanes(raw)
     if seen["leadId"] and 0 < seen["lead"] < 204:
@@ -170,7 +187,7 @@ class StockCamera:
   # ---- result ----
   def headlights(self):
     n = self.sides["n"]
-    if n < ENOUGH:
+    if n < FEW:
       return None
     sign = 1 if self.sides[1] >= self.sides[-1] else -1
     pairs = self.pairs[sign]
@@ -186,7 +203,7 @@ class StockCamera:
 
   def compare(self):
     import numpy as np
-    if len(self.samples) < ENOUGH:
+    if len(self.samples) < FEW:
       return None
     left, right, curvature, a, b, bend = np.array(self.samples, float).T
     def relation(x, y):
@@ -226,7 +243,7 @@ class StockCamera:
     messages = []
     for address, (name, gives) in USEFUL.items():
       sources = sorted((s for a, s in self.seen if a == address), key=lambda s: -self.seen[address, s])
-      messages.append({"id": f"0x{address:03X}", "name": name, "gives": gives, "bus": sources[0] if sources else None,
+      messages.append({"id": f"0x{address:03X}", "name": name, "gives": gives, "bus": sources[0] if sources else None, "bytes": self.bytes.get(address),
                        "frames": self.seen[address, sources[0]] if sources else 0})
     n = self.quality["n"]
     leads = sorted(abs(own - seen) for _, own, seen in self.leads)
@@ -234,10 +251,22 @@ class StockCamera:
     def shares(counter, names=None):
       every = sum(counter.values())
       return [[names.get(k, f"代碼 {k}") if names else f"代碼 {k}", round(100 * v / every)] for k, v in counter.most_common(3)] if every else []
-    return {"messages": messages,
+    n0, why = self.why["n"], None
+    if 0x1B5 not in self.bytes:
+      why = "這趟沒有 0x1B5"
+    elif self.bytes[0x1B5] < LENGTHS[0x1B5]:
+      why = f"0x1B5 只有 {self.bytes[0x1B5]} bytes，和公開資料不同，要重新解讀"
+    elif not n0:
+      why = "這趟沒有模型的完整紀錄"
+    elif not n:
+      why = f"沒有可比的時刻：{round(100 * self.why['slow'] / n0)}% 的時間低於 18 km/h"
+    elif len(self.samples) < FEW:
+      why = f"兩邊同時看清兩條線的時刻太少（{len(self.samples)} 次）"
+    return {"messages": messages, "why": why, "examples": [[f"0x{a:03X}", text] for a, (_, text) in sorted(self.examples.items()) if a in LENGTHS],
+            "sides": self.sides["n"], "most": max((k for k, v in self.vehicles.items() if v), default=0),
             "quality": {k: round(100 * self.quality[k] / n) for k in ("camera", "model", "both")} if n else None,
             "lanes": self.compare(),
-            "lead": {"samples": len(leads), "differ": round(leads[len(leads) // 2], 1)} if len(leads) >= ENOUGH else None,
+            "lead": {"samples": len(leads), "differ": round(leads[len(leads) // 2], 1)} if len(leads) >= FEW else None,
             "kinds": {s: shares(self.kinds[s]) for s in self.kinds}, "colours": {s: shares(self.colours[s], COLOURS) for s in self.colours},
             "headlights": self.headlights(),
             "guesses": self.guesses(), "vehicles": round(sum(k * v for k, v in self.vehicles.items()) / total, 1) if total else None}

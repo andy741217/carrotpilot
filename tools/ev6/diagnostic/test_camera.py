@@ -69,7 +69,27 @@ class TestCamera(unittest.TestCase):
     camera.can(1.0, [frame(0x2A4, pack(24, (48, 4, 2)), src=129), frame(0x1B5, b"short"), frame(0x1B5, lines(-2, 2), src=192)])
     report = camera.report()
     self.assertEqual((report["colours"]["left"], report["lanes"], report["quality"]), ([], None, None))
+    self.assertIn("只有 5 bytes", report["why"])
     self.assertEqual([m["frames"] for m in report["messages"] if m["id"] == "0x2A4"], [0])
+
+  def test_a_shorter_message_is_read_too(self):
+    camera = StockCamera()
+    for i in range(50):
+      camera.can(i * 0.25, [frame(0x1B5, lines(-1.7, 1.8)[:24])])
+      camera.model(i * 0.25 - 0.01, model(-1.75, 1.75), 20.0, 0.0)  # written after the CAN, but older
+      camera.radar(i * 0.25, Obj(present=True, radar=True, dRel=30.0))
+    report = camera.report()
+    self.assertEqual((report["lanes"]["samples"], report["lanes"]["widthCamera"], report["lead"], report["why"]), (50, 3.5, None, None))
+    self.assertEqual([m["bytes"] for m in report["messages"] if m["id"] == "0x1B5"], [24])
+    self.assertEqual(report["examples"][0], ["0x1B5", lines(-1.7, 1.8)[:24].hex()])
+
+  def test_it_says_why_there_is_nothing(self):
+    camera = StockCamera()
+    self.assertIn("沒有 0x1B5", camera.report()["why"])
+    camera.can(1.0, [frame(0x1B5, lines(-1.7, 1.8))])
+    self.assertIn("沒有模型", camera.report()["why"])
+    camera.model(1.0, model(-1.75, 1.75), 2.0, 0.0)
+    self.assertIn("100% 的時間低於 18", camera.report()["why"])
 
   def test_speed_limits(self):
     camera = StockCamera()

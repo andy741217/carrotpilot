@@ -233,18 +233,21 @@ if(p){
 }
 if(cam){
   const l=cam.lanes,q=cam.quality,mix=x=>x.map(([k,v])=>`${k} ${v}%`).join('、')||'—',lines=[];
+  if(cam.why)lines.push(['車道線還不能比對',cam.why]);
   if(q)lines.push(['兩條線都清楚：原車／模型',`${q.camera}%／${q.model}%`]);
-  if(l)lines.push(['車道寬：原車／模型',`${l.widthCamera}／${l.widthModel} m`],['車道中央位置一致程度',`${l.agree}（1 是完全一致）`],['扣掉安裝位置後的誤差',l.differ+' m'],['彎度和實際轉彎一致程度',l.bend]);
+  if(l)lines.push(['車道線比對次數',l.samples],['車道寬：原車／模型',`${l.widthCamera}／${l.widthModel} m`],['車道中央位置一致程度',`${l.agree}（1 是完全一致）`],['扣掉安裝位置後的誤差',l.differ+' m'],['彎度和實際轉彎一致程度',l.bend]);
   if(cam.lead)lines.push(['前車距離和雷達的誤差',cam.lead.differ+' m']);
   if(cam.colours.left.length)lines.push(['左線顏色',mix(cam.colours.left)],['右線顏色',mix(cam.colours.right)],['左線種類',mix(cam.kinds.left)],['右線種類',mix(cam.kinds.right)]);
-  if(cam.vehicles!=null)lines.push(['0x2BA 平均車輛數',cam.vehicles]);
+  if(cam.vehicles!=null)lines.push(['0x2BA 平均／最多車輛數',`${cam.vehicles}／${cam.most}`]);
+  if(cam.vehicles&&!cam.headlights)lines.push(['0x2BA 還不能和雷達比對',`可比的只有 ${cam.sides} 次（正前方的不算）`]);
   const h=cam.headlights;
-  if(h)lines.push(['0x2BA 的車，雷達也有',`${h.found}%（碰巧約 ${h.chance}%）`],['0x2BA 估計車寬',say(h.width,' m')],['窄（像機車）／寬（像大車）',`${h.narrow}%／${h.wide}%`],...(h.codes.length?[['0x2BA 距離代碼',h.codes.map(([k,v])=>`${k}≈${v} m`).join('、')]]:[]));
+  if(h)lines.push(['0x2BA 的車，雷達也有',`${h.found}%（碰巧約 ${h.chance}%，共 ${h.samples} 次）`],['0x2BA 估計車寬',say(h.width,' m')],['窄（像機車）／寬（像大車）',`${h.narrow}%／${h.wide}%`],...(h.codes.length?[['0x2BA 距離代碼',h.codes.map(([k,v])=>`${k}≈${v} m`).join('、')]]:[]));
   const limits=(t.limits||[]).filter(x=>x.limit);
   if(limits.length)lines.push(['讀到的速限',[...new Set(limits.map(x=>x.limit))].join('、')+' km/h']);
   for(const g of cam.guesses)lines.push([`0x2A4 未知位元 ${g.bits}`,`像${g.like}（相關 ${g.r}，每格 ${g.scale}）`]);
   if(lines.length)list('stock',lines);else el('stock').textContent='這趟沒有可以比對的原車鏡頭訊號。';
-  list('useful',cam.messages.map(x=>[`${x.id} ${x.name}：${x.gives}`,x.frames?'有，bus'+x.bus:'沒有']));
+  list('useful',cam.messages.map(x=>[`${x.id} ${x.name}：${x.gives}`,x.frames?`有，bus${x.bus}，${x.bytes} bytes`:'沒有']));
+  for(const[id,hex]of cam.examples||[]){const e=make('pre','',id+' '+hex);e.style.cssText='font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0';el('useful').append(e)}
 }
 list('device',[['C4 溫度 平均／最高',say(v.tempAverage)+'／'+say(v.temp,' °C')],['CPU 平均／單核最高',say(v.cpu)+'／'+say(v.core,'%')],['記憶體最高',say(v.memory,'%')],['剩餘空間最低',say(v.free,'%')],['平均耗電',say(v.power,' W')],['Chestnut 有接上',say(v.chestnut,'%')],['Chestnut 最高溫',say(v.chestnutTemp,' °C')],['Chestnut 最高耗電',say(v.chestnutPower,' W')]]);
 draw();
