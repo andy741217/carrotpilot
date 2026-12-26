@@ -1,4 +1,5 @@
 """Read-only, one-second summaries from recorded CAN events."""
+import re
 from collections import Counter, defaultdict
 
 NAV = {0x380, 0x4A3, 0x4B4, 0x4B5, 0x4B9, 0x4BA, 0x4BE, 0x4BF, 0x93, 0x94, 0x98, 0x99, 0x9A, 0x363}
@@ -14,6 +15,40 @@ class Diagnostics:
     self.last = {}
     self.nav = {}
     self.skipped = 0
+    self.firmware = {}
+    self.modes = set()
+    self.inventory = {}
+    self.controls = Counter()
+
+  def params(self, cp, stock):
+    # This fork's stock override takes priority over the requested configuration.
+    op = getattr(cp, "openpilotLongitudinalControl", None)
+    mode = "未知" if op is None else ("OP Long" if op else "Stock Long")
+    self.modes.add("原車控制（分支旗標）" if stock else mode)
+    for fw in getattr(cp, "carFw", ()):
+      raw = bytes(fw.fwVersion)
+      key = (str(fw.ecu), int(fw.address), int(getattr(fw, "subAddress", 0)), raw)
+      if key in self.firmware:
+        continue
+      readable = " ".join(x.decode("ascii") for x in re.findall(rb"[ -~]{3,}", raw))
+      parts = re.findall(r"(?<![A-Z0-9])[0-9][A-Z0-9]{4}-[A-Z0-9]{5}(?![A-Z0-9])", readable)
+      self.firmware[key] = dict(ecu=key[0], address=hex(key[1]), subAddress=key[2], text=readable,
+                                partCandidates=sorted(set(parts)), hex=raw.hex())
+
+  def control(self, cc):
+    self.controls["samples"] += 1
+    self.controls["lateral"] += int(cc.latActive)
+    self.controls["longitudinal"] += int(cc.longActive)
+
+  def inventory_report(self):
+    items = []
+    for (bus, addr), (first, last, prev, count, changes, gaps, longest, backwards) in sorted(self.inventory.items()):
+      hz = round((count - 1) * 1e9 / (last - first), 2) if last > first and not backwards else None
+      items.append(dict(src=bus, id=f"0x{addr:03X}", frames=count, changes=changes, hz=hz,
+                        gaps150ms=gaps, maxGapMs=round(longest / 1e6, 2) if count > 1 else None,
+                        outOfOrder=backwards))
+    return items
+
 
   def add(self, t, frames):
     if self.start is None:
@@ -23,12 +58,25 @@ class Diagnostics:
     row["can"] += len(frames)
     for f in frames:
       src, addr = f.src, f.address
+      # Keep only one payload per source/ID even for long drives.
+      key = (src, addr)
+      data = bytes(f.dat)
+      rec = self.inventory.get(key)
+      if rec is None:
+        self.inventory[key] = [t, t, data, 1, 0, 0, 0, 0]
+      else:
+        delta = t - rec[1]
+        rec[3] += 1
+        rec[4] += data != rec[2]
+        rec[5] += delta > 150_000_000
+        rec[6] = max(rec[6], delta)
+        rec[7] += delta < 0
+        rec[1], rec[2] = t, data
       if src >= 192:
         self.count["rejected"] += 1
         continue
       if addr in NAV and src in (0, 2):
         key = f"bus{src} / 0x{addr:03X}"
-        data = bytes(f.dat)
         info = self.nav.setdefault(key, {"frames": 0, "changes": 0, "nonzero": 0})
         info["changes"] += key in self.last and data != self.last[key]
         info["frames"] += 1
@@ -96,5 +144,7 @@ class Diagnostics:
     for side, *_ in FRONT:
       coverage[side + "_both"] = sum(bool(r["drv_" + side + "_hits"] and r["tx_" + side + "_hits"])
                                      for r in self.rows.values())
-    return dict(result=result, counts=dict(c), seconds=active, coverage=coverage, navigation=self.nav,
+    mode = next(iter(self.modes)) if len(self.modes) == 1 else ("混合" if self.modes else "未知")
+    return dict(version=2, mode=mode, modes=sorted(self.modes), controls=dict(self.controls),
+                firmware=list(self.firmware.values()), inventory=self.inventory_report(), result=result, counts=dict(c), seconds=active, coverage=coverage, navigation=self.nav,
                 skipped=self.skipped, timeline=rows)

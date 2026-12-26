@@ -118,11 +118,13 @@ class Stats:
         self.branches.append(event.initData.gitBranch)
       if kind == "carParams":
         self.stock = any(c.safetyParam & NAVI_INTERCEPT for c in event.carParams.safetyConfigs)
+        self.diagnostics.params(event.carParams, self.stock)
       if kind == "carState":
         self.top_speed = max(self.top_speed, event.carState.vEgo * 3.6)
         self.control["車速 80 以上"] += event.carState.vEgo * 3.6 > 80
         self.control["carState"] += 1
       elif kind == "carControl":
+        self.diagnostics.control(event.carControl)
         self.control["OP 巡航"] += event.carControl.enabled
         self.control["OP 轉向"] += event.carControl.latActive
         self.control["OP 加減速"] += event.carControl.longActive
@@ -297,7 +299,9 @@ def main():
       print("跳過", path, e, flush=True)
   print("\n".join(stats.report()))
   if "--drive" in sys.argv:
-    print("EV6_REPORT " + json.dumps(stats.diagnostics.report(), ensure_ascii=False))
+    report = stats.diagnostics.report()
+    report.update(drive=sys.argv[2], branches=stats.branches, segments=len(files))
+    print("EV6_REPORT " + json.dumps(report, ensure_ascii=False))
 
 
 if __name__ == "__main__":
