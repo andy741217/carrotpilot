@@ -42,7 +42,7 @@ class TestCamera(unittest.TestCase):
       camera.can(t, [frame(0x1B5, lines(sign * (seen - 1.75), sign * (seen + 1.75), 0.002 * math.sin(i / 30), lead=30.0)),
                      frame(0x2A4, pack(24, (40, 4, 2), (44, 4, 1), (48, 4, 2), (52, 4, 1), (80, 10, round((centre - 1.75) * 100) if unknown else 0)))])
       camera.model(t + 0.02, model(centre - 1.75, centre + 1.75), 20.0, 0.002 * math.sin(i / 30))
-      camera.radar(t + 0.03, Obj(present=True, radar=True, dRel=29.0))
+      camera.radar(t + 0.03, Obj(present=True, radar=True, dRel=29.0, yRel=0.0))
     return camera.report()
 
   def test_the_same_lane(self):
@@ -77,7 +77,7 @@ class TestCamera(unittest.TestCase):
     for i in range(50):
       camera.can(i * 0.25, [frame(0x1B5, lines(-1.7, 1.8)[:24])])
       camera.model(i * 0.25 - 0.01, model(-1.75, 1.75), 20.0, 0.0)  # written after the CAN, but older
-      camera.radar(i * 0.25, Obj(present=True, radar=True, dRel=30.0))
+      camera.radar(i * 0.25, Obj(present=True, radar=True, dRel=30.0, yRel=0.0))
     report = camera.report()
     self.assertEqual((report["lanes"]["samples"], report["lanes"]["widthCamera"], report["lead"], report["why"]), (50, 3.5, None, None))
     self.assertEqual([m["bytes"] for m in report["messages"] if m["id"] == "0x1B5"], [24])
@@ -127,6 +127,25 @@ class TestCamera(unittest.TestCase):
       self.assertEqual((report["vehicles"], seen["found"], seen["narrow"], seen["wide"]), (2.0, 100, 50, 0))
       self.assertEqual(seen["chance"], 0)
       self.assertEqual(seen["codes"], [[4, 18], [6, 28]])
+
+  def test_the_car_ahead_of_the_radar(self):
+    for sign in (1, -1):
+      camera = StockCamera()
+      for i in range(200):
+        t, away, aside = i * 0.25, 20 + i / 10, 3 * math.sin(i / 10)
+        angle, width = sign * math.degrees(math.atan2(-aside, away + 2)), 2 * math.degrees(math.atan(0.9 / (away + 2)))
+        camera.can(t, [frame(0x2BA, self.lights((angle, width, 9 if away < 30 else 7)))])
+        camera.radar(t + 0.01, Obj(present=True, radar=True, dRel=away, yRel=aside))
+      seen = camera.report()["ahead"]
+      self.assertEqual((seen["samples"], seen["agree"], seen["width"][1], [c[0] for c in seen["codes"]]), (200, float(sign), 1.8, [7, 9]))
+      self.assertLess(seen["differ"], 0.2)
+
+  def test_two_vehicles_are_not_the_car_ahead(self):
+    camera = StockCamera()
+    for i in range(100):
+      camera.can(i * 0.25, [frame(0x2BA, self.lights((3, 2, 1), (-3, 2, 1)))])
+      camera.radar(i * 0.25, Obj(present=True, radar=True, dRel=30.0, yRel=0.0))
+    self.assertEqual(camera.report()["ahead"], None)
 
   def test_vehicles_that_the_radar_does_not_have(self):
     camera = StockCamera()

@@ -79,6 +79,10 @@ class StockCamera:
     self.sides = Counter()      # how many of them the radar has too, for both ways round of the angle
     self.pairs = {1: [], -1: []}  # (distance of the radar, width in m, distance code)
     self.matched = -1e9
+    self.alone = []             # one vehicle in 0x2BA and a lead of the radar: (angle, that of the lead, distance, width in m, distance code)
+    self.alone_t = -1e9
+    self.times = {}             # address -> first and last time
+    self.lines = {side: Counter() for side in ("left", "right")}  # quality codes of 0x1B5
     self.bytes = {}             # address -> bytes of a frame
     self.examples = {}          # address -> (what is in it, hex): the frame with the most in it
     self.why = Counter()        # why a frame of the model was not compared
@@ -92,6 +96,7 @@ class StockCamera:
       if source != self.source(address):
         continue
       self.bytes[address] = len(f.dat)
+      self.times[address] = self.times.get(address, (t,))[0], t
       if len(f.dat) < LENGTHS.get(address, 99):
         self.examples.setdefault(address, (0, bytes(f.dat).hex()))
         continue
@@ -104,6 +109,9 @@ class StockCamera:
         for side, kind, colour in (("left", 40, 48), ("right", 44, 52)):
           self.kinds[side][bits(raw, kind, 4)] += 1
           self.colours[side][bits(raw, colour, 4)] += 1
+      elif address == 0x1B5:
+        self.lines["left"][bits(raw, 24, 3)] += 1
+        self.lines["right"][bits(raw, 96, 3)] += 1
       elif address == 0x1FA:
         limit, school = bits(raw, 33, 8), bits(raw, 154, 2) == 1
         limit = limit if 0 < limit < 253 else None
@@ -151,7 +159,21 @@ class StockCamera:
     if raw is not None and sure:
       self.raws.append((left, right, curvature, *(bits(raw, *place, True) for place in UNKNOWN)))
 
+  def follow(self, t, lead):
+    """One vehicle in 0x2BA while the radar follows one: is it the same? Nothing is chosen here, so chance cannot help"""
+    raw = self.fresh(0x2BA, t)
+    if raw is None or not lead.present or not lead.radar or not 5 < lead.dRel < 120 or 0 <= t - self.alone_t < STEP:
+      return
+    seen = vehicles(raw)
+    if len(seen) == 1:
+      self.alone_t = t
+      left, right, code = seen[0]
+      away = lead.dRel + CAMERA_BACK
+      self.alone.append(((left + right) / 2, math.degrees(math.atan2(-lead.yRel, away)), lead.dRel,
+                         2 * away * math.tan(math.radians(abs(right - left)) / 2), code))
+
   def radar(self, t, lead):
+    self.follow(t, lead)
     raw = self.fresh(0x1B5, t)
     if raw is None or self.bytes[0x1B5] < LEAD_LENGTH or not lead.present or not lead.radar or lead.dRel < 3:
       return
@@ -201,6 +223,23 @@ class StockCamera:
             "wide": share(sum(w > WIDE for w in widths)),
             "codes": [[code, round(sorted(d)[len(d) // 2])] for code, d in sorted(codes.items()) if len(d) >= 20]}
 
+  def ahead(self):
+    import numpy as np
+    if len(self.alone) < FEW:
+      return None
+    angle, bearing, away, width, code = np.array(self.alone, float).T
+    spread = np.std(angle) > 0.2 and np.std(bearing) > 0.2
+    out = {"samples": len(angle), "agree": round(float(np.corrcoef(angle, bearing)[0, 1]), 2) if spread else None,
+           "width": [round(float(w), 1) for w in np.percentile(width, (25, 50, 75))], "narrow": round(100 * float(np.mean(width < NARROW))),
+           "wide": round(100 * float(np.mean(width > WIDE))), "codes": []}
+    sign = -1 if out["agree"] is not None and out["agree"] < 0 else 1
+    out["differ"] = round(float(np.median(np.abs(sign * angle - bearing))), 1)
+    for k in sorted(set(code)):
+      d = away[code == k]
+      if len(d) >= 5:
+        out["codes"].append([int(k), *(round(float(x)) for x in np.percentile(d, (10, 90))), round(float(np.median(width[code == k])), 1)])
+    return out
+
   def compare(self):
     import numpy as np
     if len(self.samples) < FEW:
@@ -239,11 +278,16 @@ class StockCamera:
         out.append(best)
     return out
 
+  def rate(self, address, sources):
+    first, last = self.times.get(address, (0, 0))
+    return round((self.seen[address, sources[0]] - 1) / (last - first), 1) if last > first else None
+
   def report(self):
     messages = []
     for address, (name, gives) in USEFUL.items():
       sources = sorted((s for a, s in self.seen if a == address), key=lambda s: -self.seen[address, s])
       messages.append({"id": f"0x{address:03X}", "name": name, "gives": gives, "bus": sources[0] if sources else None, "bytes": self.bytes.get(address),
+                       "hz": self.rate(address, sources),
                        "frames": self.seen[address, sources[0]] if sources else 0})
     n = self.quality["n"]
     leads = sorted(abs(own - seen) for _, own, seen in self.leads)
@@ -268,5 +312,5 @@ class StockCamera:
             "lanes": self.compare(),
             "lead": {"samples": len(leads), "differ": round(leads[len(leads) // 2], 1)} if len(leads) >= FEW else None,
             "kinds": {s: shares(self.kinds[s]) for s in self.kinds}, "colours": {s: shares(self.colours[s], COLOURS) for s in self.colours},
-            "headlights": self.headlights(),
+            "headlights": self.headlights(), "ahead": self.ahead(), "quality1b5": {s: shares(self.lines[s]) for s in self.lines},
             "guesses": self.guesses(), "vehicles": round(sum(k * v for k, v in self.vehicles.items()) / total, 1) if total else None}
