@@ -55,6 +55,8 @@ MAPBOX_POLICY = "; ".join((
   "style-src 'self' 'unsafe-inline' https://api.mapbox.com/mapbox-gl-js/", "worker-src blob:", "img-src data: blob:",
   "connect-src 'self' https://api.mapbox.com https://events.mapbox.com", "frame-ancestors 'none'"))
 CAR_FILE = Path(__file__).with_name("ev6_car.bin")  # 3D model of our own car, credits in ev6_car.txt
+OTHER_CAR_FILE = Path("/data/ev6_other_car.bin")  # the driver's own model for the other cars on the vision page, not part of openpilot
+MAX_CAR = 1_500_000
 MAX_BODY = 4_000_000  # bytes, a route across the island has about a tenth of this
 SHORT_LINKS = ("maps.app.goo.gl", "goo.gl")
 
@@ -125,6 +127,29 @@ def clean_assist(data) -> int:
   if assist not in (0, 1, 2) or isinstance(assist, bool):
     raise ValueError("assist")
   return int(assist)
+
+
+def check_car(data):
+  """Raises unless this is a file like ev6_car.bin: a phone would draw nonsense, or nothing"""
+  if len(data) < 60 or data[:4] != b"CAR1":
+    raise ValueError("not a car")
+  vertices, indices = (int.from_bytes(data[i:i + 4], "little") for i in (4, 8))
+  size = 2 if vertices <= 65535 else 4
+  if not vertices or not indices or indices % 3 or len(data) != 60 + 16 * vertices + size * indices:
+    raise ValueError("size")
+  if max(memoryview(data[60 + 16 * vertices:]).cast("H" if size == 2 else "I")) >= vertices:
+    raise ValueError("index")
+
+
+def keep_car(data):
+  """Empty: back to the plain car"""
+  if not data:
+    OTHER_CAR_FILE.unlink(missing_ok=True)
+    return
+  check_car(data)
+  new = OTHER_CAR_FILE.with_suffix(".new")
+  new.write_bytes(data)
+  os.replace(new, OTHER_CAR_FILE)
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -567,9 +592,9 @@ def make_handler(feed, trip):
         self._reply(200, "text/javascript; charset=utf-8", THREE_FILE.read_bytes())
       elif self.path == "/config":
         self._reply(200, "application/json", dumps({"mapbox": mapbox_token(), "trip": trip.show(), "places": trip.places.show()}))
-      elif self.path == "/car":
+      elif self.path in ("/car", "/othercar"):
         try:
-          self._reply(200, "application/octet-stream", CAR_FILE.read_bytes())
+          self._reply(200, "application/octet-stream", (CAR_FILE if self.path == "/car" else OTHER_CAR_FILE).read_bytes())
         except OSError:
           self._reply(404, "text/plain")
       elif self.path == "/feed":
@@ -581,7 +606,26 @@ def make_handler(feed, trip):
       else:
         self._reply(404, "text/plain")
 
+    def _keep_car(self):
+      """Bytes from our own page only: another web site cannot send this type without asking first, which is never answered"""
+      host = self.headers.get("Host")
+      if not local_host(host) or self.headers.get("Origin") != f"http://{host}" or self.headers.get("Content-Type") != "application/octet-stream":
+        self._reply(403, "text/plain")
+        return
+      try:
+        size = int(self.headers.get("Content-Length") or 0)
+        if not 0 <= size <= MAX_CAR:
+          raise ValueError("size")
+        keep_car(self.rfile.read(size))
+      except (ValueError, OSError):
+        self._reply(400, "text/plain")
+        return
+      self._reply(200, "application/json", b"{}")
+
     def do_POST(self):
+      if self.path == "/othercar":
+        self._keep_car()
+        return
       # JSON from our own page only: another web site can neither set this type nor hide where it comes from
       host, origin = self.headers.get("Host"), self.headers.get("Origin")
       if not local_host(host) or origin != f"http://{host}" or self.headers.get("Content-Type") != "application/json" or not mapbox_token():

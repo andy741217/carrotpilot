@@ -362,6 +362,23 @@ class TestServer(unittest.TestCase):
     with mock.patch.object(server, "CAR_FILE", self.token):
       self.assertEqual(self.get("/car").status, 404)
 
+  def test_a_model_for_the_other_cars(self):
+    car = Path(self.token.parent) / "other.bin"
+    good = b"CAR1" + (3).to_bytes(4, "little") + (3).to_bytes(4, "little") + bytes(48) + bytes(48) + b"\0\0\1\0\2\0"
+    raw = {"Content-Type": "application/octet-stream"}
+    with mock.patch.object(server, "OTHER_CAR_FILE", car):
+      self.assertEqual(self.get("/othercar").status, 404)
+      for bad in (b"glTF" + good[4:], good[:-1], good[:-2] + b"\3\0", good + b"\0\0", b"CAR1"):
+        self.assertEqual(self.post("/othercar", bad, **raw).status, 400)
+      for headers in (raw | {"Origin": "http://example.com"}, {}, raw | {"Host": "example.com", "Origin": "http://example.com"}):
+        self.assertEqual(self.post("/othercar", good, **headers).status, 403)
+      self.assertFalse(car.exists())
+      self.assertEqual(self.post("/othercar", good, **raw).status, 200)
+      self.assertEqual(self.get("/othercar").read(), good)
+      self.assertEqual(self.post("/othercar", b"", **raw).status, 200)  # empty: the plain one again
+      self.assertEqual(self.get("/othercar").status, 404)
+    server.check_car(server.CAR_FILE.read_bytes())
+
   def test_mapbox_only_with_a_public_token(self):
     good = "pk." + "a1B-_." * 8
     for text, token in ((None, None), ("", None), ("sk." + "a" * 60, None), (good + '"<', None), (good + "\n", good)):
