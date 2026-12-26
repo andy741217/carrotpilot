@@ -76,6 +76,7 @@ html,body{margin:0;height:100%;background:#0e1115;overflow:hidden;color:#fff;fon
 #sheet{left:auto;top:0;width:min(50vw,420px);max-height:none;margin:0;border-radius:18px 0 0 18px;padding-left:16px}
 .ways{margin-bottom:10px}#sheet .seg button{height:44px}#say{margin:8px 2px}
 }
+.embed :is(#full,#hud,#notes,#go,#diag){display:none}
 [hidden]{display:none!important}
 </style></head><body>
 <div id="map"></div><canvas id="c"></canvas><div id="touch"></div>
@@ -444,6 +445,7 @@ async function openMapbox(token){
       filter:["match",["get","congestion"],["moderate","heavy","severe"],true,false],
       paint:{"line-width":["interpolate",["linear"],["zoom"],14,3,19,9],"line-opacity":.75,"line-emissive-strength":1,"line-offset":["interpolate",["linear"],["zoom"],14,1,19,5],
         "line-color":["match",["get","congestion"],"moderate","#ffb83c","heavy","#f0643c","#c8281e"]}});
+    showPlan();
   });
   map.on("error",e=>{
     const code=e.error&&e.error.status;
@@ -458,6 +460,7 @@ async function start(){
   try{const c=await(await fetch("/config")).json();token=c.mapbox;trip=c.trip;places=c.places||[];TOKEN=token}catch(e){}
   mapbox=!!token;document.body.className=mapbox?"mapbox":"";
   resize();connect();loadCar();$("go").hidden=!mapbox||!!trip;
+  if(EMBED){openPlan();await openMapbox(token);for(let i=0;i<50&&!geo;i++)await new Promise(r=>setTimeout(r,100));if(plan&&!plan.routes&&plan.lon===undefined)lookAt([here()]);return}
   if(mapbox)openMapbox(token);
 }
 
@@ -467,6 +470,8 @@ const EXPLAIN=["只在手機顯示路線，車子照平常開。","轉彎、圓�
 const ARROWS={straight:"M24 42V8M13 19 24 8 35 19","slight left":"M30 42V26L14 10M14 23V10H27","slight right":"M18 42V26L34 10M34 23V10H21",
   left:"M35 42V20H10M21 9 10 20 21 31",right:"M13 42V20H38M27 9 38 20 27 31","sharp left":"M34 42V10L12 30M12 16V30H26","sharp right":"M14 42V10L36 30M36 16V30H22",
   uturn:"M34 42V18A10 10 0 0 0 14 18V34M5 25 14 34 23 25",round:"M24 44V34M24 34A11 11 0 1 1 35 23M29 17 35 23 41 17",arrive:"M24 42S38 27 38 18A14 14 0 0 0 10 18C10 27 24 42 24 42ZM24 18V18.1"};
+// The vision page opens this page in a frame to choose a destination: only the planning, then back
+const EMBED=parent!==window&&location.hash==="#plan";document.documentElement.classList.toggle("embed",EMBED);
 let TOKEN=null,trip=null,route=[],plan=null,typing=0,mode=0;
 try{mode=+localStorage.getItem("mode")||0;if(!MODES[mode])mode=0}catch(e){}
 const far=m=>m<950?Math.max(0,Math.round(m/10)*10)+" 公尺":(m/1000).toFixed(m<9950?1:0)+" 公里";
@@ -517,7 +522,7 @@ $("stop").onclick=async()=>{try{setTrip((await post("/stop",{})).trip)}catch(e){
 $("go").onclick=()=>openPlan();
 
 function say(words,bad){const s=$("say");if(s){s.textContent=words;s.className=bad?"bad":""}}
-function closePlan(){plan=null;$("sheet").hidden=true;$("touch").hidden=false;$("views").hidden=false;showPlan();setTrip(trip)}
+function closePlan(){if(EMBED){parent.planned(trip);return}plan=null;$("sheet").hidden=true;$("touch").hidden=false;$("views").hidden=false;showPlan();setTrip(trip)}
 function head(title,back){return el("h2",{},title,el("button",{className:"x",textContent:back?"返回":"關閉",onclick:back||closePlan}))}
 let places=[];
 function saved(){try{return JSON.parse(localStorage.getItem("places"))||[]}catch(e){return[]}}

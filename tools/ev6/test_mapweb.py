@@ -349,6 +349,7 @@ class TestServer(unittest.TestCase):
   def test_vision_page(self):
     page = self.get("/tesla").read().decode()
     self.assertIn('src="/three.js"', page)
+    self.assertIn('src:"/#plan"', page)
     self.assertIn('id="full"', page)  # full screen is lost on the way from the other page
     self.assertIn(b"SPDX-License-Identifier: MIT", self.get("/three.js").read()[:200])
     self.assertIn('id="vision"', self.get("/").read().decode())
@@ -414,6 +415,8 @@ class TestServer(unittest.TestCase):
         self.token.write_text(text)
       self.assertEqual(json.loads(self.get("/config").read())["mapbox"], token)
       self.assertEqual("api.mapbox.com" in self.get("/").getheader("Content-Security-Policy"), token is not None)
+      frames = "'none'" if token is None else "'self'"  # the vision page has the planning in a frame, no other web site may
+      self.assertIn(f"frame-ancestors {frames}", self.get("/").getheader("Content-Security-Policy"))
 
   def test_position_is_sent_only_for_mapbox(self):
     def first_lines(path):

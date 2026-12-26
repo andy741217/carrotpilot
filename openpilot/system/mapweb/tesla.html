@@ -28,7 +28,13 @@ body{background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,"PingFang
 button{font:inherit;font-size:15px;color:var(--ink);border:0;background:none;min-height:44px;border-radius:12px;padding:0 13px;-webkit-tap-highlight-color:transparent;touch-action:manipulation;white-space:nowrap}
 #deck button{background:var(--card)}#deck .on{background:var(--ink);color:var(--bg);font-weight:600}
 #model{position:fixed;left:calc(12px + env(safe-area-inset-left));bottom:calc(66px + env(safe-area-inset-bottom));width:min(300px,86vw);background:var(--card);border-radius:16px;padding:10px;display:grid;gap:6px;z-index:3;box-shadow:0 2px 12px #0004}#model button{border:1px solid #8886}#credit div{margin:4px;font-size:13px;line-height:1.4;color:var(--dim)}#credit b{color:var(--ink)}#model p{margin:2px 4px;font-size:14px;color:var(--dim)}
-#alert{position:fixed;left:50%;bottom:calc(72px + env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:88%;background:#b3261e;color:#fff;border-radius:12px;padding:10px 18px;text-align:center;font-weight:700;font-size:20px;z-index:4;pointer-events:none}#alert small{display:block;font-weight:500;font-size:15px}
+#go{position:fixed;left:calc(12px + env(safe-area-inset-left));bottom:calc(66px + env(safe-area-inset-bottom));background:var(--card);font-weight:600;border-radius:22px;padding:0 18px;z-index:2;font-variant-numeric:tabular-nums}#go.new{background:#2f7bf6;color:#fff}
+#trip{position:fixed;left:calc(12px + env(safe-area-inset-left));bottom:calc(118px + env(safe-area-inset-bottom));width:min(310px,calc(100vw - 24px));background:var(--card);border-radius:16px;padding:12px;z-index:3;box-shadow:0 2px 12px #0004}
+#trip b,#trip span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#trip span{color:var(--dim);font-size:14px}
+#seg{display:flex;border:1px solid #8886;border-radius:12px;overflow:hidden;margin:10px 0}#seg button{flex:1 1 auto;padding:0 6px;border-radius:0}#seg .on{background:#2f7bf6;color:#fff;font-weight:600}
+#stop{width:100%;border:1px solid #8886;color:#b3261e;font-weight:600}.night #stop{color:#ff8a80}
+#planner{position:fixed;inset:0;z-index:9;background:#12171d;padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}#planner iframe{display:block;width:100%;height:100%;border:0}
+#alert{position:fixed;left:50%;bottom:calc(120px + env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:88%;background:#b3261e;color:#fff;border-radius:12px;padding:10px 18px;text-align:center;font-weight:700;font-size:20px;z-index:4;pointer-events:none}#alert small{display:block;font-weight:500;font-size:15px}
 #cover{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;white-space:pre-line;background:var(--bg);font-size:21px;text-align:center;padding:24px;z-index:1}
 @media(orientation:portrait){#pane{border-radius:16px;box-shadow:0 1px 8px #0003}}
 #full svg{width:22px;height:22px;display:block;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
@@ -41,6 +47,8 @@ button{font:inherit;font-size:15px;color:var(--ink);border:0;background:none;min
 <div id="nav" hidden><svg viewBox="0 0 48 48"><path/></svg><div><b></b><span></span><em hidden></em></div></div>
 <div id="cover">連線中…</div><div id="alert" hidden></div>
 <div id="deck"><button id="back">原地圖</button><button id="top">俯視</button><button id="split" hidden>地圖</button><button id="dark">夜間</button><button id="style">車款</button><button id="full" aria-label="全螢幕"><svg viewBox="0 0 24 24"><path d="M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15"/></svg></button></div>
+<button id="go" hidden></button><div id="trip" hidden><b></b><span></span><div id="seg"><button>只顯示</button><button>減速</button><button>減速＋轉彎</button></div><button id="stop">結束導航</button></div>
+<div id="planner" hidden></div>
 <div id="model" hidden><button>用原本的車</button><button>選車款檔案</button><input type="file" hidden><p>別的車在畫面上的樣子，檔案存在 C4。</p><div id="credit"></div></div>
 <script src="/three.js"></script>
 <script>
@@ -238,12 +246,32 @@ function accept(m){
   $("set").textContent=m.live&&m.set!=null?"設定 "+m.set:"";$("set").className=m.engaged?"on":"";
   $("notes").replaceChildren(...m.notes.filter(n=>!token||!n.startsWith("MAP ")).map(n=>Object.assign(document.createElement("div"),{textContent:n})));
   const a=$("alert");a.hidden=!m.alert;if(m.alert)a.replaceChildren(m.alert[0],Object.assign(document.createElement("small"),{textContent:m.alert[1]}));
-  guide(m);
+  tour(m);guide(m);
 }
 const ARROWS={straight:"M24 42V8M13 19 24 8 35 19","slight left":"M30 42V26L14 10M14 23V10H27","slight right":"M18 42V26L34 10M34 23V10H21",left:"M35 42V20H10M21 9 10 20 21 31",right:"M13 42V20H38M27 9 38 20 27 31",
   "sharp left":"M34 42V10L12 30M12 16V30H26","sharp right":"M14 42V10L36 30M36 16V30H22",uturn:"M34 42V18A10 10 0 0 0 14 18V34M5 25 14 34 23 25",round:"M24 44V34M24 34A11 11 0 1 1 35 23M29 17 35 23 41 17",arrive:"M24 42S38 27 38 18A14 14 0 0 0 10 18C10 27 24 42 24 42ZM24 18V18.1"};
 const far=m=>m<950?max(0,Math.round(m/10)*10)+" 公尺":(m/1000).toFixed(m<9950?1:0)+" 公里";
-// As in index.html, which also has the buttons for the route
+const long=s=>{const m=max(1,Math.round(s/60));return m<60?m+" 分鐘":floor(m/60)+" 小時 "+m%60+" 分"};
+// The route: choosing one is done by index.html in a frame, so that there is one search and one planning
+function tour(m){
+  const n=trip&&m.nav,on=!!token&&m.live;$("go").hidden=!on;if(!on||!trip)$("trip").hidden=true;$("go").className=trip?"":"new";
+  if(!trip){$("go").textContent="導航";return}
+  const eta=n&&new Date(Date.now()+n[5]*1000),at=n&&`${eta.getHours()}:${String(eta.getMinutes()).padStart(2,"0")} 到`;
+  $("go").textContent=n?`${long(n[5])}・${at}`:"等待路線";
+  const[name,rest]=$("trip").children;name.textContent=trip.name;rest.textContent=n?`${far(n[4])}・${long(n[5])}・${at}`:"C4 正在對準位置";
+  [...$("seg").children].forEach((b,i)=>{b.className=i===trip.assist?"on":""});
+}
+async function change(path,data){
+  try{const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});if(!r.ok)throw Error(r.status);trip=(await r.json()).trip;drawRoute();if(state){tour(state);guide(state)}}
+  catch(e){$("trip").children[1].textContent="送不到 C4，請確認連線"}
+}
+$("go").onclick=()=>{
+  $("model").hidden=true;if(trip){$("trip").hidden=!$("trip").hidden;return}
+  $("planner").replaceChildren(Object.assign(document.createElement("iframe"),{src:"/#plan",title:"選目的地"}));$("planner").hidden=false;source.close();
+};
+window.planned=t=>{$("planner").replaceChildren();$("planner").hidden=true;trip=t;connect();config()};
+[...$("seg").children].forEach((b,i)=>{b.onclick=()=>change("/assist",{assist:i})});$("stop").onclick=()=>change("/stop",{});
+// As in index.html
 function guide(m){
   const n=trip&&m.nav;$("nav").hidden=!n;if(!n)return;
   const[d,type,side,words]=n,[b,s,em]=$("nav").lastElementChild.children,round=/roundabout|rotary/.test(type);
@@ -271,7 +299,7 @@ function draw(now){
   const dt=min((now-last)/1000,.1),k=1-Math.exp(-dt/.12);last=now;
   const stale=performance.now()-received>1500,on=state&&state.live&&!stale,cover=$("cover");cover.hidden=!!on;
   if(performance.now()-asked>5000)config();
-  if(!on){cover.textContent=!state||stale?"連線中斷，重新連線中…":"等待車輛啟動"+(state.model?`\nParallax：${state.model}`:"");$("alert").hidden=true;if(!state||stale)$("nav").hidden=true;pathNow=railNow[0]=railNow[1]=place=pose=null;moveMap(k);return}
+  if(!on){cover.textContent=!state||stale?"連線中斷，重新連線中…":"等待車輛啟動"+(state.model?`\nParallax：${state.model}`:"");$("alert").hidden=$("go").hidden=$("trip").hidden=true;if(!state||stale)$("nav").hidden=true;pathNow=railNow[0]=railNow[1]=place=pose=null;moveMap(k);return}
   place=glide(place,geo&&local(geo),dt,k);pose=glide(pose,state.pose,dt,k);
   const m=state,v=m.speed/(m.metric?3.6:2.237),blink=floor(now/380)%2;
   nose=mix(nose,m.nose||0,k);ego.rotation.z=nose;ego.position.x=MIDDLE;
@@ -321,7 +349,7 @@ function resize(){
 $("top").onclick=()=>{opt.top=!opt.top;keep();paint()};$("split").onclick=()=>{opt.split=!opt.split;keep();resize();paint()};$("dark").onclick=()=>{opt.night=!opt.night;paint()};
 $("in").onclick=()=>{opt.span=max(opt.span/1.5,120);keep()};$("out").onclick=()=>{opt.span=min(opt.span*1.5,3000);keep()};
 // Another model for the other cars
-$("model").firstElementChild.hidden=true;$("style").onclick=()=>{$("model").hidden=!$("model").hidden};
+$("model").firstElementChild.hidden=true;$("style").onclick=()=>{$("trip").hidden=true;$("model").hidden=!$("model").hidden};
 async function send(body){
   const say=$("model").querySelector("p");say.textContent="傳送中…";
   try{const r=await fetch("/othercar",{method:"POST",headers:{"Content-Type":"application/octet-stream"},body});if(!r.ok)throw Error(r.status);location.reload()}
@@ -335,7 +363,7 @@ glass.addEventListener("pointermove",e=>{const p=fingers.get(e.pointerId);if(!p)
   if(was)hand.zoom=clamp(hand.zoom*was/max(spread(),1),.45,3);else if(fingers.size===1){const base=opt.top?76:17;hand.yaw-=dx*.007;hand.pitch=clamp(hand.pitch+dy*.25,8-base,86-base)}hand.at=performance.now()});
 for(const t of["pointerup","pointercancel"])glass.addEventListener(t,e=>{fingers.delete(e.pointerId);hand.at=performance.now()});
 addEventListener("resize",resize);
-document.addEventListener("visibilitychange",()=>{if(document.hidden)source.close();else connect()});
+document.addEventListener("visibilitychange",()=>{if(document.hidden)source.close();else if($("planner").hidden)connect()});
 config().then(()=>{resize();paint();connect();if(token)openMap();requestAnimationFrame(draw)});
 }
 </script></body></html>

@@ -53,7 +53,8 @@ POLICY = "default-src 'self' 'unsafe-inline'; img-src data:; frame-ancestors 'no
 MAPBOX_POLICY = "; ".join((
   "default-src 'none'", "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://api.mapbox.com/mapbox-gl-js/",
   "style-src 'self' 'unsafe-inline' https://api.mapbox.com/mapbox-gl-js/", "worker-src blob:", "img-src data: blob:",
-  "connect-src 'self' https://api.mapbox.com https://events.mapbox.com", "frame-ancestors 'none'"))
+  "connect-src 'self' https://api.mapbox.com https://events.mapbox.com",
+  "frame-src 'self'", "frame-ancestors 'self'"))  # the vision page shows the planning of the other page in a frame
 CAR_FILE = Path(__file__).with_name("ev6_car.bin")  # 3D model of our own car, credits in ev6_car.txt
 OTHER_CAR_FILE = Path("/data/ev6_other_car.bin")  # the driver's own models for the other vehicles on the vision page, not part of openpilot
 MAX_CAR = 1_500_000
