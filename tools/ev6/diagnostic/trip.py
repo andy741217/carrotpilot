@@ -262,6 +262,9 @@ class Trip:
       if lead.present:
         row["lead"] = lead.dRel
 
+  def on_radarTracks(self, t, r):
+    self.camera.tracks(t, r.points)
+
   def on_drivingModelData(self, t, m):
     state = str(m.meta.laneChangeState)
     if state == "laneChangeStarting" and self.lane_change != state:

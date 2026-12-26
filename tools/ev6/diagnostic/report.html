@@ -237,7 +237,9 @@ if(cam){
   if(l)lines.push(['車道寬：原車／模型',`${l.widthCamera}／${l.widthModel} m`],['車道中央位置一致程度',`${l.agree}（1 是完全一致）`],['扣掉安裝位置後的誤差',l.differ+' m'],['彎度和實際轉彎一致程度',l.bend]);
   if(cam.lead)lines.push(['前車距離和雷達的誤差',cam.lead.differ+' m']);
   if(cam.colours.left.length)lines.push(['左線顏色',mix(cam.colours.left)],['右線顏色',mix(cam.colours.right)],['左線種類',mix(cam.kinds.left)],['右線種類',mix(cam.kinds.right)]);
-  if(cam.vehicles!=null)lines.push(['頭燈訊號平均車輛數',cam.vehicles]);
+  if(cam.vehicles!=null)lines.push(['0x2BA 平均車輛數',cam.vehicles]);
+  const h=cam.headlights;
+  if(h)lines.push(['0x2BA 的車，雷達也有',`${h.found}%（碰巧約 ${h.chance}%）`],['0x2BA 估計車寬',say(h.width,' m')],['窄（像機車）／寬（像大車）',`${h.narrow}%／${h.wide}%`],...(h.codes.length?[['0x2BA 距離代碼',h.codes.map(([k,v])=>`${k}≈${v} m`).join('、')]]:[]));
   const limits=(t.limits||[]).filter(x=>x.limit);
   if(limits.length)lines.push(['讀到的速限',[...new Set(limits.map(x=>x.limit))].join('、')+' km/h']);
   for(const g of cam.guesses)lines.push([`0x2A4 未知位元 ${g.bits}`,`像${g.like}（相關 ${g.r}，每格 ${g.scale}）`]);

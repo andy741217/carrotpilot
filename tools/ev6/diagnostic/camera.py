@@ -4,7 +4,8 @@ Layouts: commaai/opendbc 96c175e hyundai_canfd.dbc (0x1B5, 0x1FA, 0x2BA) and thi
 was checked on an EV6 before: the comparison with the model is that check. Only frames that were received count, our own ones (source 128 and
 up) do not.
 """
-from collections import Counter
+import math
+from collections import Counter, defaultdict
 
 USEFUL = {  # address: (name, what it could give)
   0x1B5: ("原車鏡頭車道線", "左右線的位置、角度、彎度，還有前車距離"),
@@ -20,6 +21,14 @@ LENGTHS = {0x1B5: 32, 0x2A4: 24, 0x1FA: 32, 0x2BA: 32}
 COLOURS = {0: "沒有", 1: "白", 2: "黃", 3: "藍"}
 # bits of 0x2A4 without a known meaning, those that fit into its 24 bytes: (start, length)
 UNKNOWN = ((80, 10), (96, 10), (112, 16), (128, 16), (144, 16), (160, 16), (176, 16))
+# 0x2BA, ten vehicles for the headlights: start of the 9 bits of the left and right edge (0.1 degrees, -25), start of the 4 bits of the distance code
+VEHICLES = ((32, 41, 59), (50, 64, 219), (73, 82, 223), (91, 100, 227), (109, 118, 231), (128, 137, 235), (146, 155, 239), (164, 173, 243),
+            (182, 192, 247), (201, 210, 251))
+NO_ANGLE = 501      # from here on the codes are "not used", "default" and "error"
+MATCH = 1.5         # degrees between a vehicle of 0x2BA and one of the radar
+ASIDE = 2.0         # degrees from straight ahead, nearer the sides cannot be told apart
+CAMERA_BACK = 2.0   # m from the front bumper to the camera, about
+NARROW, WIDE = 1.2, 2.2  # m, a scooter is narrower and a truck wider
 FRESH = 0.15        # s between the camera and the model
 STEP = 0.2          # s between two samples of the comparison
 GOOD = 2            # quality of a line from which on the camera calls it good
@@ -44,6 +53,16 @@ def lanes(raw):
   return out
 
 
+def vehicles(raw):
+  """0x2BA: (left edge, right edge, distance code) of every vehicle in it, degrees with the sign of the car"""
+  out = []
+  for a, b, code in VEHICLES:
+    left, right = bits(raw, a, 9), bits(raw, b, 9)
+    if left < NO_ANGLE and right < NO_ANGLE and left != right:
+      out.append((left * 0.1 - 25, right * 0.1 - 25, bits(raw, code, 4)))
+  return out
+
+
 class StockCamera:
   def __init__(self):
     self.seen = Counter()       # (address, source) -> frames
@@ -55,6 +74,9 @@ class StockCamera:
     self.sampled = -1e9
     self.limits = []            # (t, km/h, school zone)
     self.vehicles = Counter()
+    self.sides = Counter()      # how many of them the radar has too, for both ways round of the angle
+    self.pairs = {1: [], -1: []}  # (distance of the radar, width in m, distance code)
+    self.matched = -1e9
 
   def can(self, t, frames):
     for f in frames:
@@ -76,7 +98,7 @@ class StockCamera:
         if not self.limits or self.limits[-1][1:] != (limit, school):
           self.limits.append((t, limit, school))
       elif address == 0x2BA:
-        self.vehicles[bits(raw, 26, 4)] += 1
+        self.vehicles[len(vehicles(raw))] += 1
 
   def source(self, address):
     """The bus with the most frames: a gateway may repeat a message on another one"""
@@ -122,7 +144,46 @@ class StockCamera:
     if seen["leadId"] and 0 < seen["lead"] < 204:
       self.leads.append((t, lead.dRel, seen["lead"]))
 
+  def tracks(self, t, points):
+    """points: those of the radar, y left. Is there one where 0x2BA has a vehicle? The wrong way round of the angle shows what chance gives"""
+    if 0 <= t - self.matched < STEP:
+      return
+    raw = self.fresh(0x2BA, t)
+    if raw is None:
+      return
+    self.matched = t
+    radar = [(math.degrees(math.atan2(-p.yRel, p.dRel + CAMERA_BACK)), p.dRel) for p in points if p.measured and 5 < p.dRel < 120]
+    for left, right, code in vehicles(raw):
+      middle = (left + right) / 2
+      if radar and abs(middle) > ASIDE:
+        self.sides["n"] += 1
+      for sign in (1, -1):
+        near = [d for angle, d in radar if abs(angle - sign * middle) < MATCH]
+        if not near:
+          continue
+        if abs(middle) > ASIDE:
+          self.sides[sign] += 1
+        if max(near) - min(near) < 3:  # one vehicle, not two behind each other
+          d = min(near)
+          self.pairs[sign].append((d, 2 * (d + CAMERA_BACK) * math.tan(math.radians(abs(right - left)) / 2), code))
+
   # ---- result ----
+  def headlights(self):
+    n = self.sides["n"]
+    if n < ENOUGH:
+      return None
+    sign = 1 if self.sides[1] >= self.sides[-1] else -1
+    pairs = self.pairs[sign]
+    widths, codes = sorted(w for _, w, _ in pairs), defaultdict(list)
+    for d, _, code in pairs:
+      codes[code].append(d)
+    def share(count):
+      return round(100 * count / len(widths)) if widths else 0
+    return {"samples": n, "found": round(100 * self.sides[sign] / n), "chance": round(100 * self.sides[-sign] / n),
+            "width": round(widths[len(widths) // 2], 1) if widths else None, "narrow": share(sum(w < NARROW for w in widths)),
+            "wide": share(sum(w > WIDE for w in widths)),
+            "codes": [[code, round(sorted(d)[len(d) // 2])] for code, d in sorted(codes.items()) if len(d) >= 20]}
+
   def compare(self):
     import numpy as np
     if len(self.samples) < ENOUGH:
@@ -178,4 +239,5 @@ class StockCamera:
             "lanes": self.compare(),
             "lead": {"samples": len(leads), "differ": round(leads[len(leads) // 2], 1)} if len(leads) >= ENOUGH else None,
             "kinds": {s: shares(self.kinds[s]) for s in self.kinds}, "colours": {s: shares(self.colours[s], COLOURS) for s in self.colours},
+            "headlights": self.headlights(),
             "guesses": self.guesses(), "vehicles": round(sum(k * v for k, v in self.vehicles.items()) / total, 1) if total else None}

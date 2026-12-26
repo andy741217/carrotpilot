@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace as Obj
 
-from camera import StockCamera, bits, lanes
+from camera import VEHICLES, StockCamera, bits, lanes, vehicles
 
 DBC = Path(__file__).resolve().parents[3] / "opendbc_repo/opendbc/dbc/hyundai_canfd_generated_carrot.dbc"
 
@@ -77,6 +77,44 @@ class TestCamera(unittest.TestCase):
       camera.can(t, [frame(0x1FA, pack(32, (33, 8, value)))])
     self.assertEqual([x[1] for x in camera.limits], [None, 50, None, 110])
 
+  @staticmethod
+  def lights(*seen):
+    """seen: (middle in degrees, width in degrees, code). Empty places have the default angle"""
+    fields = []
+    for i, (a, b, code) in enumerate(VEHICLES):
+      left, right, c = (seen[i][0] - seen[i][1] / 2, seen[i][0] + seen[i][1] / 2, seen[i][2]) if i < len(seen) else (26.0, 26.0, 0)
+      fields += [(a, 9, round((left + 25) * 10)), (b, 9, round((right + 25) * 10)), (code, 4, c)]
+    return pack(32, *fields)
+
+  def test_vehicles_of_the_headlights(self):
+    self.assertEqual(vehicles(int.from_bytes(self.lights(), "little")), [])
+    found = vehicles(int.from_bytes(self.lights((-5, 2, 3), (4, 1, 9)), "little"))
+    self.assertEqual([[round(x, 1) for x in v] for v in found], [[-6.0, -4.0, 3], [3.5, 4.5, 9]])
+    self.assertEqual(len(vehicles(int.from_bytes(self.lights(*[(i - 5, 1, i) for i in range(10)]), "little"))), 10)
+
+  def test_the_radar_has_them_too(self):
+    for sign in (1, -1):
+      camera = StockCamera()
+      for i in range(200):
+        t = i * 0.25
+        # a car 1.8 m wide, 28 m ahead and 3.5 m to the left, and a scooter 0.7 m wide at 18 m, 1 m to the right
+        angle = [math.degrees(math.atan2(x, d + 2)) for x, d in ((-3.5, 28), (1.0, 18))]
+        width = [2 * math.degrees(math.atan(w / 2 / (d + 2))) for w, d in ((1.8, 28), (0.7, 18))]
+        camera.can(t, [frame(0x2BA, self.lights((sign * angle[0], width[0], 6), (sign * angle[1], width[1], 4)))])
+        camera.tracks(t + 0.01, [Obj(measured=True, dRel=28.0, yRel=3.5), Obj(measured=True, dRel=18.0, yRel=-1.0)])
+      report = camera.report()
+      seen = report["headlights"]
+      self.assertEqual((report["vehicles"], seen["found"], seen["narrow"], seen["wide"]), (2.0, 100, 50, 0))
+      self.assertEqual(seen["chance"], 0)
+      self.assertEqual(seen["codes"], [[4, 18], [6, 28]])
+
+  def test_vehicles_that_the_radar_does_not_have(self):
+    camera = StockCamera()
+    for i in range(200):
+      camera.can(i * 0.25, [frame(0x2BA, self.lights((10, 2, 1)))])
+      camera.tracks(i * 0.25 + 0.01, [Obj(measured=True, dRel=50.0, yRel=0.0)])
+    self.assertEqual((camera.report()["headlights"]["found"], camera.report()["headlights"]["width"]), (0, None))
+
   def test_an_old_message_is_not_compared(self):
     camera = StockCamera()
     camera.can(1.0, [frame(0x1B5, lines(-1.7, 1.7))])
@@ -94,6 +132,10 @@ class TestCamera(unittest.TestCase):
         self.assertAlmostEqual(lanes(raw)[side][key], scale, msg=name)
         self.assertEqual(sum(v != 0 for s in ("left", "right") for v in lanes(raw)[s].values()), 1)
         self.assertEqual(bits(raw << size, start, size), 0)
+    block = re.search(r"^BO_ 698 .*?^$", DBC.read_text(errors="replace"), re.M | re.S).group()
+    starts = {name: (int(a), int(b)) for name, a, b in re.findall(r"SG_ IFSref_Veh(\w+)Val : (\d+)\|(\d+)@1", block)}
+    for i, place in enumerate(VEHICLES, 1):
+      self.assertEqual([starts[f"{name}{i}"] for name in ("LftAngl", "RtAngl", "Dst")], [(place[0], 9), (place[1], 9), (place[2], 4)])
     self.assertAlmostEqual(lanes(1 << places["LEAD_DISTANCE"][0])["lead"], places["LEAD_DISTANCE"][2])
 
 
