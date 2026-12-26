@@ -1,14 +1,9 @@
 # EV6 離線診斷 V2
 
-來自分支 ev6-diagnostic (6dc6f7b4)，隨 openpilot 一起安裝。不會自動啟動，也不參與駕駛。
+來自分支 ev6-diagnostic (6dc6f7b4)，隨 openpilot 一起安裝，不參與駕駛。
 
-停妥並切換到 Offroad，透過 SSH 執行：
-
-```bash
-bash /data/openpilot/tools/ev6/diagnostic/start.sh
-```
-
-保留 SSH 連線，手機開啟 http://<C4-IP>:8100/hda 。選取行程，每趟最多分析最後 15 段。可下載 JSON 或 CSV，也可在瀏覽器比較之前的 JSON。Ctrl+C 結束。
+熄火時由 manager 自動啟動，車輛發動即結束。手機開啟平常的地圖頁 http://<C4-IP>:8099 ，按「行程診斷」，或直接開 http://<C4-IP>:8100/hda 。
+選取行程，每趟最多分析最後 15 段。可下載 JSON 或 CSV，也可在瀏覽器比較之前的 JSON。
 網頁未設登入，僅在可信任的私人網路使用。
 
 只讀取已保存的 rlog 和 IsOffroad。離開停車狀態即停止分析。沒有 CAN 發送、故障碼清除或控制模式切換功能。

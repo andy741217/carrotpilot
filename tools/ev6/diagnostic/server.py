@@ -1,5 +1,6 @@
 """Independent off-road viewer. No CAN sockets or writes to Params."""
 import html
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -82,10 +83,28 @@ class Viewer:
     return page
 
 
+def local_host(header):
+  """Only an IP or a local name, like system/mapweb: other web sites cannot read the page through DNS."""
+  host = (header or "").rsplit(":", 1)[0].strip("[]").lower()
+  if host == "localhost" or host.endswith(".local"):
+    return True
+  try:
+    ipaddress.ip_address(host)
+    return True
+  except ValueError:
+    return False
+
+
 class Handler(BaseHTTPRequestHandler):
   timeout = 2
 
+  def log_message(self, *args):
+    pass
+
   def do_GET(self):
+    if not local_host(self.headers.get("Host")):
+      self.send_error(403)
+      return
     url = urlsplit(self.path)
     if url.path not in ("/", "/hda"):
       self.send_error(404)
@@ -99,18 +118,35 @@ class Handler(BaseHTTPRequestHandler):
     self.wfile.write(body)
 
 
-if __name__ == "__main__":
-  from openpilot.common.params import Params
-  viewer = Viewer(Params())
-  with HTTPServer(("", 8100), Handler) as server:
+def serve(viewer, port=8100):
+  with HTTPServer(("", port), Handler) as server:
     server.viewer = viewer
     server.timeout = 0.5
-    print("EV6 診斷 http://<C4 IP>:8100/hda · Ctrl+C 結束")
-    try:
-      while True:
+    print(f"EV6 診斷 http://<C4 IP>:{port}/hda", flush=True)
+    while True:
+      try:
         viewer.tick()
-        server.handle_request()
-    except KeyboardInterrupt:
-      pass
-    finally:
-      viewer.stop()
+      except Exception as e:  # one drive that cannot be shown does not end the page
+        viewer.body = "<p>分析失敗：" + html.escape(repr(e)) + "</p>"
+      server.handle_request()
+
+
+def main():
+  from openpilot.common.params import Params
+  os.nice(10)
+  viewer = Viewer(Params())
+  try:
+    while True:  # the manager does not start it again by itself
+      try:
+        serve(viewer)
+      except OSError as e:
+        print("EV6 診斷：埠 8100 無法使用，可能已經在執行，10 秒後再試", e, flush=True)
+        time.sleep(10)
+  except KeyboardInterrupt:
+    pass
+  finally:
+    viewer.stop()
+
+
+if __name__ == "__main__":
+  main()

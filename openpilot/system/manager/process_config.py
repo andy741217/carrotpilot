@@ -93,6 +93,9 @@ def route(started: bool, params: Params, CP: car.CarParams) -> bool:
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
 
+def ev6_diagnostic(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return not started and not PC
+
 def ev6_servo_learning(started: bool, params: Params, CP: car.CarParams) -> bool:
   try:
     # with the car off only for a moment, to start over
@@ -221,6 +224,8 @@ procs += [
   PythonProcess("mapd_manager", "openpilot.sunnypilot.mapd.mapd_manager", always_run),
 
   PythonProcess("mapweb", "openpilot.system.mapweb.server", always_run),
+  # reports of the last drives on port 8100, only while the car is off
+  NativeProcess("ev6_diagnostic", "tools/ev6/diagnostic", ["./start.sh"], ev6_diagnostic),
   PythonProcess("gps_fuser", "openpilot.sunnypilot.selfdrive.locationd.gps_fuser", only_onroad),
 ]
 

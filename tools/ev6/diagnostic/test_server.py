@@ -34,3 +34,9 @@ class TestViewer(unittest.TestCase):
       viewer.tick()
       job.kill.assert_called_once()
       self.assertFalse(viewer.body)
+
+  def test_only_local_names(self):
+    for host in ("192.168.1.108:8100", "comma.local:8100", "localhost", "[fe80::1]:8100"):
+      self.assertTrue(server.local_host(host), host)
+    for host in ("evil.example:8100", "", None, "192.168.1.108.evil.example"):
+      self.assertFalse(server.local_host(host), host)
