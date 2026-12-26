@@ -62,6 +62,12 @@ class Viewer:
       finally:
         self.stop()
 
+  def progress(self):
+    # pread leaves the place alone where the analysis goes on writing
+    lines = os.pread(self.file.fileno(), 100_000, 0).decode(errors="replace").splitlines()
+    done = [line for line in lines if line.startswith("讀完")]
+    return html.escape(done[-1] + " 段") if done else "開始讀取，較長的行程要等幾分鐘"
+
   def page(self, name):
     self.tick()
     if not self.offroad():
@@ -73,7 +79,7 @@ class Viewer:
       self.process = subprocess.Popen([sys.executable, str(ROOT / "nav_check.py"), "--drive", name],
                                       stdout=self.file, stderr=subprocess.STDOUT)
     if self.process:
-      return HEAD + '<meta http-equiv="refresh" content="3;url=/hda"><p>分析中… ' + html.escape(self.name) + '</p>'
+      return HEAD + '<meta http-equiv="refresh" content="3;url=/hda"><p>分析中… ' + html.escape(self.name) + '</p><p>' + self.progress() + '</p>'
     page = HEAD + html.escape(self.name) + self.body + "<h2>選擇行程</h2>"
     if not found:
       page += "找不到歷史 rlog。"

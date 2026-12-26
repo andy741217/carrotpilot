@@ -12,6 +12,7 @@ import sys
 from collections import Counter, defaultdict
 
 from diagnostics import Diagnostics
+from trip import Trip
 
 ROOT = "/data/media/0/realdata"
 MAX_SEGMENTS = 15  # of one drive, the last ones
@@ -270,6 +271,27 @@ def drives(root=ROOT):
   return {name: [p for _, p in sorted(found[name])] for name in newest}
 
 
+def small_logs(full):
+  """The small logs of the segments before the last ones: enough for the summary of the drive, without CAN."""
+  found = []
+  for path in full:
+    folder = os.path.dirname(path)
+    found.append(next((p for ext in ("zst", "bz2") if os.path.isfile(p := f"{folder}/qlog.{ext}")), None))
+  return found
+
+
+def both(events, trip):
+  for event in events:
+    try:
+      trip.feed(event)
+      trip.turn(event)
+    except Exception as e:  # one odd message does not end the report
+      trip.count["odd"] += 1
+      if trip.count["odd"] == 1:
+        print("摘要略過一筆", repr(e), flush=True)
+    yield event
+
+
 def pick(args):
   if args and args[0] == "--drive":
     return drives().get(args[1], [])[-MAX_SEGMENTS:]
@@ -287,10 +309,24 @@ def main():
   files = pick(sys.argv[1:])
   if not files:
     sys.exit("找不到 rlog")
-  stats = Stats()
+  stats, trip = Stats(), Trip()
+  if "--drive" in sys.argv:
+    for path in small_logs(drives().get(sys.argv[2], [])[:-MAX_SEGMENTS]):
+      trip.begin(False)
+      try:
+        for _ in both(LogReader(path) if path else (), trip):
+          pass
+        trip.missing += path is None
+      except Exception as e:
+        trip.missing += 1
+        print("跳過", path, e, flush=True)
   for i, path in enumerate(files):
     try:
-      stats.add_file(LogReader(path))
+      trip.begin(True)
+      try:
+        stats.add_file(both(LogReader(path), trip))
+      finally:
+        trip.finish()
       print(f"讀完 {i + 1}/{len(files)}", flush=True)
     except Exception as e:
       stats.diagnostics.skipped += 1
@@ -299,6 +335,10 @@ def main():
   if "--drive" in sys.argv:
     report = stats.diagnostics.report()
     report.update(drive=sys.argv[2], branches=stats.branches, segments=len(files))
+    try:
+      report["trip"] = trip.report()
+    except Exception as e:  # the CAN part is still worth showing
+      print("行程摘要失敗", repr(e), flush=True)
     print("EV6_REPORT " + json.dumps(report, ensure_ascii=False))
 
 

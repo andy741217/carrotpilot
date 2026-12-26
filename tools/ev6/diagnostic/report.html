@@ -1,3 +1,32 @@
+<section id="trip" hidden>
+<style>
+#trip{line-height:1.5}#trip h2{font-size:18px;margin:26px 0 8px;color:#69e4c5}#trip small{color:#b3c9cf;display:block}
+#trip .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(98px,1fr));gap:8px}
+#trip .tiles div{background:#162e37;border-radius:12px;padding:10px;font-size:13px;color:#b3c9cf}#trip .tiles b{display:block;font-size:20px;color:#fff;font-variant-numeric:tabular-nums}
+#points p,#happened button{border-left:4px solid #4d6b74;background:#162e37;border-radius:8px;margin:6px 0;padding:9px 12px}
+#trip .l0{border-color:#46d670!important}#trip .l2{border-color:#ffb83c!important}#trip .l3{border-color:#ff5f57!important;background:#3a1d20!important}
+#happened button{display:block;width:100%;text-align:left;color:inherit;font:inherit;border-width:0 0 0 4px;cursor:pointer}
+#kinds{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}#kinds button{font:inherit;font-size:14px;min-height:40px;padding:0 13px;border-radius:20px;border:1px solid #3d5a63;background:none;color:#cfe}
+#kinds button.on{background:#22685f;color:#fff}
+#trip canvas{width:100%;height:190px;display:block;background:#10222a;border-radius:12px}#trip input{width:100%;accent-color:#64e6cd;height:36px}
+#legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:#b3c9cf;margin:6px 0}#legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px}
+#trip table{width:100%;border-collapse:collapse;font-size:15px}#trip td{padding:7px 2px;border-bottom:1px solid #29434c}#trip td+td{text-align:right;font-variant-numeric:tabular-nums}
+#ev6box>summary{padding:14px;background:#162e37;border-radius:10px;margin-top:26px}
+</style>
+<small id="tripinfo"></small>
+<h2>重點</h2><div id="points"></div>
+<h2>行程</h2><div class="tiles" id="tiles"></div>
+<h2>整趟車速</h2>
+<div id="legend"><span><i style="background:#2f8f6b"></i>轉向＋加減速</span><span><i style="background:#3977b8"></i>只有轉向</span><span><i style="background:#a07b2c"></i>只有加減速</span><span><i style="background:#33464d"></i>你自己開</span><span><i style="background:#ff5f57"></i>嚴重事件</span></div>
+<canvas id="speeds"></canvas><input id="when" type="range" min="0" value="0" aria-label="行程時間"><div id="now"></div>
+<h2>發生了什麼</h2><div id="kinds"></div><div id="happened"></div>
+<h2>大彎</h2><small>方向盤超過 40 度、而且主要由 OP 在轉的彎。只看有完整紀錄的部分。</small><div id="bends"></div>
+<h2>跟車</h2><div id="follow"></div>
+<h2>Parallax 模型</h2><div id="model"></div>
+<h2>C4 與 Chestnut</h2><div id="device"></div>
+<small>門檻只用來挑出值得看的地方，不代表車輛極限。修正方向來自方向盤扭力，打方向燈前後不列入。不含任何位置資料。</small>
+</section>
+<details id="ev6box"><summary>原廠 ADAS 與 CAN 訊號（進階）</summary>
 <section id="ev6">
 <style>
 #ev6{background:#15252b;border-radius:16px;padding:16px;color:#e7f2f2;line-height:1.55}
@@ -36,7 +65,7 @@
 <details><summary>導航接收紀錄</summary><div id="navRows"></div>
 <small>內容變化可能來自計數器，無法證明地圖匹配成功。</small></details>
 <button id="csv">匯出 CSV</button><button id="json">匯出 JSON</button>
-</section>
+</section></details>
 <script type="application/json" id="ev6data">__REPORT__</script>
 <script>
 (()=>{
@@ -60,7 +89,8 @@ function brief(report){
     'SCC 巡航':pct(total('cruise'),total('scc')),'DRV 筆數':report.counts.drv||0,
     'DRV 左前':report.counts.drv_left||0,'DRV 右前':report.counts.drv_right||0,
     'C4 左前':report.counts.tx_left||0,'C4 右前':report.counts.tx_right||0,
-    '拒絕筆數':report.counts.rejected||0,'韌體紀錄':report.firmware?.length||'未知'
+    '拒絕筆數':report.counts.rejected||0,
+    '里程 km':report.trip?.km,'OP 退出':report.trip?.counts['退出'],'方向盤修正':report.trip?.counts['修正'],'急煞':report.trip?.counts['急煞'],'少掉的畫面':report.trip?.model.lost,'C4 最高溫':report.trip?.device.temp,'韌體紀錄':report.firmware?.length||'未知'
   }};
 }
 const current=brief(d);
@@ -143,5 +173,57 @@ el('csv').onclick=()=>{
   const keys=[...new Set(rows.flatMap(Object.keys))];
   save('csv','\ufeff'+[keys.join(','),...rows.map(r=>keys.map(k=>r[k]??'').join(','))].join('\r\n'),'text/csv');
 };
+})();
+</script>
+<script>
+(()=>{
+const el=id=>document.getElementById(id),d=JSON.parse(el('ev6data').textContent),t=d.trip;
+if(!t){el('ev6box').open=true;return}
+el('trip').hidden=false;
+const make=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
+const say=(v,unit='')=>v==null?'—':v+unit;
+const list=(id,lines)=>{const table=make('table');for(const[a,b]of lines){const r=table.insertRow();r.insertCell().textContent=a;r.insertCell().textContent=b}el(id).replaceChildren(table)};
+const clock=s=>Math.floor(s/60)+':'+String(s%60).padStart(2,'0');
+const g=t.segments;
+el('tripinfo').textContent=[t.clock&&'開始 '+t.clock,t.versions.join('、'),`完整紀錄 ${g.full} 段`+(g.short?`，較早的 ${g.short} 段用精簡紀錄`:'')+(g.missing?`，缺 ${g.missing} 段`:'')].filter(Boolean).join(' · ');
+for(const p of t.highlights)el('points').append(make('p','l'+p.level,p.text));
+const n=t.counts;
+for(const[v,k]of[[say(t.km,' km'),'里程'],[say(t.minutes,' 分'),'時間'],[say(t.average),'行進均速 km/h'],[say(t.top),'最高 km/h'],[say(t.lateral,'%'),'OP 轉向'],[say(t.longitudinal,'%'),'OP 加減速'],[n['退出'],'OP 退出'],[n['修正'],'方向盤修正'],[n['接手'],'踩電門'],[n['急煞'],'急煞'],[n['變換車道'],'OP 變換車道'],[n['警告'],'警告']]){
+  const box=make('div');box.append(make('b','',v),k);el('tiles').append(box)}
+// speed over the whole drive, the colour says who had the car
+const rows=t.timeline,at=new Map(rows.map(r=>[r.s,r])),end=rows.length?rows[rows.length-1].s:0,canvas=el('speeds'),c=canvas.getContext('2d'),when=el('when');
+const colours=['#33464d','#3977b8','#a07b2c','#2f8f6b'],top=Math.max(40,...rows.map(r=>r.kmh))*1.1;
+when.max=end;
+function draw(){
+  const k=window.devicePixelRatio||1,w=canvas.clientWidth,h=190;if(!w)return;
+  canvas.width=w*k;canvas.height=h*k;c.setTransform(k,0,0,k,0,0);
+  const x=s=>s/(end+1)*w,y=v=>h-14-v/top*(h-30);
+  for(const r of rows){c.fillStyle=colours[r.mode||0];c.fillRect(x(r.s),y(r.kmh),Math.max(1,w/(end+1)+.5),h-14-y(r.kmh)+2)}
+  c.font='12px sans-serif';c.textAlign='left';
+  for(let v=0;v<top;v+=top>90?40:20){c.fillStyle='#ffffff22';c.fillRect(0,y(v),w,1);c.fillStyle='#b3c9cf';if(v)c.fillText(v,3,y(v)-3)}
+  for(const e of t.events)if(e.level>1){c.fillStyle=e.level>2?'#ff5f57':'#ffb83c';c.beginPath();c.arc(x(e.second),7,e.level>2?5:3,0,7);c.fill()}
+  c.fillStyle='#fff';c.fillRect(x(+when.value),0,2,h);
+  const r=at.get(+when.value);
+  el('now').textContent=clock(+when.value)+' · '+(r?[Math.round(r.kmh)+' km/h',['你自己開','OP 轉向','OP 加減速','OP 轉向＋加減速'][r.mode||0],'方向盤 '+Math.round(r.angle)+'°',r.lead!=null&&'前車 '+Math.round(r.lead)+' m'].filter(Boolean).join(' · '):'沒有紀錄');
+}
+when.oninput=draw;addEventListener('resize',draw);
+canvas.onclick=e=>{when.value=Math.round(e.offsetX/canvas.clientWidth*end);draw()};
+let kind='';
+const kinds=[...new Set(t.events.map(e=>e.kind))];
+function events(){
+  el('kinds').replaceChildren(...['',...kinds].map(k=>{const b=make('button',k===kind?'on':'',(k||'全部')+' '+t.events.filter(e=>!k||e.kind===k).length);b.onclick=()=>{kind=k;events()};return b}));
+  const shown=t.events.filter(e=>!kind||e.kind===kind);
+  el('happened').replaceChildren(...shown.map(e=>{const b=make('button','l'+e.level);b.append(make('small','',[e.clock||clock(e.second),e.kind,e.kmh+' km/h'].join(' · ')),e.text);b.onclick=()=>{when.value=e.second;draw();canvas.scrollIntoView({behavior:'smooth',block:'center'})};return b}));
+  if(!shown.length)el('happened').textContent='沒有特別的事件。';
+  if(t.eventsLeftOut)el('happened').append(make('small','',`另有 ${t.eventsLeftOut} 件較輕微的沒有列出。`));
+}
+events();
+if(t.turns.length)list('bends',t.turns.map(b=>[`${b.clock||clock(b.second)} 往${b.side} ${b.angle}° · ${b.kmh} km/h`,(b.good?'✓ ':'')+b.verdict]));else el('bends').textContent='沒有由 OP 轉的大彎。';
+const f=t.follow,m=t.model,v=t.device;
+list('follow',[['跟車時間（超過 29 km/h）',say(f.minutes,' 分')],['平均車距',say(f.average,' 秒')],['最近車距',say(f.least,' 秒')],['車距不到 0.8 秒',say(f.close,'%')],['很快接近前車',n['跟車']+' 次']]);
+const heads=Object.entries(m.heads).map(([k,x])=>k+(m.frames&&Object.keys(m.heads).length>1?` ${(100*x/m.frames).toFixed(0)}%`:'')).join('、');
+list('model',[['模型',heads||'沒有完整紀錄'],['用 Big 模型（Chestnut）',say(m.big,'%')],['模型有看到導航路線',say(m.nav,'%')],['車道置中輔助',say(m.assist,'%')],['運算時間 平均／最長',say(m.average)+'／'+say(m.longest,' ms')],['超過 50 ms',say(m.slow,'%')],['少掉的畫面',m.frames?`${m.lost}／${m.frames+m.lost}`:'—']]);
+list('device',[['C4 溫度 平均／最高',say(v.tempAverage)+'／'+say(v.temp,' °C')],['CPU 平均／單核最高',say(v.cpu)+'／'+say(v.core,'%')],['記憶體最高',say(v.memory,'%')],['剩餘空間最低',say(v.free,'%')],['平均耗電',say(v.power,' W')],['Chestnut 有接上',say(v.chestnut,'%')],['Chestnut 最高溫',say(v.chestnutTemp,' °C')],['Chestnut 最高耗電',say(v.chestnutPower,' W')]]);
+draw();
 })();
 </script>
