@@ -4,7 +4,8 @@ scooters or as wide as a truck or bus (0x2BA).
 Only reads CAN, and only for a picture on a phone. Nothing that drives the car uses it.
 Layouts: commaai/opendbc 96c175e hyundai_canfd.dbc. Checked with two drives of an EV6 at night (town, motorway) against openpilot's model, the radar
 and the pictures of the C4: the lines agree up to about 40 m in town and 60 m at 105 km/h, and the three narrow vehicles were scooters.
-Never checked: by day, during a lane change, trucks and buses: neither drive had one, so LARGE is only their usual width.
+By day (one minute in town, 2026-12-26 15:28) the lines are just as good, but 0x2BA is empty: it is made for the headlights. vehicle_types.py is for that.
+Never checked: a lane change, trucks and buses: no drive had one, so LARGE is only their usual width.
 """
 import math
 

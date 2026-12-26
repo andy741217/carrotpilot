@@ -32,6 +32,7 @@ from pathlib import Path
 
 from openpilot.selfdrive.car.moving import STEER_TO_CURVE, turn_rate
 from openpilot.system.mapweb.stock_camera import StockCamera
+from openpilot.system.mapweb.vehicle_types import Kinds, Recogniser
 
 PORT = 8099
 RATE = 20.0
@@ -258,6 +259,7 @@ class Snapshot:
     self.steering_failed = False
     self.camera = None  # the car's own camera, while a phone shows what it sees
     self.camera_failed = False
+    self.recogniser, self.kinds = None, None  # what the picture of the C4 shows, see vehicle_types.py
     self.model_status = model_status
     self.long_only = long_only
     self.loader = tiles.RoadLoader(Path(map_root) / "offline", log)
@@ -278,6 +280,18 @@ class Snapshot:
   def curve(self, line):
     clipped = scene.clip_curve(line.x, line.y, self.camera_to_bumper, 100.0)
     return None if clipped is None else [rounded(clipped[0], 1), rounded(clipped[1])]
+
+  def recognise(self, vehicles, camera, now):
+    """What the picture shows goes before what the car's own camera says, which is silent by day"""
+    if self.recogniser is None or not self.recogniser.on:
+      self.kinds = None
+      return
+    self.kinds = self.kinds or Kinds()
+    kinds = self.kinds.update(vehicles, now)
+    while self.recogniser.results:
+      self.kinds.result(*self.recogniser.results.popleft())
+    for key, kind in (("scooters", "scooter"), ("large", "large")):
+      camera[key] = [i for i, k in enumerate(kinds) if k == kind or (k is None and i in camera[key])]
 
   def navigation(self, sm, fresh):
     """The next maneuver, and the line of the route whenever it changes."""
@@ -378,6 +392,7 @@ class Snapshot:
     if self.camera is not None:
       try:
         out["camera"] = {"lines": self.camera.lines(now, cs.vEgo), "scooters": self.camera.scooters(vehicles, now), "large": self.camera.large}
+        self.recognise(vehicles, out["camera"], now)
       except Exception as e:
         if not self.camera_failed:
           self.log(f"mapweb camera: {e!r}")
@@ -586,7 +601,7 @@ class Trip:
     return {"trip": self.show()}
 
 
-def make_handler(feed, trip):
+def make_handler(feed, trip, recogniser=None):
   class Handler(BaseHTTPRequestHandler):
     timeout = 10
 
@@ -614,7 +629,8 @@ def make_handler(feed, trip):
       elif self.path == "/three.js":
         self._reply(200, "text/javascript; charset=utf-8", THREE_FILE.read_bytes())
       elif self.path == "/config":
-        self._reply(200, "application/json", dumps({"mapbox": mapbox_token(), "trip": trip.show(), "places": trip.places.show()}))
+        self._reply(200, "application/json", dumps({"mapbox": mapbox_token(), "trip": trip.show(), "places": trip.places.show(),
+                                                     "recognise": recogniser and recogniser.show()}))
       elif self.path in ("/car", "/othercar"):
         try:
           self._reply(200, "application/octet-stream", (CAR_FILE if self.path == "/car" else OTHER_CAR_FILE).read_bytes())
@@ -658,7 +674,14 @@ def make_handler(feed, trip):
         size = int(self.headers.get("Content-Length") or 0)
         if not 0 < size <= MAX_BODY:
           raise ValueError("size")
-        answer = trip.handle(self.path, json.loads(self.rfile.read(size)))
+        data = json.loads(self.rfile.read(size))
+        if self.path == "/recognise" and recogniser is not None:
+          if not isinstance(data["on"], bool):
+            raise ValueError("on")
+          recogniser.switch(data["on"])
+          answer = {"recognise": recogniser.show()}
+        else:
+          answer = trip.handle(self.path, data)
       except (ValueError, KeyError, TypeError, AttributeError, OSError):
         self._reply(400, "text/plain")
         return
@@ -733,6 +756,7 @@ def main():
       return has_long_only and params.get_bool("ParallaxLongOnly")
     snapshot = Snapshot(Paths.mapd_root(), 1.52, params.get_bool("IsMetric"), cloudlog.warning, model_status, long_only, Steering(params))
 
+    snapshot.recogniser = recogniser
     camera, can = StockCamera(1.52), []
 
     def look():
@@ -759,10 +783,13 @@ def main():
     return source
 
   feed = Feed(make_source, cloudlog.warning)
-  trip = Trip(Params())
+  params = Params()
+  trip = Trip(params)
+  recogniser = Recogniser(lambda: feed.watching > 0, lambda: not params.get_bool("IsOffroad"), lambda: not params.get_bool("NetworkMetered"),
+                          cloudlog.warning)
   while True:
     try:
-      with Server(("0.0.0.0", PORT), make_handler(feed, trip)) as server:
+      with Server(("0.0.0.0", PORT), make_handler(feed, trip, recogniser)) as server:
         server.serve_forever()
     except OSError:
       cloudlog.exception("mapweb: cannot listen")

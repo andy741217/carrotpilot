@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from collections import deque
 from pathlib import Path
 from types import SimpleNamespace as Obj
 from unittest import mock
@@ -354,6 +355,20 @@ class TestServer(unittest.TestCase):
     self.assertIn(b"SPDX-License-Identifier: MIT", self.get("/three.js").read()[:200])
     self.assertIn('id="vision"', self.get("/").read().decode())
     self.assertEqual(self.made, 0)
+
+  def test_the_picture_goes_before_the_stock_camera(self):
+    snapshot = server.Snapshot("/nonexistent", 1.52, True)
+    camera = {"scooters": [0], "large": []}
+    snapshot.recognise([(20, 0)], camera, 1.0)
+    self.assertEqual((camera["scooters"], snapshot.kinds), ([0], None))
+    snapshot.recogniser = Obj(on=True, results=deque())
+    vehicles = [(20, 0), (30, 3), (40, -3)]
+    for t in range(1, 8):
+      snapshot.recogniser.results.append((t - 1.0, [["car", 0.9, -2.4, 2.4, 21.5], ["large", 0.9, -7.9, -3.0, 31.6]]))
+      camera = {"scooters": [0, 2], "large": []}
+      for k in range(19, -1, -1):
+        snapshot.recognise(vehicles, camera, t - k / 20)
+    self.assertEqual(camera, {"scooters": [2], "large": [1]})  # nothing in the picture for the last one: the car's own camera decides
 
   def test_the_stock_camera_is_read_only_for_the_vision_page(self):
     def until(value):
