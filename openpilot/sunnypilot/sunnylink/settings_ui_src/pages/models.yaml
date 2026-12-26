@@ -82,7 +82,7 @@ sections:
       equals: false
 - id: parallax
   title: Parallax
-  description: commaai Parallax V4.2.22, needs a Chestnut
+  description: commaai Parallax V4.2.23, needs a Chestnut
   items:
   - key: ParallaxModel
     widget: toggle
