@@ -31,7 +31,8 @@ button{font:inherit;font-size:15px;color:var(--ink);border:0;background:none;min
 #alert{position:fixed;left:50%;bottom:calc(72px + env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:88%;background:#b3261e;color:#fff;border-radius:12px;padding:10px 18px;text-align:center;font-weight:700;font-size:20px;z-index:4;pointer-events:none}#alert small{display:block;font-weight:500;font-size:15px}
 #cover{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;white-space:pre-line;background:var(--bg);font-size:21px;text-align:center;padding:24px;z-index:1}
 @media(orientation:portrait){#pane{border-radius:16px;box-shadow:0 1px 8px #0003}}
-@media(max-width:380px){#deck{gap:5px}#deck button{padding:0 9px}}
+#full svg{width:22px;height:22px;display:block;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+@media(max-width:430px),(max-height:430px){#deck{gap:5px}#deck button{padding:0 8px}}@media(max-width:350px){#deck button{padding:0 5px}}
 @media(max-height:560px){#speed{font-size:58px}}
 </style></head><body>
 <canvas id="c"></canvas>
@@ -39,7 +40,7 @@ button{font:inherit;font-size:15px;color:var(--ink);border:0;background:none;min
 <div id="hud"><div id="speed">--</div><p><span id="unit">km/h</span>　<span id="set"></span></p><div id="notes"></div></div>
 <div id="nav" hidden><svg viewBox="0 0 48 48"><path/></svg><div><b></b><span></span><em hidden></em></div></div>
 <div id="cover">連線中…</div><div id="alert" hidden></div>
-<div id="deck"><button id="back">原地圖</button><button id="top">俯視</button><button id="split" hidden>地圖</button><button id="dark">夜間</button><button id="style">車款</button></div>
+<div id="deck"><button id="back">原地圖</button><button id="top">俯視</button><button id="split" hidden>地圖</button><button id="dark">夜間</button><button id="style">車款</button><button id="full" aria-label="全螢幕"><svg viewBox="0 0 24 24"><path d="M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15"/></svg></button></div>
 <div id="model" hidden><button>用原本的車</button><button>選車款檔案</button><input type="file" hidden><p>別的車在畫面上的樣子，檔案存在 C4。</p><div id="credit"></div></div>
 <script src="/three.js"></script>
 <script>
@@ -58,6 +59,11 @@ let state=null,received=0,token=null,trip=null,map=null,ready=false,note="",sour
 let gl=null;
 try{gl=new T.WebGLRenderer({canvas:$("c"),antialias:true})}catch(e){$("cover").textContent="這支手機畫不出 3D 畫面，請用原地圖。"}
 $("back").onclick=()=>{location.href="/"};
+// A browser only allows it after a tap, and leaves it again on every change of page. An iPhone has it only for a page on its home screen
+{const d=document,e=d.documentElement,go=e.requestFullscreen||e.webkitRequestFullscreen,b=$("full"),is=()=>!!(d.fullscreenElement||d.webkitFullscreenElement);
+const show=()=>b.classList.toggle("on",is());for(const n of["fullscreenchange","webkitfullscreenchange"])d.addEventListener(n,show);
+b.hidden=!go&&!!navigator.standalone;
+b.onclick=()=>{if(!go)window.alert("這支手機的瀏覽器不能直接全螢幕。請按「分享」→「加入主畫面」，再從主畫面的圖示打開。");else if(is())(d.exitFullscreen||d.webkitExitFullscreen).call(d);else Promise.resolve(go.call(e)).catch(()=>{})}}
 if(gl)begin();
 function begin(){
 gl.setPixelRatio(min(devicePixelRatio||1,2));

@@ -349,6 +349,7 @@ class TestServer(unittest.TestCase):
   def test_vision_page(self):
     page = self.get("/tesla").read().decode()
     self.assertIn('src="/three.js"', page)
+    self.assertIn('id="full"', page)  # full screen is lost on the way from the other page
     self.assertIn(b"SPDX-License-Identifier: MIT", self.get("/three.js").read()[:200])
     self.assertIn('id="vision"', self.get("/").read().decode())
     self.assertEqual(self.made, 0)
