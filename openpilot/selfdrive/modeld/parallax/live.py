@@ -1,5 +1,5 @@
-"""The Parallax head in modeld: what commaai/openpilot parallax-v3 (86808dc0) does in its modeld.py, for the V4 head on Big. The own-vision
-head, the fits to human driving and the driver view are left out."""
+"""The Parallax head in modeld: what commaai/openpilot parallax-v3 (b77a30c0) does in its modeld.py, for the V4 head on Big. The own-vision
+head, the fits to human driving and the view of the whole driver camera are left out."""
 import math
 import time
 from pathlib import Path
@@ -19,7 +19,7 @@ from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
 from openpilot.selfdrive.modeld.parallax.heads.v4 import V4Head
 from openpilot.selfdrive.modeld.parallax.mapinput import FEATURE as NAV_FEATURE
 from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
-from openpilot.selfdrive.modeld.parallax.vision.sidenet import SideProcess, has_net
+from openpilot.selfdrive.modeld.parallax.vision.sidenet import CabinProcess, SideProcess, cabin_job, has_cabin, has_net
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, WIDTH
 from openpilot.selfdrive.navigation.route import TURN, next_turn
 from openpilot.selfdrive.navigation.route_signal import RouteSignal
@@ -29,6 +29,7 @@ PARALLAX_MAX_BRIDGE = 2
 PARALLAX_LOG_TIME = [-1e9]
 NAV_STALE_S = .5  # a map input for a time farther away than this is not used
 SIDE_LOG_TIME = [-1e9]
+CABIN_LOG_TIME = [-1e9]
 SIDE_CUT_LIMIT = .015  # s, Big takes ~36 ms. On a comma four the cut takes 2.1 ms and the encode 4.4 ms (p99)
 
 
@@ -64,12 +65,33 @@ def start_side_process():
     return None
 
 
+def start_cabin_process():
+  """The same for the net on the car's windows in the driver camera. The process reads the camera itself"""
+  if not (Params().get_bool("ParallaxModel") and download.ready() and has_cabin()):
+    return None
+  try:
+    return CabinProcess()
+  except Exception:
+    cloudlog.exception('Parallax driver camera net did not start')
+    return None
+
+
 def use_side_process(runner, process):
   """After the models are loaded: the head reads the process, or it ends when no head runs. Without a process its net runs in modeld"""
   if process is None:
     return
   if runner is not None:
     runner.side_net = process
+  else:
+    process.close()
+
+
+def use_cabin_process(runner, process):
+  """The same for the driver camera's windows. Without a process the head runs without that camera"""
+  if process is None:
+    return
+  if runner is not None:
+    runner.cabin_net = process
   else:
     process.close()
 
@@ -93,6 +115,17 @@ def prepare_side(runner, strips, rpy, buf, frame_id):
     if start - SIDE_LOG_TIME[0] > 10.:
       SIDE_LOG_TIME[0] = start
       cloudlog.exception('Parallax side strips failed')
+
+
+def prepare_cabin(runner, frame_id, rpy, focal):
+  """The driver camera's windows: their process reads the camera. After a failure the head runs without them."""
+  try:
+    runner.prepare_cabin(frame_id, cabin_job(frame_id, rpy, focal))
+  except Exception:
+    now = time.monotonic()
+    if now - CABIN_LOG_TIME[0] > 10.:
+      CABIN_LOG_TIME[0] = now
+      cloudlog.exception('Parallax driver camera windows failed')
 
 
 class NavReader:
