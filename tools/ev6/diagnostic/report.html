@@ -10,7 +10,7 @@
 #kinds button.on{background:#22685f;color:#fff}
 #trip canvas{width:100%;height:190px;display:block;background:#10222a;border-radius:12px}#trip input{width:100%;accent-color:#64e6cd;height:36px}
 #legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:#b3c9cf;margin:6px 0}#legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px}
-#trip table{width:100%;border-collapse:collapse;font-size:15px}#trip td{padding:7px 2px;border-bottom:1px solid #29434c}#trip td+td{text-align:right;font-variant-numeric:tabular-nums}
+#trip table{width:100%;border-collapse:collapse;font-size:15px}#trip td{padding:7px 2px;border-bottom:1px solid #29434c}#trip td+td{text-align:right;padding-left:10px;font-variant-numeric:tabular-nums}
 #ev6box>summary{padding:14px;background:#162e37;border-radius:10px;margin-top:26px}
 </style>
 <small id="tripinfo"></small>
@@ -23,6 +23,9 @@
 <h2>大彎</h2><small>方向盤超過 40 度、而且主要由 OP 在轉的彎。只看有完整紀錄的部分。</small><div id="bends"></div>
 <h2>跟車</h2><div id="follow"></div>
 <h2>Parallax 模型</h2><div id="model"></div>
+<h2>Parallax 和 Big 比對</h2><small>兩個模型同時在算。這裡只比較方向，Big 沒有介入駕駛。打方向燈和變換車道時不列入。</small><div id="two"></div>
+<h2>原車鏡頭比對</h2><small>原車鏡頭的訊號是照公開資料解讀的，還沒在 EV6 上驗證過。和模型越一致，代表解讀越可信。</small><div id="stock"></div>
+<details><summary>有哪些原車訊號可以用</summary><div id="useful"></div></details>
 <h2>C4 與 Chestnut</h2><div id="device"></div>
 <small>門檻只用來挑出值得看的地方，不代表車輛極限。修正方向來自方向盤扭力，打方向燈前後不列入。不含任何位置資料。</small>
 </section>
@@ -204,7 +207,7 @@ function draw(){
   for(const e of t.events)if(e.level>1){c.fillStyle=e.level>2?'#ff5f57':'#ffb83c';c.beginPath();c.arc(x(e.second),7,e.level>2?5:3,0,7);c.fill()}
   c.fillStyle='#fff';c.fillRect(x(+when.value),0,2,h);
   const r=at.get(+when.value);
-  el('now').textContent=clock(+when.value)+' · '+(r?[Math.round(r.kmh)+' km/h',['你自己開','OP 轉向','OP 加減速','OP 轉向＋加減速'][r.mode||0],'方向盤 '+Math.round(r.angle)+'°',r.lead!=null&&'前車 '+Math.round(r.lead)+' m'].filter(Boolean).join(' · '):'沒有紀錄');
+  el('now').textContent=clock(+when.value)+' · '+(r?[Math.round(r.kmh)+' km/h',['你自己開','OP 轉向','OP 加減速','OP 轉向＋加減速'][r.mode||0],'方向盤 '+Math.round(r.angle)+'°',r.lead!=null&&'前車 '+Math.round(r.lead)+' m',r.limit&&'標誌速限 '+r.limit].filter(Boolean).join(' · '):'沒有紀錄');
 }
 when.oninput=draw;addEventListener('resize',draw);
 canvas.onclick=e=>{when.value=Math.round(e.offsetX/canvas.clientWidth*end);draw()};
@@ -223,6 +226,24 @@ const f=t.follow,m=t.model,v=t.device;
 list('follow',[['跟車時間（超過 29 km/h）',say(f.minutes,' 分')],['平均車距',say(f.average,' 秒')],['最近車距',say(f.least,' 秒')],['車距不到 0.8 秒',say(f.close,'%')],['很快接近前車',n['跟車']+' 次']]);
 const heads=Object.entries(m.heads).map(([k,x])=>k+(m.frames&&Object.keys(m.heads).length>1?` ${(100*x/m.frames).toFixed(0)}%`:'')).join('、');
 list('model',[['模型',heads||'沒有完整紀錄'],['用 Big 模型（Chestnut）',say(m.big,'%')],['模型有看到導航路線',say(m.nav,'%')],['車道置中輔助',say(m.assist,'%')],['運算時間 平均／最長',say(m.average)+'／'+say(m.longest,' ms')],['超過 50 ms',say(m.slow,'%')],['少掉的畫面',m.frames?`${m.lost}／${m.frames+m.lost}`:'—']]);
+const p=t.pair,cam=t.camera;
+if(p){
+  if(!p.samples)el('two').textContent='這趟沒有 Big 的方向。要用這一版以後開的行程才有。';
+  else list('two',[['平均相差',say(p.average,' m/s²')],['直路上 Parallax 平均偏',p.lean==null?'—':Math.abs(p.lean)<.03?'沒有':(p.lean>0?'右 ':'左 ')+Math.abs(p.lean)+' m/s²'],['相差超過 0.8 m/s²',say(p.far,'%')],['你修正時，Big 同一邊',p.same+' 次'],['你修正時，Big 相反',p.other+' 次'],['你修正時，Big 沒意見',p.none+' 次']]);
+}
+if(cam){
+  const l=cam.lanes,q=cam.quality,mix=x=>x.map(([k,v])=>`${k} ${v}%`).join('、')||'—',lines=[];
+  if(q)lines.push(['兩條線都清楚：原車／模型',`${q.camera}%／${q.model}%`]);
+  if(l)lines.push(['車道寬：原車／模型',`${l.widthCamera}／${l.widthModel} m`],['車道中央位置一致程度',`${l.agree}（1 是完全一致）`],['扣掉安裝位置後的誤差',l.differ+' m'],['彎度和實際轉彎一致程度',l.bend]);
+  if(cam.lead)lines.push(['前車距離和雷達的誤差',cam.lead.differ+' m']);
+  if(cam.colours.left.length)lines.push(['左線顏色',mix(cam.colours.left)],['右線顏色',mix(cam.colours.right)],['左線種類',mix(cam.kinds.left)],['右線種類',mix(cam.kinds.right)]);
+  if(cam.vehicles!=null)lines.push(['頭燈訊號平均車輛數',cam.vehicles]);
+  const limits=(t.limits||[]).filter(x=>x.limit);
+  if(limits.length)lines.push(['讀到的速限',[...new Set(limits.map(x=>x.limit))].join('、')+' km/h']);
+  for(const g of cam.guesses)lines.push([`0x2A4 未知位元 ${g.bits}`,`像${g.like}（相關 ${g.r}，每格 ${g.scale}）`]);
+  if(lines.length)list('stock',lines);else el('stock').textContent='這趟沒有可以比對的原車鏡頭訊號。';
+  list('useful',cam.messages.map(x=>[`${x.id} ${x.name}：${x.gives}`,x.frames?'有，bus'+x.bus:'沒有']));
+}
 list('device',[['C4 溫度 平均／最高',say(v.tempAverage)+'／'+say(v.temp,' °C')],['CPU 平均／單核最高',say(v.cpu)+'／'+say(v.core,'%')],['記憶體最高',say(v.memory,'%')],['剩餘空間最低',say(v.free,'%')],['平均耗電',say(v.power,' W')],['Chestnut 有接上',say(v.chestnut,'%')],['Chestnut 最高溫',say(v.chestnutTemp,' °C')],['Chestnut 最高耗電',say(v.chestnutPower,' W')]]);
 draw();
 })();

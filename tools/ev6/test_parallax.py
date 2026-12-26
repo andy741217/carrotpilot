@@ -333,6 +333,7 @@ class TestLoop(unittest.TestCase):
         mock.patch.object(modeld.messaging, "sub_sock"), mock.patch.object(modeld.messaging, "drain_sock", return_value=[]), \
         mock.patch.object(live.messaging, "recv_one_or_none", return_value=None), self.assertRaises(Stop):
       modeld.main(demo=True)
+    self.sent = sent
     return [msg.modelV2 for name, msg in sent if name == "modelV2"], desires
 
   def test_the_head_drives(self):
@@ -341,6 +342,17 @@ class TestLoop(unittest.TestCase):
     self.assertEqual(models[-1].parallaxHead, "V4.2.25")
     self.assertNotEqual(models[-1].action.headCurvature, 0)
     self.assertTrue(models[-1].action.laneAssistOn)
+
+  def test_the_steering_of_big_is_only_logged(self):
+    """modelDataV2SP.modelCurvature: what Big asks for while the head drives. The command stays that of the head"""
+    def drive(big):
+      with mock.patch.object(modeld, "raw_curvature", lambda *args: big):
+        models, _ = self.run_loop()
+      return models[-1], [msg.modelDataV2SP.modelCurvature for name, msg in self.sent if name == "modelDataV2SP"][-1]
+    (one, logged_one), (two, logged_two) = drive(0.01), drive(-0.02)
+    self.assertAlmostEqual(logged_one, 0.01, places=6)
+    self.assertAlmostEqual(logged_two, -0.02, places=6)
+    self.assertEqual((one.action.headCurvature, one.action.desiredCurvature), (two.action.headCurvature, two.action.desiredCurvature))
 
   def test_the_driver_camera_gets_a_job_on_every_frame(self):
     """the frame's number, the calibration and the focal length of the driver camera go to its process. A process that fails does not stop the head"""

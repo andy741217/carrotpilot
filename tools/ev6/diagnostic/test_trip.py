@@ -98,9 +98,41 @@ class TestTrip(unittest.TestCase):
     trip = Trip()
     for i, frame in enumerate([1, 2, 3, 13, 14]):
       trip.feed(message("modelV2", 10 + 0.05 * i, frameId=frame, modelExecutionTime=0.04, big=True, parallaxNav=False, parallaxFallback=False,
-                        parallaxHead="V4.2.25", action=Obj(laneAssistOn=True)))
+                        parallaxHead="V4.2.25", action=Obj(laneAssistOn=True, headCurvature=0.0), laneLineProbs=[]))
     model = trip.report()["model"]
     self.assertEqual((model["lost"], model["frames"], model["big"], model["heads"]), (9, 5, 100.0, {"V4.2.25": 5}))
+
+  def both(self, drive, seconds, head, big, **car):
+    """The head and Big, 20 times a second"""
+    for _ in range(round(seconds * 20)):
+      drive.go(0.05, **car)
+      drive.frame = getattr(drive, "frame", 0) + 1
+      drive.trip.feed(message("modelV2", drive.t, frameId=drive.frame, modelExecutionTime=0.04, big=True, parallaxNav=False, parallaxFallback=False,
+                              parallaxHead="V4.2.25", action=Obj(laneAssistOn=True, headCurvature=head), laneLineProbs=[]))
+      drive.trip.feed(message("modelDataV2SP", drive.t, modelCurvature=big))
+
+  def test_the_head_and_big_go_apart(self):
+    drive = Drive()
+    self.both(drive, 5, 0.0001, 0.0001)
+    self.both(drive, 2, 0.004, 0.0001)  # 1.56 m/s^2 at 20 m/s, to the right
+    self.both(drive, 2, 0.0001, 0.0001)
+    self.both(drive, 2, 0.004, 0.0001, leftBlinker=True)  # the driver's own turn
+    report = drive.report()
+    self.assertEqual([e["kind"] for e in report["events"]], ["模型不同調"])
+    self.assertIn("偏右，最多差 1.6", report["events"][0]["text"])
+    self.assertEqual(report["pair"]["samples"], 180)
+
+  def test_big_on_the_side_of_the_driver(self):
+    drive = Drive()
+    for torque in (300.0, 300.0, -300.0):
+      self.both(drive, 5, 0.0011, 0.0001)  # the head farther to the right, so Big to the left of it
+      drive.go(1.5, steeringPressed=True, steeringTorque=torque)
+    pair = drive.go(1).report()["pair"]
+    self.assertEqual((pair["same"], pair["other"], pair["none"]), (2, 1, 0))
+    self.assertGreater(pair["lean"], 0.3)
+
+  def test_a_drive_without_big(self):
+    self.assertEqual(Drive().go(3).report()["pair"]["samples"], 0)
 
 
 if __name__ == "__main__":

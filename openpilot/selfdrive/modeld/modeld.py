@@ -69,6 +69,18 @@ BIG_MODEL_TIMEOUT = 60
 NOT_FINITE_RETRIES = 1  # the frame is run again on the big model, about one frame late, before the fallback to the small model
 
 
+def raw_curvature(model_output: dict[str, np.ndarray], lat_action_t: float, v_ego: float) -> float:
+  """The steering that this model asks for by itself, before it is smoothed toward the command of the frame before"""
+  if 'action' not in model_output:
+    plan = model_output['plan'][0]
+    return get_curvature_from_plan(plan[:,Plan.T_FROM_CURRENT_EULER][:,2],
+                                   plan[:,Plan.ORIENTATION_RATE][:,2],
+                                   ModelConstants.T_IDXS,
+                                   v_ego,
+                                   lat_action_t)
+  return model_output['action'][0,0] / (max(2.5, v_ego))**2
+
+
 def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.ModelDataV2.Action,
                           lat_action_t: float, long_action_t: float, v_ego: float) -> log.ModelDataV2.Action:
   if 'action' not in model_output:
@@ -77,14 +89,9 @@ def get_action_from_model(model_output: dict[str, np.ndarray], prev_action: log.
                                         plan[:,Plan.ACCELERATION][:,0],
                                         ModelConstants.T_IDXS,
                                         action_t=long_action_t)
-    desired_curvature = get_curvature_from_plan(plan[:,Plan.T_FROM_CURRENT_EULER][:,2],
-                                                plan[:,Plan.ORIENTATION_RATE][:,2],
-                                                ModelConstants.T_IDXS,
-                                                v_ego,
-                                                lat_action_t)
   else:
     desired_accel = model_output['action'][0,1]
-    desired_curvature = model_output['action'][0,0] / (max(2.5, v_ego))**2
+  desired_curvature = raw_curvature(model_output, lat_action_t, v_ego)
   stop = should_stop(v_ego, desired_accel)
   desired_accel = smooth_value(desired_accel, prev_action.desiredAcceleration, LONG_SMOOTH_SECONDS)
   if v_ego > MIN_LAT_CONTROL_SPEED:
@@ -603,6 +610,9 @@ def main(demo=False):
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       mdv2sp_send.valid = modelv2_send.valid
       mdv2sp_send.modelDataV2SP.laneTurnDirection = DH.lane_turn_direction
+      if runner is not None:
+        # for the log only (tools/ev6/diagnostic): what Big would steer while the head drives
+        mdv2sp_send.modelDataV2SP.modelCurvature = float(raw_curvature(model_output, lat_action_t, v_ego))
 
       fill_driving_model_data(drivingdata_send, modelv2_send)
       fill_pose_msg(posenet_send, model_output, meta_main.frame_id, vipc_dropped_frames, meta_main.timestamp_eof, extrinsics_calibration_seen)
