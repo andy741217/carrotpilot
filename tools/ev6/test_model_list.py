@@ -75,16 +75,16 @@ class TestScreen(unittest.TestCase):
   def test_choose_it_and_the_model_before_it_again(self):
     self.assertEqual(screen._model_info()[0], "etcw (2026)")
     first = self.buttons()[0]
-    self.assertEqual((first.text, first.value), ("parallax v4.2.24", ""))
+    self.assertEqual((first.text, first.value), ("parallax v4.2.25", ""))
     self.values["ModelManager_DownloadRef"] = "impala"
     first.click()
     self.assertTrue(self.values["ParallaxModel"])
     self.assertNotIn("ModelManager_DownloadRef", self.values)
     self.assertIn(BIG, self.values)  # ETCW is still there for when it is switched off
-    self.assertEqual(screen._model_info()[0], "parallax v4.2.24")
+    self.assertEqual(screen._model_info()[0], "parallax v4.2.25")
     self.assertEqual(self.buttons()[0].value, "active")
     self.values["ParallaxLongOnly"] = True
-    self.assertEqual(screen._model_info()[0], "parallax v4.2.24 + springbock")
+    self.assertEqual(screen._model_info()[0], "parallax v4.2.25 + springbock")
     self.values["ParallaxModel"] = False
     self.assertEqual(screen._model_info()[0], "etcw (2026)")
 
@@ -107,7 +107,7 @@ class TestScreen(unittest.TestCase):
 
   def test_small_models_have_no_parallax(self):
     with mock.patch.object(screen, "bundles_for_source", lambda source: [bundle("s", "S")]):
-      self.assertNotIn("parallax v4.2.24", [b.text for b in self.buttons("qcom")])
+      self.assertNotIn("parallax v4.2.25", [b.text for b in self.buttons("qcom")])
 
   def test_the_name_is_the_one_of_the_head(self):
     self.assertEqual(model_info.PARALLAX, "Parallax " + v4.NAME)

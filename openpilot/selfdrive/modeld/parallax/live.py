@@ -1,5 +1,5 @@
-"""The Parallax head in modeld: what commaai/openpilot parallax-v3 (b77a30c0) does in its modeld.py, for the V4 head on Big. The own-vision
-head, the fits to human driving and the view of the whole driver camera are left out."""
+"""The Parallax head in modeld: what commaai/openpilot parallax-v3 (17a174c0) does in its modeld.py, for the V4 head on Big. Upstream's
+branch is called parallax now. The own-vision head, the fits to human driving and the view of the whole driver camera are left out."""
 import math
 import time
 from pathlib import Path
