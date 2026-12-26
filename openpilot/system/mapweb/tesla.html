@@ -27,7 +27,7 @@ body{background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,"PingFang
 #deck{position:fixed;left:calc(12px + env(safe-area-inset-left));bottom:calc(12px + env(safe-area-inset-bottom));display:flex;gap:8px;z-index:2}
 button{font:inherit;font-size:15px;color:var(--ink);border:0;background:none;min-height:44px;border-radius:12px;padding:0 13px;-webkit-tap-highlight-color:transparent;touch-action:manipulation;white-space:nowrap}
 #deck button{background:var(--card)}#deck .on{background:var(--ink);color:var(--bg);font-weight:600}
-#model{position:fixed;left:calc(12px + env(safe-area-inset-left));bottom:calc(66px + env(safe-area-inset-bottom));width:min(300px,86vw);background:var(--card);border-radius:16px;padding:10px;display:grid;gap:6px;z-index:3;box-shadow:0 2px 12px #0004}#model button{border:1px solid #8886}#model p{margin:2px 4px;font-size:14px;color:var(--dim)}
+#model{position:fixed;left:calc(12px + env(safe-area-inset-left));bottom:calc(66px + env(safe-area-inset-bottom));width:min(300px,86vw);background:var(--card);border-radius:16px;padding:10px;display:grid;gap:6px;z-index:3;box-shadow:0 2px 12px #0004}#model button{border:1px solid #8886}#credit div{margin:4px;font-size:13px;line-height:1.4;color:var(--dim)}#credit b{color:var(--ink)}#model p{margin:2px 4px;font-size:14px;color:var(--dim)}
 #alert{position:fixed;left:50%;bottom:calc(72px + env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:88%;background:#b3261e;color:#fff;border-radius:12px;padding:10px 18px;text-align:center;font-weight:700;font-size:20px;z-index:4;pointer-events:none}#alert small{display:block;font-weight:500;font-size:15px}
 #cover{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;white-space:pre-line;background:var(--bg);font-size:21px;text-align:center;padding:24px;z-index:1}
 @media(orientation:portrait){#pane{border-radius:16px;box-shadow:0 1px 8px #0003}}
@@ -40,7 +40,7 @@ button{font:inherit;font-size:15px;color:var(--ink);border:0;background:none;min
 <div id="nav" hidden><svg viewBox="0 0 48 48"><path/></svg><div><b></b><span></span><em hidden></em></div></div>
 <div id="cover">連線中…</div><div id="alert" hidden></div>
 <div id="deck"><button id="back">原地圖</button><button id="top">俯視</button><button id="split" hidden>地圖</button><button id="dark">夜間</button><button id="style">車款</button></div>
-<div id="model" hidden><button>用原本的車</button><button>選車款檔案</button><input type="file" hidden><p>別的車在畫面上的樣子，檔案存在 C4。</p></div>
+<div id="model" hidden><button>用原本的車</button><button>選車款檔案</button><input type="file" hidden><p>別的車在畫面上的樣子，檔案存在 C4。</p><div id="credit"></div></div>
 <script src="/three.js"></script>
 <script>
 "use strict";
@@ -83,8 +83,9 @@ const SHAPES={
     const head=new T.Mesh(new T.SphereGeometry(.17,18,12),mats.glass);head.position.set(-.08,0,1.63);g.add(...g.paint,head,box(.5,.1,.1,.2,.2,1.2,mats.car),box(.5,.1,.1,.2,-.2,1.2,mats.car),box(.06,.66,.05,.46,0,1.08,black));return[g,1.8,.62,1.7,.68]}
 };
 function build(type){
-  if(type==="sedan"&&other){const g=new T.Group(),m=new T.Mesh(other.g,other.car);m.frustumCulled=false;g.add(shadow(other.l,other.w*.85),m);g.paint=[m];g.skin=other;g.userData={type,l:other.l};return g}
-  const[g,l,w,,z]=SHAPES[type](),u=g.userData={type,l,lights:[],blink:[]};g.add(shadow(l,w));
+  const other=others[type]||type==="large"&&others.sedan;
+  if(other){const g=new T.Group(),m=new T.Mesh(other.g,other.car);m.frustumCulled=false;g.add(shadow(other.l,other.w*.85),m);g.paint=[m];g.skin=other;g.userData={type,l:other.l};return g}
+  const[g,l,w,,z]=(SHAPES[type]||SHAPES.sedan)(),u=g.userData={type,l,lights:[],blink:[]};g.add(shadow(l,w));
   if(type==="scooter"){g.add(wheel(.62,0,.24,.12),wheel(-.62,0,.24,.12));const t=box(.06,.2,.1,-.93,0,.68,dull);u.lights.push(t);g.add(t)}
   else{const r=l>6?.48:.35;for(const x of l>6?[-l/2+1.7,l/2-1.6]:[-1.38,1.4])for(const y of[1,-1])g.add(wheel(x,y*(w/2-.12),r));
     for(const y of[1,-1]){const t=box(.08,.36,.13,-l/2-.04,y*(w/2-.3),z,dull);u.lights.push(t);g.add(t)}}
@@ -120,14 +121,20 @@ if(G>1.5)o=vec3(1.,.6,.05);else if(K>4.5)o=G>.5?vec3(1.,.13,.08):o;else if(K>3.5
   m.userData={paint,fixed};skins.push(m);return m;
 }
 function loadShell(data){const{g,hub}=unpack(data);shell=new T.Mesh(g,skin(hub,0xedf1f5,lamps,true));ego.add(shell)}
-// The driver's own model for all other cars, when there is one on the C4
-let other=null;
+// The driver's own models for the other vehicles, when there are any on the C4: one car, or several with who made them (server.py, check_cars)
+const others={};
 function loadOther(data){
-  const{g,hub}=unpack(data),dark=new T.Vector3();g.computeBoundingBox();const b=g.boundingBox;
-  other={g,l:b.max.x-b.min.x,w:b.max.y-b.min.y,car:skin(hub,"car",dark),lead:skin(hub,"lead",dark)};
+  const head=new DataView(data),many=head.getUint32(0)===0x43415232,start=many?8+head.getUint32(4,true):0;
+  const models=many?JSON.parse(new TextDecoder().decode(new Uint8Array(data,8,start-8))).models:[{kind:"car",name:"",credit:"",scale:1,bytes:data.byteLength}];
+  let at=start;
+  for(const m of models){
+    const{g,hub}=unpack(data.slice(at,at+m.bytes)),dark=new T.Vector3();at+=m.bytes;g.scale(m.scale,m.scale,m.scale);g.computeBoundingBox();const b=g.boundingBox;
+    others[m.kind==="large"?"large":"sedan"]={g,l:b.max.x-b.min.x,w:b.max.y-b.min.y,car:skin(hub,"car",dark),lead:skin(hub,"lead",dark)};
+  }
+  $("credit").replaceChildren(...models.filter(m=>m.name).map(m=>{const e=document.createElement("div"),b=document.createElement("b");b.textContent=m.name;e.append(b,document.createElement("br"),m.credit);return e}));
 }
 fetch("/car").then(r=>r.ok?r.arrayBuffer():Promise.reject()).then(loadShell).then(paint).catch(()=>{if(!shell)ego.add(build("sedan"))});
-fetch("/othercar").then(r=>r.ok?r.arrayBuffer():null).then(d=>{if(!d)return;loadOther(d);for(const c of cars)scene.remove(c.mesh);for(const m of spare.sedan)scene.remove(m);cars=[];spare.sedan=[];paint();$("model").firstElementChild.hidden=false}).catch(()=>{});
+fetch("/othercar").then(r=>r.ok?r.arrayBuffer():null).then(d=>{if(!d)return;loadOther(d);for(const c of cars)scene.remove(c.mesh);for(const k in spare){for(const m of spare[k])scene.remove(m);spare[k]=[]}cars=[];paint();$("model").firstElementChild.hidden=false}).catch(()=>{});
 
 // ---- Bands on the ground: road, edges, our lane's lines, the path ----
 function band(mat,order,n=N){
@@ -207,16 +214,16 @@ function moveMap(k){
 }
 
 // ---- Messages ----
-let cars=[];const spare={sedan:[],scooter:[]};
+let cars=[];const spare={sedan:[],scooter:[],large:[]};
 function mesh(type){let m=spare[type].pop();if(!m){m=build(type);scene.add(m)}m.visible=true;return m}
 function drop(m){m.visible=false;spare[m.userData.type].push(m)}
 function accept(m){
   state=m;received=performance.now();
   if(pending&&m.pose&&m.pose[5]===pending.id){pave(pending);pending=null}
-  const left=cars,next=[],scooters=new Set(m.camera?m.camera.scooters:[]);
+  const left=cars,next=[],scooters=new Set(m.camera?m.camera.scooters:[]),large=new Set(m.camera?m.camera.large:[]);
   m.vehicles.forEach(([d,lat,kind,on,angle=0],n)=>{
     let best=-1,gap=4;left.forEach((v,i)=>{const e=abs(v.to[0]-d)+2*abs(v.to[1]-lat);if(v.on===on&&e<gap){gap=e;best=i}});
-    const v=best<0?{d,lat,angle}:left.splice(best,1)[0],type=scooters.has(n)?"scooter":"sedan";
+    const v=best<0?{d,lat,angle}:left.splice(best,1)[0],type=scooters.has(n)?"scooter":large.has(n)?"large":"sedan";
     if(!v.mesh||v.mesh.userData.type!==type){if(v.mesh)drop(v.mesh);v.mesh=mesh(type)}
     v.to=[d,lat,angle];v.kind=kind;v.on=on;next.push(v);
   });

@@ -55,7 +55,7 @@ MAPBOX_POLICY = "; ".join((
   "style-src 'self' 'unsafe-inline' https://api.mapbox.com/mapbox-gl-js/", "worker-src blob:", "img-src data: blob:",
   "connect-src 'self' https://api.mapbox.com https://events.mapbox.com", "frame-ancestors 'none'"))
 CAR_FILE = Path(__file__).with_name("ev6_car.bin")  # 3D model of our own car, credits in ev6_car.txt
-OTHER_CAR_FILE = Path("/data/ev6_other_car.bin")  # the driver's own model for the other cars on the vision page, not part of openpilot
+OTHER_CAR_FILE = Path("/data/ev6_other_car.bin")  # the driver's own models for the other vehicles on the vision page, not part of openpilot
 MAX_CAR = 1_500_000
 MAX_BODY = 4_000_000  # bytes, a route across the island has about a tenth of this
 SHORT_LINKS = ("maps.app.goo.gl", "goo.gl")
@@ -141,12 +141,34 @@ def check_car(data):
     raise ValueError("index")
 
 
+def check_cars(data):
+  """One car as above, or several with who made them: "CAR2", the length of the JSON, {"models": [{kind, name, credit, scale, bytes}]}, the cars"""
+  if data[:4] != b"CAR2":
+    check_car(data)
+    return
+  start = 8 + int.from_bytes(data[4:8], "little")
+  if not 8 < start < 8 + 4000:
+    raise ValueError("head")
+  models = json.loads(data[8:start])["models"]
+  if not 0 < len(models) <= 2 or len({m["kind"] for m in models}) != len(models):
+    raise ValueError("models")
+  for m in models:
+    if m["kind"] not in ("car", "large") or not all(isinstance(m[k], str) and len(m[k]) <= 300 for k in ("name", "credit")):
+      raise ValueError("model")
+    number(m["scale"], 0.2, 5)
+    size = int(number(m["bytes"], 60, MAX_CAR))
+    check_car(data[start:start + size])
+    start += size
+  if start != len(data):
+    raise ValueError("size")
+
+
 def keep_car(data):
   """Empty: back to the plain car"""
   if not data:
     OTHER_CAR_FILE.unlink(missing_ok=True)
     return
-  check_car(data)
+  check_cars(data)
   new = OTHER_CAR_FILE.with_suffix(".new")
   new.write_bytes(data)
   os.replace(new, OTHER_CAR_FILE)
@@ -354,7 +376,7 @@ class Snapshot:
     out["vehicles"] = [[round(v.d, 1), round(v.lat, 2), v.kind, int(v.oncoming), round(a, 3)] for v, a in zip(vehicles, angles, strict=True)]
     if self.camera is not None:
       try:
-        out["camera"] = {"lines": self.camera.lines(now, cs.vEgo), "scooters": self.camera.scooters(vehicles, now)}
+        out["camera"] = {"lines": self.camera.lines(now, cs.vEgo), "scooters": self.camera.scooters(vehicles, now), "large": self.camera.large}
       except Exception as e:
         if not self.camera_failed:
           self.log(f"mapweb camera: {e!r}")
@@ -617,7 +639,7 @@ def make_handler(feed, trip):
         if not 0 <= size <= MAX_CAR:
           raise ValueError("size")
         keep_car(self.rfile.read(size))
-      except (ValueError, OSError):
+      except (ValueError, KeyError, TypeError, AttributeError, OSError):
         self._reply(400, "text/plain")
         return
       self._reply(200, "application/json", b"{}")

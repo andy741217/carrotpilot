@@ -234,6 +234,18 @@ class TestStockCamera(unittest.TestCase):
       self.camera = stock_camera.StockCamera(1.52)
       self.assertEqual(self.follow(box, vehicle, 40), [], (box, vehicle))
 
+  def test_a_truck_or_bus(self):
+    for width, large in ((2.5, [0]), (1.9, []), (2.15, []), (6.0, [])):
+      self.camera = stock_camera.StockCamera(1.52)
+      self.assertEqual(self.follow(self.box(18, -2, width, 2), (18.0, -2.0), 9), [])
+      self.assertEqual(self.camera.large, [])
+      self.assertEqual(self.follow(self.box(18, -2, width, 2), (18.0, -2.0), 6, 9), [])
+      self.assertEqual(self.camera.large, large, width)
+    self.camera = stock_camera.StockCamera(1.52)
+    self.follow(self.box(18, -2, 2.5, 2), (18.0, -2.0), 20)
+    self.follow(self.box(18, -2, 1.8, 2), (18.0, -2.0), 40, 20)
+    self.assertEqual(self.camera.large, [])
+
   def test_one_frame_counts_once(self):
     self.camera.frame(10.0, stock_camera.VEHICLES, vehicle_frame(self.box(18, -2, 0.6, 2)))
     for i in range(20):
@@ -378,6 +390,21 @@ class TestServer(unittest.TestCase):
       self.assertEqual(self.post("/othercar", b"", **raw).status, 200)  # empty: the plain one again
       self.assertEqual(self.get("/othercar").status, 404)
     server.check_car(server.CAR_FILE.read_bytes())
+
+  def test_several_models_with_who_made_them(self):
+    car = server.CAR_FILE.read_bytes()
+
+    def bundle(*models, tail=b""):
+      head = json.dumps({"models": list(models)}).encode()
+      return b"CAR2" + len(head).to_bytes(4, "little") + head + car * len(models) + tail
+    one = {"kind": "car", "name": "車", "credit": "某人", "scale": 1, "bytes": len(car)}
+    server.check_cars(car)
+    server.check_cars(bundle(one, one | {"kind": "large", "scale": 2}))
+    for bad in (bundle(), bundle(one, one), bundle(one | {"kind": "tank"}), bundle(one | {"scale": 0}), bundle(one | {"credit": 5}),
+                bundle(one | {"name": "x" * 301}),
+                bundle(one | {"bytes": len(car) - 1}), bundle(one, tail=b"x"), b"CAR2\xff\xff\xff\xff", b"CAR2\x02\0\0\0{}"):
+      with self.assertRaises((ValueError, KeyError)):
+        server.check_cars(bad)
 
   def test_mapbox_only_with_a_public_token(self):
     good = "pk." + "a1B-_." * 8
