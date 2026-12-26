@@ -58,6 +58,16 @@ class TestKinds(unittest.TestCase):
     self.assertEqual(kinds.update([(-40, 3.0)], 11.0), ["scooter"])  # the radar lost it for a second
     self.assertEqual(kinds.update([(-40, 3.0)], 13.0), [None])       # too long, may be another one
 
+  def test_another_radar_takes_over_beside_us(self):
+    for start, end, kept in ((3.0, -3.0, ["scooter"]), (43.0, 37.0, [None])):  # further away it is another vehicle
+      kinds = vt.Kinds()
+      self.drive(kinds, lambda t, at=start: [(at + 5 - t, 3.0)], 0.0, 5.0, lambda t, at=start: [box("scooter", at + 5 - t, 3.0, 0.8)])
+      self.assertEqual(kinds.update([(start, 3.0)], 5.0), ["scooter"])
+      self.assertEqual(kinds.update([(end, 3.4)], 5.05), kept)
+    kinds = vt.Kinds()
+    self.drive(kinds, lambda t: [(8 - t, 3.0)], 0.0, 5.0, lambda t: [box("scooter", 8 - t, 3.0, 0.8)])
+    self.assertEqual(kinds.update([(-3.0, 3.4), (2.9, 3.0)], 5.05), [None, "scooter"])  # still there itself
+
   def test_a_mistake_now_and_then(self):
     kinds, turn = vt.Kinds(), iter(range(100))
     out = self.drive(kinds, lambda t: [(22, 0)], 0.0, 30.0, lambda t: [box("large" if next(turn) % 4 == 3 else "car", 22, 0, 1.8, 0.6)])

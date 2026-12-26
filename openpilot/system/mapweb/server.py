@@ -32,7 +32,7 @@ from pathlib import Path
 
 from openpilot.selfdrive.car.moving import STEER_TO_CURVE, turn_rate
 from openpilot.system.mapweb.stock_camera import StockCamera
-from openpilot.system.mapweb.vehicle_types import Kinds, Recogniser
+from openpilot.system.mapweb.vehicle_types import Recogniser
 
 PORT = 8099
 RATE = 20.0
@@ -259,7 +259,7 @@ class Snapshot:
     self.steering_failed = False
     self.camera = None  # the car's own camera, while a phone shows what it sees
     self.camera_failed = False
-    self.recogniser, self.kinds = None, None  # what the picture of the C4 shows, see vehicle_types.py
+    self.recogniser = None  # what the picture of the C4 shows, see vehicle_types.py
     self.model_status = model_status
     self.long_only = long_only
     self.loader = tiles.RoadLoader(Path(map_root) / "offline", log)
@@ -281,17 +281,14 @@ class Snapshot:
     clipped = scene.clip_curve(line.x, line.y, self.camera_to_bumper, 100.0)
     return None if clipped is None else [rounded(clipped[0], 1), rounded(clipped[1])]
 
-  def recognise(self, vehicles, camera, now):
-    """What the picture shows goes before what the car's own camera says, which is silent by day"""
-    if self.recogniser is None or not self.recogniser.on:
-      self.kinds = None
+  def recognise(self, kinds):
+    """What the picture shows goes before what the car's own camera measures, which is silent by day"""
+    if self.recogniser is None:
       return
-    self.kinds = self.kinds or Kinds()
-    kinds = self.kinds.update(vehicles, now)
+    if not self.recogniser.on:
+      kinds.forget_pictures()
     while self.recogniser.results:
-      self.kinds.result(*self.recogniser.results.popleft())
-    for key, kind in (("scooters", "scooter"), ("large", "large")):
-      camera[key] = [i for i, k in enumerate(kinds) if k == kind or (k is None and i in camera[key])]
+      kinds.result(*self.recogniser.results.popleft())
 
   def navigation(self, sm, fresh):
     """The next maneuver, and the line of the route whenever it changes."""
@@ -391,8 +388,8 @@ class Snapshot:
     out["vehicles"] = [[round(v.d, 1), round(v.lat, 2), v.kind, int(v.oncoming), round(a, 3)] for v, a in zip(vehicles, angles, strict=True)]
     if self.camera is not None:
       try:
+        self.recognise(self.camera.kinds)
         out["camera"] = {"lines": self.camera.lines(now, cs.vEgo), "scooters": self.camera.scooters(vehicles, now), "large": self.camera.large}
-        self.recognise(vehicles, out["camera"], now)
       except Exception as e:
         if not self.camera_failed:
           self.log(f"mapweb camera: {e!r}")

@@ -229,23 +229,43 @@ class TestStockCamera(unittest.TestCase):
     for box, vehicle in ((self.box(18, -2, 1.8, 2), (18.0, -2.0)),    # a car
                          (self.box(18, -2, 1.25, 2), (18.0, -2.0)),   # undecided
                          (self.box(18, -2, 0.6, 7), (18.0, -2.0)),    # something else, much further away
-                         (self.box(70, -2, 0.6, 7), (70.0, -2.0)),    # too far to tell
+                         (self.box(70, -2, 1.8, 7), (70.0, -2.0)),    # a car far away
+                         (self.box(90, -2, 0.6, 9), (90.0, -2.0)),    # too far to tell
                          (self.box(-9, -2, 0.6, 1), (-9.0, -2.0)),    # behind us
                          ((23.0, 25.0, 1), (6.0, -3.5))):             # cut off at the edge
       self.camera = stock_camera.StockCamera(1.52)
       self.assertEqual(self.follow(box, vehicle, 40), [], (box, vehicle))
 
   def test_a_truck_or_bus(self):
-    for width, large in ((2.5, [0]), (1.9, []), (2.15, []), (6.0, [])):
+    for width, large in ((2.5, [0]), (1.9, []), (2.15, []), (2.3, []), (6.0, [])):
       self.camera = stock_camera.StockCamera(1.52)
-      self.assertEqual(self.follow(self.box(18, -2, width, 2), (18.0, -2.0), 9), [])
-      self.assertEqual(self.camera.large, [])
-      self.assertEqual(self.follow(self.box(18, -2, width, 2), (18.0, -2.0), 6, 9), [])
+      self.assertEqual(self.follow(self.box(38, -2, width, 4), (38.0, -2.0), 24), [])
+      self.assertEqual(self.camera.large, [])  # needs a second
+      self.assertEqual(self.follow(self.box(38, -2, width, 4), (38.0, -2.0), 6, 24), [])
       self.assertEqual(self.camera.large, large, width)
     self.camera = stock_camera.StockCamera(1.52)
-    self.follow(self.box(18, -2, 2.5, 2), (18.0, -2.0), 20)
-    self.follow(self.box(18, -2, 1.8, 2), (18.0, -2.0), 40, 20)
+    self.follow(self.box(18, 0, 2.5, 2), (18.0, 0.0), 40)
+    self.assertEqual(self.camera.large, [0])
+    self.follow(self.box(18, 0, 1.8, 2), (18.0, 0.0), 40, 40)
     self.assertEqual(self.camera.large, [])
+    self.follow(self.box(12, 3.5, 2.6, 1), (12.0, 3.5), 60, 200)  # beside our way: a car with its side
+    self.assertEqual(self.camera.large, [])
+
+  def test_far_away_and_remembered(self):
+    self.assertEqual(self.follow(self.box(75, -2, 0.7, 7), (75.0, -2.0), 12), [0])
+    self.camera.boxes = []
+    self.assertEqual(self.camera.scooters([], 11.0), [])
+    self.assertEqual(self.camera.scooters([(74.0, -2.0)], 11.6), [0])  # the radar lost it for a second
+    self.assertEqual(self.camera.scooters([(74.0, -2.0)], 14.0), [])   # too long, may be another one
+
+  def test_one_box_belongs_to_one_vehicle(self):
+    vehicles = [(60.0, 0.0), (28.0, 0.0)]  # a car behind the scooter, both at one angle
+    for i in range(20):
+      self.camera.frame(10 + i / 20, stock_camera.VEHICLES, vehicle_frame(self.box(28, 0, 0.7, 3)))
+      out = self.camera.scooters(vehicles, 10 + i / 20)
+    self.assertEqual((out, self.camera.widths(vehicles)[0]), ([1], None))
+    self.camera.frame(12, stock_camera.VEHICLES, vehicle_frame(self.box(28, 0, 0.7, 3), self.box(28, 0.2, 1.8, 3)))
+    self.assertEqual(self.camera.widths([(28.0, 0.0)]), [None])  # two boxes at one vehicle
 
   def test_one_frame_counts_once(self):
     self.camera.frame(10.0, stock_camera.VEHICLES, vehicle_frame(self.box(18, -2, 0.6, 2)))
@@ -357,18 +377,23 @@ class TestServer(unittest.TestCase):
     self.assertEqual(self.made, 0)
 
   def test_the_picture_goes_before_the_stock_camera(self):
-    snapshot = server.Snapshot("/nonexistent", 1.52, True)
-    camera = {"scooters": [0], "large": []}
-    snapshot.recognise([(20, 0)], camera, 1.0)
-    self.assertEqual((camera["scooters"], snapshot.kinds), ([0], None))
-    snapshot.recogniser = Obj(on=True, results=deque())
+    snapshot, camera = server.Snapshot("/nonexistent", 1.52, True), stock_camera.StockCamera(1.52)
     vehicles = [(20, 0), (30, 3), (40, -3)]
-    for t in range(1, 8):
-      snapshot.recogniser.results.append((t - 1.0, [["car", 0.9, -2.4, 2.4, 21.5], ["large", 0.9, -7.9, -3.0, 31.6]]))
-      camera = {"scooters": [0, 2], "large": []}
-      for k in range(19, -1, -1):
-        snapshot.recognise(vehicles, camera, t - k / 20)
-    self.assertEqual(camera, {"scooters": [2], "large": [1]})  # nothing in the picture for the last one: the car's own camera decides
+
+    def drive(start):
+      for k in range(140):
+        t = start + k / 20
+        if k % 20 == 19 and snapshot.recogniser is not None and snapshot.recogniser.on:
+          snapshot.recogniser.results.append((t - 0.9, [["car", 0.9, -2.4, 2.4, 21.5], ["large", 0.9, -7.9, -3.0, 31.6]]))
+        snapshot.recognise(camera.kinds)
+        camera.boxes, camera.boxes_at = [(-0.9, 0.9, 2), (3.5, 4.6, 4)], t  # scooters at the first and the last
+        scooters = camera.scooters(vehicles, t)
+      return scooters, camera.large
+    self.assertEqual(drive(1.0), ([0, 2], []))
+    snapshot.recogniser = Obj(on=True, results=deque())
+    self.assertEqual(drive(8.0), ([2], [1]))  # nothing in the picture for the last one: the car's own camera decides
+    snapshot.recogniser.on = False
+    self.assertEqual(drive(15.0), ([0, 2], []))
 
   def test_the_stock_camera_is_read_only_for_the_vision_page(self):
     def until(value):

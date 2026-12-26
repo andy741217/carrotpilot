@@ -7,7 +7,8 @@ Three parts:
 - `Recogniser` lives in server.py. It loads the net once while the car is off, and starts the second part only while a phone shows the page.
 - `main` is that second part, a process of its own: YOLOX-tiny on one of the small cores, with the lowest priority there is, two pictures a
   second at most and never busy more than 40 % of the time. It says on its standard output what it sees, and it ends with the server.
-- `Kinds` gives what was seen to the vehicles of the radar. A vehicle does not change its kind, so it is remembered: a few pictures are enough.
+- `Kinds` gives what was seen to the vehicles of the radar, and the widths that the car's own camera measures at night (stock_camera.py), which is
+  always on. A vehicle does not change its kind, so it is remembered: a few pictures are enough.
 
 The net: YOLOX-tiny 0.1.1rc0 (Megvii, Apache 2.0). It runs in onnxruntime (Microsoft, MIT). Neither is part of this repository: they come from
 their own release pages, and are used only when their SHA-256 is right. Checked by hand:
@@ -48,13 +49,32 @@ HEIGHT = 1.22            # m, of the camera when the calibration does not say
 WIDTHS = {"scooter": (0.3, 2.3), "car": (1.1, 6.0), "large": (1.7, 13.0)}  # m that a box can be wide, also seen from the side
 SMALL_CORES = (0, 1, 2, 3)
 TOO_FULL = 88            # % of memory
+# From the angles of the car's own camera (stock_camera.py), m. Two nights: scooters 0.5 to 0.8, cars 1.5 to 2.1, one at 2.25. In between is undecided
+MEASURED = {"scooter": (0.3, 1.1), "car": (1.4, 2.3), "large": (2.35, 3.2)}
+TIMES = {"scooter": 10, "car": 10, "large": 25}  # measurements, 25 a second at most, of which AGREE have to say the same
+AGREE, REMEMBERED = 0.8, 40
+SIDEWAYS = 20.0, 0.06    # m and angle: nearer than this and beside our way, the side of a car makes it wide. It does not count as large
 
 
 # ---- Part 1: the vehicles of the radar and what was seen ----
 class Target:
   def __init__(self, d, lat, t):
     self.d, self.lat, self.speed, self.t = d, lat, 0.0, t
-    self.scores, self.kind = {}, None
+    self.scores, self.picture = {}, None
+    self.widths, self.measured = deque(maxlen=REMEMBERED), None
+
+  @property
+  def kind(self):
+    return self.picture or self.measured
+
+  def measure(self, width):
+    """The kind stays until enough measurements say something else"""
+    behind = self.d > SIDEWAYS[0] or abs(self.lat) < SIDEWAYS[1] * self.d  # we look at its back or front
+    self.widths.append((width, behind))
+    for kind, (low, high) in MEASURED.items():
+      last = [low < w < high for w, b in self.widths if b or kind != "large"][-TIMES[kind]:]
+      if len(last) == TIMES[kind] and sum(last) >= AGREE * len(last) and low < width < high and (behind or kind != "large"):
+        self.measured = kind
 
   def see(self, kind, confidence):
     self.scores = {k: 0.8 * s for k, s in self.scores.items()}
@@ -62,11 +82,12 @@ class Target:
     best = max(self.scores, key=self.scores.get)
     others = sum(s for k, s in self.scores.items() if k != best)
     if self.scores[best] > 1.0 and self.scores[best] > 1.5 * others:  # never after one picture alone
-      self.kind = best
+      self.picture = best
 
 
 class Kinds:
   KEEP = 1.5     # s that a vehicle the radar lost is remembered
+  LENGTH, BESIDE = 7.0, 12.0  # m: beside us another radar takes over, and that one sees the other end of the vehicle
   HISTORY = 4.0  # s, a picture is older than its answer
 
   def __init__(self):
@@ -74,13 +95,15 @@ class Kinds:
 
   def update(self, vehicles, now):
     """vehicles: (forward from the bumper, left, ...), 20 times a second. Returns the kind of each, None when it is not known"""
-    pairs = []
+    self.targets, pairs = [x for x in self.targets if 0 <= now - x.t < self.KEEP], []
     for i, (d, lat, *_) in enumerate(vehicles):
       for j, x in enumerate(self.targets):
         dt = now - x.t
         gap, side = abs(x.d + x.speed * dt - d), abs(x.lat - lat)
         if gap < 4 and side < 1.2:
           pairs.append((gap + 2 * side, i, j))
+        elif gap < self.LENGTH and side < 1.4 and -self.BESIDE < d < self.BESIDE:
+          pairs.append((100 + gap + 2 * side, i, j))  # after all others
     mine, taken = {}, set()
     for _, i, j in sorted(pairs):
       if i not in mine and j not in taken:
@@ -94,12 +117,25 @@ class Kinds:
       elif now > x.t:
         x.speed += 0.2 * (min(max((d - x.d) / (now - x.t), -70.0), 70.0) - x.speed)
       x.d, x.lat, x.t = d, lat, now
-    self.targets = [x for x in self.targets if 0 <= now - x.t < self.KEEP]
     order = [mine[i] for i in range(len(vehicles))]
     self.history.append((now, [(x.d, x.lat, x) for x in order]))
     while self.history and not 0 <= now - self.history[0][0] < self.HISTORY:
       self.history.popleft()
-    return [x.kind for x in order]
+    return self.now()
+
+  def now(self):
+    """The kinds of the vehicles of the last update"""
+    return [x.kind for _, _, x in self.history[-1][1]] if self.history else []
+
+  def measure(self, widths):
+    """The widths in m, or None, of the vehicles of the last update"""
+    for (_, _, x), width in zip(self.history[-1][1], widths, strict=True):
+      if width is not None:
+        x.measure(width)
+
+  def forget_pictures(self):
+    for x in self.targets:
+      x.scores, x.picture = {}, None
 
   def result(self, t, boxes):
     """boxes: [kind, confidence, left edge, right edge, distance on the ground], degrees to the right and m from the camera, at the time t"""
