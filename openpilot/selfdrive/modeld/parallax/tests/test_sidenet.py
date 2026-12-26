@@ -1,6 +1,7 @@
 """The newest history slot's own side net (vision/sidenet.py): the net, the pictures it gets, the frame its answer is for, and what the
 head does without an answer. The shipped weights may not have the net: side_params() makes one of random numbers."""
 import functools
+import select
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -8,11 +9,16 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from msgq.visionipc import VisionIpcClient, VisionIpcServer
+from openpilot.cereal.visionipc import VisionStreamType
+from openpilot.common.prefix import OpenpilotPrefix
 from ..context.indexes import SIDE_LOOKS, SIDE_PAST, SIDE_REUSE, SOURCE_LAG
 from ..context.runtime import Context
 from ..heads import edge, v4
 from ..runner import ParallaxRunner
 from ..vision import sidenet
+from ..vision.side import WIDE_SIZE, SideStrips
+from .fake_side_net import Camera
 from .test_v4 import side_inputs, strips
 
 FAKE = 'openpilot.selfdrive.modeld.parallax.tests.fake_side_net:FakeSideNet'
@@ -23,6 +29,7 @@ SHAPES = {'slot': (1, 1, 28), 'enc.net.0.weight': (32, 3, 5, 5), 'enc.net.0.bias
           'read.out.1.weight': (256, 640), 'read.out.1.bias': (256,), 'cell.weight': (28, 64), 'cell.bias': (28,)}
 
 
+WIDE_PICTURES = (len(SIDE_LOOKS), edge.SIZE, WIDE_SIZE)
 WIDE = {'read.where': (1, 380, 64), 'read.score.weight': (8, 64), 'read.score.bias': (8,)}
 
 
@@ -88,7 +95,7 @@ def plain(w, pictures):
 
 
 def pictures_of(w):
-  return sidenet.WIDE_PICTURES if sidenet.is_wide(w) else sidenet.PICTURES
+  return WIDE_PICTURES if sidenet.is_wide(w) else sidenet.PICTURES
 
 
 @pytest.mark.parametrize('raw, token, wide', ((False, False, False), (True, False, False), (False, True, False), (True, True, False), (True, False, True)))
@@ -182,7 +189,7 @@ def test_head_reads_the_answer(with_net):
   s = strips()
   tokens = [head.side.tokens(x) for x in s]
   width = with_net['side_new.root.weight'].shape[1]
-  pictures = np.random.default_rng(7).integers(0, 256, sidenet.WIDE_PICTURES, np.uint8) if head.wide else np.stack((*s[0], s[1, 0]))
+  pictures = np.random.default_rng(7).integers(0, 256, WIDE_PICTURES, np.uint8) if head.wide else np.stack((*s[0], s[1, 0]))
   answer = sidenet.SideNet(sidenet.side_weights(with_net))(pictures)
   args, delta = side_inputs(0)
   out = head.predict(*args, side_tokens=tokens, delta=delta, side_answer=answer)
@@ -198,43 +205,137 @@ def test_head_reads_the_answer(with_net):
     head.predict(*args, side_tokens=tokens, delta=delta, side_answer=answer[1:])
 
 
-def test_the_process_makes_the_small_encoders_tokens(with_net, monkeypatch):
-  """the tokens of the older history slots from the process are those of the head's own encoder, bit for bit, for every source frame, and the
-  runner makes none itself"""
+K = np.array([[567., 0., 672.], [0., 567., 380.], [0., 0., 1.]])
+
+
+@functools.cache
+def picture(f):
+  return np.random.default_rng(f).integers(0, 256, 760 * 1408, np.uint8)
+
+
+WideCamera = functools.partial(Camera, luma=picture, shape=(760, 1344))
+
+
+@pytest.fixture
+def views(with_net, monkeypatch):
+  monkeypatch.setattr(sidenet, 'SIDE_WAIT', .2)
   monkeypatch.setattr(v4, 'use_package', lambda *_: None)
+  return sidenet.SideViews(Path('/none'), '', client=WideCamera([]))
+
+
+def test_the_process_cuts_the_same_pictures_and_makes_the_same_tokens(views, monkeypatch):
+  """the process gets only numbers: its answer and tokens are those of the pictures that modeld cuts here, bit for bit the tokens, for every source
+  frame, also after frames that it was not asked for and with a calibration that moves. The runner cuts and encodes nothing then"""
   here, there = (ParallaxRunner(context=Context(), heads=v4.V4Head()) for _ in range(2))
-  views = sidenet.SideViews(Path('/none'), '')
+  views.camera.client = WideCamera(range(1200, 1230))   # the wide camera has numbers of its own
+  cut, busy = SideStrips(K), (205, 206, 211)
 
   class InProcess(Net):
-    encodes = True
-    done = None
+    takes_job = True
 
-    def enqueue(self, pictures, frame_id):
-      out, n = views.run(pictures), sidenet.answer_size(sidenet.side_weights(with_net))
-      self.done = frame_id, out[:n], out[n:].reshape(sidenet.LOOKS, edge.C)
+    def free(self):
+      return self.frame not in busy
+
+    def enqueue(self, job, frame_id):
+      out, n = views.run(job), sidenet.answer_size(sidenet.side_weights(v4.weights()))
+      assert out[0] == 1
+      self.done = frame_id, out[1:1 + n], out[1 + n:].reshape(sidenet.LOOKS, edge.C)
 
     def collect(self, timeout=0.):
-      return self.done
+      return self.__dict__.pop('done', None)
 
   there.side_net = InProcess()
   monkeypatch.setattr(there.heads.side, 'tokens', None)
-  r = np.random.default_rng(4)
-  for f in range(200, 216):
-    cut = r.integers(0, 256, (2, 80, 80), np.uint8)
-    wide = r.integers(0, 256, (80, 304), np.uint8) if here.side_wide else None
-    here.prepare_side(f, cut, wide=wide)
-    there.prepare_side(f, cut, wide=wide)
-    want, got = here.context.slot_tokens(f - SOURCE_LAG), there.context.slot_tokens(f - SOURCE_LAG)
-    assert (want is None) == (got is None) == (f == 200)
-    if want is not None:
-      np.testing.assert_array_equal(want, got)
-      np.testing.assert_allclose(here.context.answer_of(f - SOURCE_LAG), there.context.answer_of(f - SOURCE_LAG), atol=1e-4)
+  for f in range(200, 226):
+    rpy = np.radians([0., 1. + .003 * (f // 5), .5])
+    cut.calibrate(rpy)
+    got = cut.extract(picture(f + 1000).reshape(760, 1408)[:, :1344], here.side_wide)
+    here.prepare_side(f, *((got[0],) if here.side_wide else (got,)), wide=got[1] if here.side_wide else None)
+    there.side_net.frame = f
+    there.prepare_side_view(f, sidenet.side_job(f, f + 1000, rpy, K))
+    source = f - SOURCE_LAG
+    if f > 200 and source not in busy:
+      np.testing.assert_array_equal(here.context.side_tokens[source], there.context.side_tokens[source])
+      np.testing.assert_allclose(here.context.answer_of(source), there.context.answer_of(source), atol=1e-4)
+    assert (source in there.context.side_tokens) == (f > 200 and source not in busy)
+  assert not there.context.strips
+
+
+@pytest.fixture
+def own_streams():
+  with OpenpilotPrefix():
+    yield
+
+
+def test_the_real_process_on_a_real_camera_stream(own_streams):
+  """the shipped weights, the process, and camerad's stream: every answer that comes belongs to the picture that modeld has for that frame, by
+  number, also after frames that modeld skipped. modeld never waits. A dead process: no answers for a while, then no side view, then the new one's"""
+  if not sidenet.has_net() or not v4.V4Head().wide:
+    pytest.skip('weights without a wide side net')
+  server = VisionIpcServer('camerad')
+  server.create_buffers(VisionStreamType.VISION_STREAM_WIDE_ROAD, 18, 1344, 760)
+  server.start_listener()
+  client = VisionIpcClient('camerad', VisionStreamType.VISION_STREAM_WIDE_ROAD, True)
+  p = sidenet.SideProcess(env=sidenet.GPU_ENV | {'DEV': 'CPU'})
+  here, there = (ParallaxRunner(context=Context(), heads=v4.V4Head()) for _ in range(2))
+  there.side_net, cut, seen, none, longest, again = p, SideStrips(K), 0, 0, 0., 1000
+  images = [np.concatenate((np.random.default_rng(i).integers(0, 256, 1344 * 760, np.uint8), np.full(1344 * 380, 128, np.uint8))).tobytes() for i in range(7)]
+  try:
+    wait(p.free)
+    first = p.worker
+    for f in range(100, 340):
+      server.send(VisionStreamType.VISION_STREAM_WIDE_ROAD, images[f % 7], f, f * 50_000_000, f * 50_000_000)
+      while not client.is_connected():
+        client.connect(True)
+        server.send(VisionStreamType.VISION_STREAM_WIDE_ROAD, images[f % 7], f, f * 50_000_000, f * 50_000_000)
+      buf = client.recv()
+      assert client.frame_id == f
+      late = f in (150, 151, 200)   # modeld has no turn for these: the process has their pictures all the same, for the frames that look back to them
+      if f == 230:
+        first.proc.kill()
+      if f == 245:
+        wait(p.free)
+      if p.worker is not None and p.worker.busy:   # the time that Big takes: the answer is there then
+        select.select([p.worker.sock], [], [], 5.)
+      rpy = np.radians([0., 1. + .002 * (f // 10), .5])
+      cut.calibrate(rpy)
+      strips, wide = cut.extract(sidenet.luma_of(buf), True)
+      if late:
+        here.context.add_strips(f, strips, wide)
+        continue
+      here.prepare_side(f, strips, wide=wide)
+      t = time.monotonic()
+      there.prepare_side_view(f, sidenet.side_job(f, client.frame_id, rpy, K))
+      longest = max(longest, time.monotonic() - t)
+      source = f - SOURCE_LAG
+      if source in there.context.side_tokens and source >= 230:   # a new process has no older pictures at first, as at the start of a drive
+        again = min(again, source)
+      if source in there.context.side_tokens and not again <= source < again + max(SIDE_LOOKS):
+        seen += 1
+        # the same pictures (another number of threads rounds another way); the new process made its table for a calibration up to .02 deg away
+        # (SideStrips). The net runs in half precision
+        np.testing.assert_allclose(here.context.side_tokens[source], there.context.side_tokens[source], rtol=0, atol=2e-5 if source < 230 else .2)
+        np.testing.assert_allclose(here.context.side_answers[source], there.context.side_answers[source], rtol=0, atol=.01 if source < 230 else .2)
+      none += there.context.answer_of(source) is None
+    assert p.worker is not first and none > 3 and seen > 200 and again < 1000
+    assert longest < 1.
+  finally:
+    p.close()
+
+
+def test_no_picture_of_that_frame_no_answer(views):
+  job = lambda f: sidenet.side_job(f, f, np.zeros(3), K)   # noqa: E731
+  views.camera.client = WideCamera(range(50, 60))
+  assert not views.run(np.zeros(sidenet.SIDE_JOB, np.uint8)).any() and len(views.camera.client.frames) == 10   # the warm-up does not touch the camera
+  assert views.run(job(52))[0] == 1
+  assert views.run(job(59))[0] == 1
+  assert not views.run(job(58)).any() and not views.run(job(60)).any()   # the camera is ahead, and behind
+  views.camera.client = WideCamera([0, 1, 2])   # the cameras start again: their numbers too, and no picture from before
+  assert views.run(job(2))[0] == 1 and sorted(views.kept.strips) == [0, 1, 2]
 
 
 class Net:
   """answers in the next frame, the frames in late one frame later still"""
-  encodes = False
-
   def __init__(self):
     self.late, self.sent = [], []
 
@@ -277,9 +378,14 @@ def wait(what, seconds=60.):
     time.sleep(.02)
 
 
+def process(name):
+  """name: what the stand-in does (fake_side_net.py)"""
+  return sidenet.SideProcess(FAKE, f"{sidenet.answer_size(sidenet.side_weights(v4.weights()))}/{name}", env={})
+
+
 def test_process(with_net):
-  shape = sidenet.shape(sidenet.side_weights(with_net))
-  p = sidenet.SideProcess(FAKE, '0', env={})
+  shape = sidenet.SIDE_JOB
+  p = process('0')
   try:
     assert not p.free() and p.collect() is None   # modeld goes on while it loads
     wait(p.free)
@@ -308,15 +414,15 @@ def test_process(with_net):
 
 
 def test_process_that_does_not_load_or_hangs(with_net):
-  p = sidenet.SideProcess(FAKE, 'fail', env={})
+  p = process('fail')
   p.thread.join(60.)
   assert p.worker is None and not p.free() and p.collect() is None
   p.close()
-  p = sidenet.SideProcess(FAKE, '30', env={})
+  p = process('30')
   try:
     wait(p.free)
     first = p.worker
-    p.enqueue(np.zeros(sidenet.shape(sidenet.side_weights(with_net)), np.uint8), 0)
+    p.enqueue(np.zeros(sidenet.SIDE_JOB, np.uint8), 0)
     t = time.monotonic()
     assert p.free() and p.collect() is None and time.monotonic() - t < .05   # modeld never waits
     time.sleep(.6)

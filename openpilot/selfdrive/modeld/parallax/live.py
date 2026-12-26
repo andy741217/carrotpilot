@@ -1,5 +1,6 @@
-"""The Parallax head in modeld: what commaai/openpilot parallax-v3 (17a174c0) does in its modeld.py, for the V4 head on Big. Upstream's
-branch is called parallax now. The own-vision head, the fits to human driving and the view of the whole driver camera are left out."""
+"""The Parallax head in modeld: what commaai/openpilot parallax (447460e7) does in its modeld.py, for the V4 head on Big. Left out: the
+own-vision head, the fits to human driving, the view of the whole driver camera, and the second thread of modeld (Ahead). That one only saves time,
+and it is realtime on core 6 above every other process there: upstream has selfdrived on core 4, here it runs on core 6."""
 import math
 import time
 from pathlib import Path
@@ -19,7 +20,7 @@ from openpilot.selfdrive.modeld.parallax.context.v4 import V4Context
 from openpilot.selfdrive.modeld.parallax.heads.v4 import V4Head
 from openpilot.selfdrive.modeld.parallax.mapinput import FEATURE as NAV_FEATURE
 from openpilot.selfdrive.modeld.parallax.runner import ParallaxRunner
-from openpilot.selfdrive.modeld.parallax.vision.sidenet import CabinProcess, SideProcess, cabin_job, has_cabin, has_net
+from openpilot.selfdrive.modeld.parallax.vision.sidenet import CabinProcess, SideProcess, cabin_job, has_cabin, has_net, side_job
 from openpilot.selfdrive.modeld.parallax.vision.taps import CHECKPOINT, SCHEMA, WIDTH
 from openpilot.selfdrive.navigation.route import TURN, next_turn
 from openpilot.selfdrive.navigation.route_signal import RouteSignal
@@ -115,6 +116,16 @@ def prepare_side(runner, strips, rpy, buf, frame_id):
     if start - SIDE_LOG_TIME[0] > 10.:
       SIDE_LOG_TIME[0] = start
       cloudlog.exception('Parallax side strips failed')
+
+
+def prepare_side_view(runner, *job):
+  """The side view of a net with a process of its own: the process reads the wide camera. job: as sidenet.side_job"""
+  try:
+    runner.prepare_side_view(job[0], side_job(*job))
+  except Exception:
+    if time.monotonic() - SIDE_LOG_TIME[0] > 10.:
+      SIDE_LOG_TIME[0] = time.monotonic()
+      cloudlog.exception('Parallax side view failed')
 
 
 def prepare_cabin(runner, frame_id, rpy, focal):

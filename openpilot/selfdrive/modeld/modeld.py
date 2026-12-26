@@ -50,7 +50,8 @@ from openpilot.selfdrive.modeld.constants import ModelConstants, Plan
 from openpilot.selfdrive.modeld.lane_assist import LaneAssist, Switch as LaneAssistSwitch
 from openpilot.selfdrive.modeld.parallax.audio import AudioBuffer
 from openpilot.selfdrive.modeld.parallax.live import (NavReader, lane_assist_step, parallax_begin, parallax_output, parallax_step, prepare_cabin, prepare_side,
-                                                       replay_graph, start_cabin_process, start_side_process, use_cabin_process, use_side_process)
+                                                       prepare_side_view, replay_graph, start_cabin_process, start_side_process, use_cabin_process,
+                                                       use_side_process)
 from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
 from openpilot.selfdrive.modeld.parallax.vision.taps import STOCK, WIDTH
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
@@ -529,7 +530,10 @@ def main(demo=False):
         if runner is None:
           return
         if side_strips is not None and cameras_match:
-          prepare_side(runner, side_strips, device_from_calib_euler, buf_extra, meta_main.frame_id)
+          if getattr(runner.side_net, 'takes_job', False):
+            prepare_side_view(runner, meta_main.frame_id, meta_extra.frame_id, device_from_calib_euler, side_strips.intrinsics)
+          else:
+            prepare_side(runner, side_strips, device_from_calib_euler, buf_extra, meta_main.frame_id)
         if runner.cabin_net is not None and extrinsics_calibration_seen:
           prepare_cabin(runner, meta_main.frame_id, device_from_calib_euler, dc.cabin.focal_length)
         audio = None

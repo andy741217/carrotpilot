@@ -367,6 +367,37 @@ class TestLoop(unittest.TestCase):
         self.assertGreaterEqual(len(jobs), 40)
         self.assertEqual(jobs[-1], (Camera.LAST - 1, [Camera.LAST - 1, 0, 0, 0, 567 / 4 * 3]))
 
+  def test_the_side_views_process_gets_a_job_on_every_frame(self):
+    """the frame's number, the number of the wide camera's picture, the calibration and that camera. modeld cuts nothing then, and a process that
+    fails does not stop the head"""
+    class Net:
+      takes_job = True
+
+      def __init__(self, jobs):
+        self.jobs = jobs  # None = it fails
+
+      def collect(self):
+        if self.jobs is None:
+          raise RuntimeError("side net failed")
+
+      def free(self):
+        return True
+
+      def enqueue(self, job, frame_id):
+        self.jobs.append((frame_id, job.view(np.float64).tolist()))
+
+    for jobs in ([], None):
+      with mock.patch.object(modeld, "start_side_process", mock.Mock(return_value=Net(jobs))), \
+           mock.patch.object(modeld.SideStrips, "extract", side_effect=AssertionError("modeld cuts the pictures")) as cut:
+        models, _ = self.run_loop()
+      cut.assert_not_called()
+      self.assertEqual(models[-1].parallaxHead, "V4.2.25")
+      self.assertTrue(models[-1].action.laneAssistOn)
+      if jobs is not None:
+        self.assertGreaterEqual(len(jobs), 40)
+        intrinsics = modeld.DEVICE_CAMERAS[("mici", "os04c10")].wide_road.intrinsics
+        self.assertEqual(jobs[-1], (Camera.LAST - 1, [Camera.LAST - 1, Camera.LAST - 1, 0, 0, 0, *intrinsics.ravel().tolist()]))
+
   def test_big_is_never_asked_to_turn(self):
     _, desires = self.run_loop(asked=log.Desire.turnLeft)
     self.assertNotIn(int(log.Desire.turnLeft), desires)

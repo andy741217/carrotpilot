@@ -9,7 +9,8 @@ from pathlib import Path
 import numpy as np
 
 from .indexes import (DECISION_TICKS, DH_LAG, DH_WINDOW, DV_TICKS, MEMORY_PHASE, MEMORY_STEP, MEMORY_WARM, MOTION_TICKS, RATE,
-                      SIDE_KEEP, SIDE_LOOKS, SIDE_PAST, SIDE_REUSE, SLOT_SLACK_M, SLOT_SLACK_S, SLOT_STRIDE, SLOTS_M, SLOTS_S, SOURCE_LAG, TTL)
+                      SIDE_KEEP, SIDE_LOOKS, SIDE_PAST, SIDE_REUSE, SLOT_KEEP_M, SLOT_KEEP_S, SLOT_SLACK_M, SLOT_SLACK_S, SLOT_STRIDE, SLOTS_M, SLOTS_S,
+                      SOURCE_LAG, TTL)
 from .bank import Places, PoseBank
 from ..heads.geometry import cells_from_slots, from_grid, prepare_slot
 
@@ -97,7 +98,46 @@ class History:
     return older, valid
 
 
-class Context:
+class SidePictures:
+  """The pictures cut from the wide camera in the recent frames, by frame ID: the strips, and the wide pictures of a wide side net"""
+  def __init__(self):
+    self.strips, self.wides = {}, {}
+
+  def add_strips(self, frame_id, strips, wide=None):
+    """Store the side strips [2 sides, 80, 80] of one camera frame (every frame), and its wide picture [80, 304], if any."""
+    self.strips[int(frame_id)] = strips
+    if wide is not None:
+      self.wides[int(frame_id)] = wide
+    for kept in (self.strips, self.wides):
+      for old in [f for f in kept if f < int(frame_id) - SIDE_KEEP]:
+        del kept[old]
+
+  def side_pair(self, frame_id):
+    """[2 times (the frame, 10 frames before), 2 sides, 80, 80] as in training, or None when the frame's strips are missing.
+    The older strip repeats the newer one when it is missing (training does the same at a segment start)."""
+    now = self.strips.get(int(frame_id))
+    if now is None:
+      return None
+    return np.stack([now, self.strips.get(int(frame_id) - SIDE_PAST, now)])
+
+  def side_pictures(self, frame_id):
+    """[3 times, 2 sides, 80, 80] of SIDE_LOOKS for the newest slot's own net, as in training: without the picture .5 s before, the
+    frame's own; without the one .2 s before, black. None without the frame's own strips."""
+    now = self.strips.get(int(frame_id))
+    if now is None:
+      return None
+    _, past, recent = SIDE_LOOKS
+    return np.stack([now, self.strips.get(int(frame_id) - past, now), self.strips.get(int(frame_id) - recent, np.zeros_like(now))])
+
+  def wide_pictures(self, frame_id):
+    """[3 times, 80, 304] of SIDE_LOOKS for a wide side net; as in training a missing older one is black. None without the frame's own"""
+    now = self.wides.get(int(frame_id))
+    if now is None:
+      return None
+    return np.stack([self.wides.get(int(frame_id) - back, np.zeros_like(now)) for back in SIDE_LOOKS])
+
+
+class Context(SidePictures):
   """One instance per camera stream. Feed each consecutive Big inference exactly once.
 
   max_bridge: skipped frames filled with the last inputs instead of a reset (0 for offline replay,
@@ -116,7 +156,7 @@ class Context:
   def reset(self):
     self.last_frame_id = self.timestamp_ns = None
     self.history = History()
-    self.snap = PoseBank(max_age=TTL, stride=SLOT_STRIDE, reuse=SLOT_REUSE)
+    self.snap = PoseBank(max_age=TTL, stride=SLOT_STRIDE, reuse=SLOT_REUSE, keep=(SLOT_KEEP_S, SLOT_KEEP_M))
     self.frames = {}
     # (frame ID, timestamp, grid, summary, slot item, real): real is False for a skipped frame filled with the last inputs
     self.views = deque(maxlen=SOURCE_LAG + self.max_bridge + 2)
@@ -192,39 +232,6 @@ class Context:
       if view is not None and view[5]:
         return view[:5]
     return self.views[-1 - SOURCE_LAG][:5]
-
-  def add_strips(self, frame_id, strips, wide=None):
-    """Store the side strips [2 sides, 80, 80] of one camera frame (modeld, every frame), and its wide picture [80, 304], if any."""
-    self.strips[int(frame_id)] = strips
-    if wide is not None:
-      self.wides[int(frame_id)] = wide
-    for kept in (self.strips, self.wides):
-      for old in [f for f in kept if f < int(frame_id) - SIDE_KEEP]:
-        del kept[old]
-
-  def side_pair(self, frame_id):
-    """[2 times (the frame, 10 frames before), 2 sides, 80, 80] as in training, or None when the frame's strips are missing.
-    The older strip repeats the newer one when it is missing (training does the same at a segment start)."""
-    now = self.strips.get(int(frame_id))
-    if now is None:
-      return None
-    return np.stack([now, self.strips.get(int(frame_id) - SIDE_PAST, now)])
-
-  def side_pictures(self, frame_id):
-    """[3 times, 2 sides, 80, 80] of SIDE_LOOKS for the newest slot's own net, as in training: without the picture .5 s before, the
-    frame's own; without the one .2 s before, black. None without the frame's own strips."""
-    now = self.strips.get(int(frame_id))
-    if now is None:
-      return None
-    _, past, recent = SIDE_LOOKS
-    return np.stack([now, self.strips.get(int(frame_id) - past, now), self.strips.get(int(frame_id) - recent, np.zeros_like(now))])
-
-  def wide_pictures(self, frame_id):
-    """[3 times, 80, 304] of SIDE_LOOKS for a wide side net; as in training a missing older one is black. None without the frame's own"""
-    now = self.wides.get(int(frame_id))
-    if now is None:
-      return None
-    return np.stack([self.wides.get(int(frame_id) - back, np.zeros_like(now)) for back in SIDE_LOOKS])
 
   def add_side_answer(self, frame_id, answer):
     self.side_answers[int(frame_id)] = answer
@@ -406,7 +413,10 @@ class Context:
     i = self.history.tick
     item = self.snap.step(i, i / RATE, v, v * k, decision_t=(i + DECISION_TICKS) / RATE)
     self.tick_frame[i] = frame_id
-    self.tick_frame.pop(i - int(TTL * RATE) - 6, None)
+    # forget the frames that no slot can take any more (6 ticks later: the source frame's slots are a few ticks old). The answers and tokens of
+    # the side views go with them (oldest_frame): 300 s of all these were 170 MB
+    while next(iter(self.tick_frame)) < self.snap.oldest - 6:
+      self.frames.pop(self.tick_frame.popitem(last=False)[0], None)
     return i, item
 
   def _advance_post(self, i, frame_id, timestamp_ns, item, grid, summary, stage, real):
@@ -417,5 +427,4 @@ class Context:
       self.frames[i] = self.frames[i - 1]
     else:
       self.frames[i] = prepare_slot(stage.astype(np.float32), from_grid(grid))
-    self.frames.pop(i - int(TTL * RATE) - 6, None)
     self.views[-1] = (frame_id, timestamp_ns, grid, summary, item, real)

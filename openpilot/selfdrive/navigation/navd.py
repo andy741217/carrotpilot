@@ -14,6 +14,9 @@ from openpilot.selfdrive.navigation.helpers import latest_gps_source, mapbox_tok
 from openpilot.selfdrive.navigation.route import ASSIST, along_path, corner_angle, goes_along, local_meters
 
 REROUTE_DISTANCE = 25
+LEFT_DISTANCE = 15  # model_map.OFF_ROUTE_M: from here on the model has no route
+LEFT_GROWS = 3  # meters farther off than at the update before
+LEFT_COUNTER = 2  # updates (seconds) in a row
 MANEUVER_TRANSITION_THRESHOLD = 10
 REROUTE_COUNTER_MIN = 3
 NEXT_STEP_NEAR, NEXT_STEP_ALONG = 30, 8  # m from the maneuver, m along the step after it: then that one is followed
@@ -57,6 +60,8 @@ class RouteEngine:
     self.recompute_hold = 0
     self.reroute_counter = 0
     self.requested_at = None  # (longitude, latitude) of the last request to Mapbox, None = the route is the one the driver chose
+    self.left_counter = 0
+    self.off = 0.  # meters from the route at the last update
 
     self.chosen = None  # the NavDestination whose own route is in use
     self.assist = 0
@@ -99,7 +104,8 @@ class RouteEngine:
       self.nav_destination = new_destination
       self.set_route(destination['steps'])
       self.requested_at = None
-      self.reroute_counter = 0
+      self.reroute_counter = self.left_counter = 0
+      self.off = np.inf  # the way from the car to a route that was just chosen is not a missed turn
       return
 
     # Don't recompute when GPS drifts in tunnels
@@ -260,12 +266,17 @@ class RouteEngine:
     if self.step_idx == len(self.route) - 1:
       return False
 
+    # A missed turn or fork: beside the route and farther off every second. GPS that is off stays at its distance.
+    # Measured to the whole rest of the route: step_idx can stay behind for some seconds after a turn.
+    before, self.off = self.off, min(along_path(path, self.last_position)[1] for path in self.route_geometry[self.step_idx:-1])
+    self.left_counter = self.left_counter + 1 if self.off > LEFT_DISTANCE and self.off > before + LEFT_GROWS else 0
+
     if along_path(self.route_geometry[self.step_idx], self.last_position)[1] > REROUTE_DISTANCE or self.wrong_way():
       self.reroute_counter += 1
     else:
       self.reroute_counter = 0
     moved = self.requested_at is None or np.linalg.norm(local_meters(self.last_position, self.requested_at)) > REROUTE_MOVED
-    return bool(moved and self.reroute_counter > REROUTE_COUNTER_MIN)
+    return bool(moved and (self.reroute_counter > REROUTE_COUNTER_MIN or self.left_counter >= LEFT_COUNTER))
 
 
 def main():
