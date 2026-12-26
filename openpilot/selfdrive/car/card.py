@@ -21,7 +21,7 @@ from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
-from openpilot.selfdrive.car.radar_points import with_points
+from openpilot.selfdrive.car.radar_points import CutInHold, with_points
 from openpilot.selfdrive.car.nav_signal import NavSignal, Settings
 from openpilot.selfdrive.car.moving import MOVING, Movers, ground_speed, turn_rate
 
@@ -364,6 +364,17 @@ class Car:
         cluster_tracker.clear()
         driving, cluster_fused, used = (), rear_points, set()
       points = getattr(self, "ev6_other_radar_points", ()) + tuple(p for p in driving if id(p) not in used) + cluster_fused
+      # A car that cuts in stays beside us in the cluster until it is shown as the car ahead
+      cut_in = getattr(self, "ev6_cut_in_hold", None)
+      if cut_in is None:
+        cut_in = self.ev6_cut_in_hold = CutInHold()
+      try:
+        if RD is not None:
+          self.ev6_cut_in_raw = () if RD.errors.canError else tuple(RD.displayPoints)
+        lead = self.sm['carControlSP'].leadOne
+        points = cut_in.update(points, getattr(self, "ev6_cut_in_raw", ()), float(lead.dRel) if lead.status else None, now)
+      except Exception:
+        cut_in.clear()
       self.CI.CS.ev6_cluster_radar_snapshot = (now, points)
 
       # Publish the fused side-lane track (only when a real rear-scan
