@@ -209,7 +209,7 @@ class TestDrive(unittest.TestCase):
     self.assertAlmostEqual(out[0][1].action.desiredCurvature, 0.123, places=5)
     self.assertTrue(out[-1][0])
     self.assertNotAlmostEqual(out[-1][1].action.desiredCurvature, 0.123, places=3)
-    self.assertEqual((out[-1][1].parallaxHead, out[-1][1].parallaxNav), ("V4.2.25", False))
+    self.assertEqual((out[-1][1].parallaxHead, out[-1][1].parallaxNav), ("V4.3.1", False))
 
   def test_the_path_is_the_one_that_is_driven(self):
     model = drive()[-1][1]
@@ -339,7 +339,7 @@ class TestLoop(unittest.TestCase):
   def test_the_head_drives(self):
     models, _ = self.run_loop()
     self.assertGreaterEqual(len(models), 40)
-    self.assertEqual(models[-1].parallaxHead, "V4.2.25")
+    self.assertEqual(models[-1].parallaxHead, "V4.3.1")
     self.assertNotEqual(models[-1].action.headCurvature, 0)
     self.assertTrue(models[-1].action.laneAssistOn)
 
@@ -373,7 +373,7 @@ class TestLoop(unittest.TestCase):
     for jobs in ([], None):
       with mock.patch.object(modeld, "start_cabin_process", mock.Mock(return_value=Net(jobs))):
         models, _ = self.run_loop()
-      self.assertEqual(models[-1].parallaxHead, "V4.2.25")
+      self.assertEqual(models[-1].parallaxHead, "V4.3.1")
       self.assertTrue(models[-1].action.laneAssistOn)
       if jobs is not None:
         self.assertGreaterEqual(len(jobs), 40)
@@ -403,7 +403,7 @@ class TestLoop(unittest.TestCase):
            mock.patch.object(modeld.SideStrips, "extract", side_effect=AssertionError("modeld cuts the pictures")) as cut:
         models, _ = self.run_loop()
       cut.assert_not_called()
-      self.assertEqual(models[-1].parallaxHead, "V4.2.25")
+      self.assertEqual(models[-1].parallaxHead, "V4.3.1")
       self.assertTrue(models[-1].action.laneAssistOn)
       if jobs is not None:
         self.assertGreaterEqual(len(jobs), 40)
@@ -419,7 +419,7 @@ class TestLoop(unittest.TestCase):
   def test_the_speed_only(self):
     models, _ = self.run_loop(long_only=True)
     action = models[-1].action
-    self.assertEqual((models[-1].parallaxHead, action.laneAssistOn), ("V4.2.25", False))
+    self.assertEqual((models[-1].parallaxHead, action.laneAssistOn), ("V4.3.1", False))
     self.assertEqual(action.desiredCurvature, action.headCurvature)  # nothing is added to the steering of Big
     _, desires = self.run_loop(long_only=True, asked=log.Desire.turnLeft)
     self.assertIn(int(log.Desire.turnLeft), desires)  # Big steers, so it is asked to turn like without Parallax
@@ -427,7 +427,7 @@ class TestLoop(unittest.TestCase):
 
   def test_the_small_model_goes_on_without_the_chestnut(self):
     models, _ = self.run_loop(big_fails_at=30)
-    self.assertEqual((models[-1].parallaxHead, models[-1].big, models[20].parallaxHead), ("", False, "V4.2.25"))
+    self.assertEqual((models[-1].parallaxHead, models[-1].big, models[20].parallaxHead), ("", False, "V4.3.1"))
 
 
 class TestNavReader(unittest.TestCase):
