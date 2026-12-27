@@ -46,15 +46,20 @@ SPARE = 1024 ** 3        # bytes that stay free for the drives
 SIZE = 416               # pixels, the net's picture
 PERIOD, BUSY = 0.5, 0.4  # s between two pictures at least, and the share of one core's time that may go into them
 IDLE = 3.0               # s between two pictures while there is no vehicle to find out about
-SURE = {"scooter": 0.25, "person": 0.35, "car": 0.4, "large": 0.4}  # confidence that counts
+SURE = {"scooter": 0.2, "person": 0.3, "car": 0.4, "large": 0.4}  # confidence that counts
 # The sum over the pictures that settles a kind. In the photos of COCO val2017 1 % of 373 cars looked like a scooter or a person, and of 55 riders from
-# behind or in front the net saw the scooter for 69 %, the scooter or the person for 87 %. So one clear picture is enough for a scooter
-SETTLED = {"scooter": 0.6, "car": 1.0, "large": 1.0}
+# behind or in front the net saw the scooter for 69 %, the scooter or the person for 87 %. So one clear picture is enough for a scooter.
+# Five drives on a dull day, 43 scooters and 19 cars: above 0.35 no car was taken for a scooter
+SETTLED = {"scooter": 0.35, "car": 1.0, "large": 1.0}
 NAMES = {0: "person", 1: "scooter", 2: "car", 3: "scooter", 5: "large", 7: "large"}  # of COCO: person, bicycle, car, motorcycle, bus, truck
 CAMERA_BACK = 1.52       # m from the front bumper to the C4
 HEIGHT = 1.22            # m, of the camera when the calibration does not say
 WIDTHS = {"scooter": (0.3, 2.3), "car": (1.1, 6.0), "large": (1.7, 13.0)}  # m that a box can be wide, also seen from the side
 OFF = {"scooter": 0.45, "car": 0.3, "large": 0.45}  # (log) between the distance on the ground and that of the radar. A car behind a scooter is not it
+# m that a box may be beside its vehicle. Five drives with scooters (2026-12-27): beyond 15 m the radar fits within half a metre, nearer it is up to 1.2 m
+# off. The lead is mostly one that only openpilot's model sees: standing it was 0.3 m left of the middle all the time, with the scooter 2 m left
+ASIDE, ASIDE_LEAD = 1.2, 2.7
+TOO_NEAR = 0.15           # (log) the distance on the ground came out that much too short in the same drives
 LOOK = Path("/dev/shm/ev6_look.png" if os.path.isdir("/dev/shm") else "/tmp/ev6_look.png")  # what it saw last, while somebody wants to see it
 SMALL_CORES = (0, 1, 2, 3)
 TOO_FULL = 88            # % of memory
@@ -71,7 +76,7 @@ class Target:
 
   def __init__(self, d, lat, t):
     self.number = next(self.numbers)
-    self.d, self.lat, self.speed, self.t = d, lat, 0.0, t
+    self.d, self.lat, self.speed, self.t, self.lead = d, lat, 0.0, t, False
     self.scores, self.picture = {}, None
     self.widths, self.measured = deque(maxlen=REMEMBERED), None
 
@@ -104,9 +109,10 @@ class Kinds:
   KEEP = 1.5     # s that a vehicle the radar lost is remembered
   LENGTH, BESIDE = 7.0, 12.0  # m: beside us another radar takes over, and that one sees the other end of the vehicle
   HISTORY = 4.0  # s, a picture is older than its answer
+  WAITS = 2.0    # s that a scooter in the picture waits for the radar to find it, from the time of the picture
 
   def __init__(self):
-    self.targets, self.history = [], deque()
+    self.targets, self.history, self.waiting = [], deque(), []
 
   def update(self, vehicles, now):
     """vehicles: (forward from the bumper, left, ...), 20 times a second. Returns the kind of each, None when it is not known"""
@@ -124,14 +130,22 @@ class Kinds:
       if i not in mine and j not in taken:
         mine[i] = self.targets[j]
         taken.add(j)
-    for i, (d, lat, *_) in enumerate(vehicles):
+    for i, (d, lat, *kind) in enumerate(vehicles):
       x = mine.get(i)
       if x is None:
         x = mine[i] = Target(d, lat, now)
         self.targets.append(x)
       elif now > x.t:
         x.speed += 0.2 * (min(max((d - x.d) / (now - x.t), -70.0), 70.0) - x.speed)
-      x.d, x.lat, x.t = d, lat, now
+      x.d, x.lat, x.t, x.lead = d, lat, now, kind[:1] == ["lead"]
+    self.waiting = [w for w in self.waiting if 0 <= now - w[0] < self.WAITS]
+    for w in list(self.waiting):
+      _, kind, confidence, left, away = w
+      near = [(abs(x.lat - left) + 0.3 * abs(x.d + CAMERA_BACK - away), i) for i, x in mine.items() if x.picture is None and x.d > 0 and
+              abs(x.lat - left) < (ASIDE_LEAD if x.lead else ASIDE) and abs(x.d + CAMERA_BACK - away) < 0.35 * away]
+      if near:
+        self.waiting.remove(w)
+        mine[min(near)[1]].see(kind, confidence)
     order = [mine[i] for i in range(len(vehicles))]
     self.history.append((now, [(x.d, x.lat, x) for x in order]))
     while self.history and not 0 <= now - self.history[0][0] < self.HISTORY:
@@ -166,25 +180,31 @@ class Kinds:
     if abs(at - t) > 0.15:
       return
     pairs = []
-    for i, (d, lat, _) in enumerate(vehicles):
+    for i, (d, lat, x) in enumerate(vehicles):
       if d < 0.0:
         continue
       away = math.hypot(d + CAMERA_BACK, lat)
       angle = math.degrees(math.atan2(-lat, d + CAMERA_BACK))
       for j, (kind, _confidence, left, right, ground) in enumerate(boxes):
-        aside = max(1.0, math.degrees(math.atan2(0.5, away)))  # the radar may be off by 0.5 m
-        if not left - aside < angle < right + aside:
-          continue
+        aside = away * math.tan(math.radians(min(abs(angle - (left + right) / 2), 80)))
         width = 2 * away * math.tan(math.radians(right - left) / 2)
-        off = abs(math.log(ground / away)) if ground else 0.3  # unknown when the box reaches the lower edge of the picture
+        if aside > max(ASIDE_LEAD if x.lead else ASIDE, width / 2):
+          continue
+        off = abs(math.log(ground / away) + TOO_NEAR) if ground else 0.3  # unknown when the box reaches the lower edge of the picture
         if off < OFF[kind] and WIDTHS[kind][0] < width < WIDTHS[kind][1]:
-          pairs.append(((0.0 if kind == "scooter" else 0.5) + 2 * off + abs(angle - (left + right) / 2) / max(right - left, 1.0), i, j))
+          pairs.append(((0.0 if kind == "scooter" else 0.3) + 2 * off + aside, i, j, aside))
     cars, seen = set(), set()
-    for _, i, j in sorted(pairs):
+    for _, i, j, aside in sorted(pairs):
       if i not in cars and j not in seen:
         cars.add(i)
         seen.add(j)
-        vehicles[i][2].see(boxes[j][0], boxes[j][1])
+        vehicles[i][2].see(boxes[j][0], boxes[j][1] * (1 - 0.15 * aside))
+    for j, (kind, confidence, left, right, ground) in enumerate(boxes):
+      if j not in seen and kind == "scooter" and ground and ground < 40 and confidence > SETTLED[kind]:
+        away = ground * math.exp(TOO_NEAR)
+        if not WIDTHS[kind][0] < 2 * away * math.tan(math.radians(right - left) / 2) < WIDTHS[kind][1]:
+          continue
+        self.waiting.append((t, kind, confidence, -away * math.tan(math.radians((left + right) / 2)), away))
 
 
 # ---- Part 2: the process that looks at the camera ----
@@ -215,6 +235,9 @@ def picture(luma, chroma, view):
     grey = sample((a[::2, ::2] + a[1::2, ::2] + a[::2, 1::2] + a[1::2, 1::2]) / 4, x / 2, y / 2, w / 2, h / 2, ow, oh)
   else:
     grey = sample(luma, x, y, w, h, ow, oh)
+  # Brighter and with more contrast: on a dull day the net found the scooters in 30 % of the pictures in place of 19 %
+  low, high = np.percentile(grey[::4, ::4], (1, 99))
+  grey = (grey - low) * (235 / max(high - low, 40))
   uv = sample(chroma, x / 2, y / 2, w / 2, h / 2, ow, oh) - 128
   u, v = uv[..., 0], uv[..., 1]
   out = np.full((1, 3, SIZE, SIZE), 114, np.float32)
@@ -258,6 +281,11 @@ class Aim:
     side = round(max(self.PARTS * tall, self.LEAST))
     if side >= height:
       return (0, 0, width, height), wait
+    beside = [p[3] for p in places if p[0] < self.ENOUGH and abs(p[3] - x) < side - 2 * tall and p[1] < 2 * away]  # as many as there is room for
+    x = min(max((min(beside, default=x) + max(beside, default=x)) / 2, x + tall - side / 2), x - tall + side / 2)
+    for p in places:
+      if p[2] != n and abs(p[3] - x) < side / 2 - 0.5 * tall and p[1] < 2 * away:
+        self.looks[p[2]] += 1
     y = height / 2 - focal * math.tan(pitch) + focal * up / away - tall / 2
     return (round(min(max(x - side / 2, 0), width - side)), round(min(max(y - side / 2, 0), height - side)), side, side), wait
 
@@ -314,7 +342,7 @@ def riders(boxes):
       near[1] = 1 - (1 - near[1]) * (1 - 0.6 * confidence)
       near[2:] = min(near[2], x0), min(near[3], y0), max(near[4], x1), max(near[5], y1)
     elif near is None:
-      out.append(["scooter", 0.8 * confidence, x0, y0, x1, y1 + 0.12 * (y1 - y0)])  # the feet are not on the road
+      out.append(["scooter", 0.6 * confidence, x0, y0, x1, y1 + 0.12 * (y1 - y0)])  # the feet are not on the road
   return out
 
 

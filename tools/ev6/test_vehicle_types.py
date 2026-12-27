@@ -43,7 +43,7 @@ class TestKinds(unittest.TestCase):
     self.assertEqual(kinds.update([(20, 0)], 1.05), [None])
 
   def test_one_clear_picture_is_enough_for_a_scooter(self):
-    for confidence, kind in ((0.7, "scooter"), (0.5, None)):
+    for confidence, kind in ((0.7, "scooter"), (0.3, None)):
       kinds = vt.Kinds()
       kinds.update([(20, 0), (30, 3)], 1.0)
       self.assertEqual([x[1:] for x in kinds.unknown()], [[0.0, 21.5, 0], [-5.4, 31.7, 0]])
@@ -80,9 +80,27 @@ class TestKinds(unittest.TestCase):
   def test_a_scooter_beside_a_car(self):
     """At first only the box of the car behind it is there"""
     kinds, start = vt.Kinds(), 0.0
-    self.assertEqual(self.drive(kinds, lambda t: [(20, 0)], start, 5.0, [box("car", 24, 0.3, 1.8)]), ["car"])
+    self.assertEqual(self.drive(kinds, lambda t: [(20, 0)], start, 5.0, [box("car", 22, 0.3, 1.8)]), ["car"])
     self.assertEqual([x[3] for x in kinds.unknown()], [1])  # it is looked at again
-    self.assertEqual(self.drive(kinds, lambda t: [(20, 0)], 5.0, 5.0, [box("car", 24, 0.3, 1.8), box("scooter", 20, 0, 0.8, 0.6)]), ["scooter"])
+    self.assertEqual(self.drive(kinds, lambda t: [(20, 0)], 5.0, 5.0, [box("car", 22, 0.3, 1.8), box("scooter", 20, 0, 0.8, 0.6)]), ["scooter"])
+
+  def test_the_lead_of_the_model_is_somewhere_else(self):
+    """openpilot's model has the lead 0.3 m left of the middle, the scooter is 2 m left. A target of the radar is not taken for it"""
+    for vehicle, kind in (((14, 0.3, "lead"), "scooter"), ((14, 0.3, "front"), None)):
+      kinds = vt.Kinds()
+      kinds.update([vehicle], 1.0)
+      kinds.result(1.0, [box("scooter", 12, 2.0, 0.8)])
+      self.assertEqual(kinds.now(), [kind])
+    kinds.update([(14, 0.3, "lead"), (14, 1.9, "front")], 2.0)
+    kinds.result(2.0, [box("scooter", 12, 2.0, 0.8)])
+    self.assertEqual(kinds.now()[1], "scooter")  # it goes to the one that fits best
+
+  def test_the_picture_sees_it_before_the_radar(self):
+    for later, kind in ((1.0, "scooter"), (2.5, None)):
+      kinds = vt.Kinds()
+      kinds.update([], 1.0)
+      kinds.result(1.0, [box("scooter", 15, 3.0, 0.8), box("car", 15, -3.0, 1.8)])
+      self.assertEqual(kinds.update([(17, 3.2), (15, -3.0)], 1.0 + later), [kind, None])
 
   def test_a_mistake_now_and_then(self):
     kinds, turn = vt.Kinds(), iter(range(100))
@@ -126,20 +144,28 @@ class TestPicture(unittest.TestCase):
       data, scale = vt.picture(luma, chroma, view)
       self.assertEqual((data.shape, data.dtype), ((1, 3, vt.SIZE, vt.SIZE), np.float32))
       x, y = round((650 - view[0]) * scale), round((450 - view[1]) * scale)
-      self.assertTrue(np.allclose(data[0, :, y, x], (0, 0, 254), atol=3), data[0, :, y, x])
-      self.assertTrue(np.allclose(data[0, :, 5, 5], 80, atol=1))
+      blue, green, red = data[0, :, y, x]
+      self.assertTrue(red > 150 and blue == green == 0, data[0, :, y, x])
+      self.assertEqual(len(set(data[0, :, 5, 5])), 1)  # grey
+
+  def test_more_contrast(self):
+    luma, chroma = np.tile(np.linspace(60, 120, 1344), (760, 1)).astype(np.uint8), np.full((380, 672, 2), 128, np.uint8)
+    data, _ = vt.picture(luma, chroma, (0, 0, 1344, 760))
+    seen = data[0, 0, :230]
+    self.assertTrue(seen.min() < 5 and 220 < seen.max() <= 255)
 
   def test_where_it_looks(self):
     aim, camera = vt.Aim(), (1344, 760, DAY, math.radians(-2), math.radians(-3), 1.25)
     targets = [[1, 5.0, 41.5, 0], [2, -2.0, 25.0, 0], [3, 60.0, 9.0, 0], [4, -4.0, 6.0, 0]]
     views = [aim(targets, *camera) for _ in range(4)]
-    self.assertEqual([v[0] == (0, 0, 1344, 760) for v in views], [True, False, False, True])  # near ones fill the picture, 3 is out of it
+    self.assertEqual([v[0] == (0, 0, 1344, 760) for v in views[:3]], [True, False, False])  # near ones fill the picture, 3 is out of it
     for (view, wait), (_, angle, away, _) in zip(views[1:3], (targets[1], targets[0]), strict=True):
       x, y = 672 + DAY * math.tan(math.radians(angle - 3)), 380 + DAY * (math.tan(math.radians(2)) + 1.25 / away)
       self.assertTrue(view[0] + 60 < x < view[0] + view[2] - 60 and view[1] < y - 0.8 * DAY * 1.7 / away and y < view[1] + view[3] - 20)
       self.assertEqual(wait, 0)
-    for _ in range(14):
-      self.assertTrue(aim.wanted(targets))
+    aim.looks[2] = 0
+    self.assertTrue(aim.wanted(targets))
+    for _ in range(20):
       aim(targets, *camera)
     self.assertFalse(aim.wanted(targets))  # all were looked at enough
     more = [aim(targets, *camera) for _ in range(6)]  # now and then all the same, in turn with the whole picture
@@ -149,13 +175,20 @@ class TestPicture(unittest.TestCase):
     self.assertTrue(aim.wanted([*targets, [5, 0.0, 30.0, 0]]))
     self.assertEqual(aim([], *camera), ((0, 0, 1344, 760), vt.IDLE))
 
+  def test_several_in_one_picture(self):
+    aim, camera = vt.Aim(), (1344, 760, DAY, 0.0, 0.0, 1.25)
+    (x, _, side, _), _ = aim([[1, -3.0, 20.0, 0], [2, 6.0, 22.0, 0], [3, 25.0, 21.0, 0]], *camera)
+    self.assertEqual(aim.looks, {1: 1, 2: 1, 3: 0})
+    for angle in (-3.0, 6.0):
+      self.assertTrue(x + 40 < 672 + DAY * math.tan(math.radians(angle)) < x + side - 40)
+
   def test_riders(self):
     person, scooter = ["person", 0.8, 100, 100, 140, 180], ["scooter", 0.4, 105, 140, 135, 200]
     (kind, confidence, *place), = vt.riders([person, scooter])
     self.assertEqual((kind, place), ("scooter", [100, 100, 140, 200]))
     self.assertAlmostEqual(confidence, 1 - 0.6 * 0.52)
     (kind, confidence, *_), = vt.riders([person])  # the net did not see the scooter
-    self.assertEqual((kind, round(confidence, 2)), ("scooter", 0.64))
+    self.assertEqual((kind, round(confidence, 2)), ("scooter", 0.48))
     car = ["car", 0.9, 80, 90, 260, 190]
     self.assertEqual(vt.riders([person, car]), [car])  # the driver, or somebody beside it
 
