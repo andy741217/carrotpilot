@@ -56,6 +56,7 @@ button{font:inherit;font-size:15px;color:var(--ink);border:0;background:none;min
 // The same feed as index.html, drawn another way. Forward from the front bumper and to the left are positive, as there.
 const $=i=>document.getElementById(i),T=window.THREE,{sin,cos,min,max,abs,PI,hypot,floor}=Math;
 const clamp=(x,a,b)=>min(max(x,a),b),mix=(a,b,t)=>a+(b-a)*t,ease=t=>{t=clamp(t,0,1);return t*t*(3-2*t)};
+const AREA=400,GRID=1024;  // m around the middle of the map data, and the cells across it
 const LEN=4.6,MIDDLE=-2.34,BUMPER=1.52,EARTH=6378137,RAD=PI/180,N=40;
 const DAY={sky:0xf6f8fa,horizon:0xe3e8ec,land:0xe6eaed,kerb:0xf7f9fa,beam:0,road:0xaab3ba,line:0xffffff,edge:0x7f8993,car:0xaab1b8,lead:0x59636d,glass:0x3b434b,idle:0x8f99a3};
 const NIGHT={sky:0x07090c,horizon:0x1c242c,land:0x101418,kerb:0x46515b,beam:1,road:0x262c32,line:0xf2f6f9,edge:0x7b8791,car:0x747d86,lead:0xb4bdc5,glass:0x15191d,idle:0x6d7780};
@@ -79,7 +80,7 @@ const scene=new T.Scene(),eye=new T.PerspectiveCamera(50,1,.5,600);eye.up.set(0,
 const mats={};
 // What lies on the ground. `world` turns a place beside the car into one on the map, so that the grain of the asphalt stays where it is.
 // At night our headlamps light the road, and our brake lamps the ground behind us
-const common={world:{value:new T.Matrix3()},horizon:{value:new T.Color()},land:{value:new T.Color()},reach:{value:new T.Vector2(45,105)},beam:{value:0},brake:{value:0},eyeAt:{value:new T.Vector3()}};
+const common={world:{value:new T.Matrix3()},horizon:{value:new T.Color()},land:{value:new T.Color()},reach:{value:new T.Vector2(45,105)},beam:{value:0},brake:{value:0},eyeAt:{value:new T.Vector3()},kerb:{value:new T.Color()},town:{value:null},shift:{value:new T.Vector2()},paved:{value:0}};
 const flat=own=>{const m=new T.ShaderMaterial({depthTest:false,depthWrite:false,side:T.DoubleSide,uniforms:{...common,c:{value:new T.Color()}},
   vertexShader:"varying vec2 p;void main(){vec4 w=modelMatrix*vec4(position,1.);p=w.xy;gl_Position=projectionMatrix*viewMatrix*w;}",
   fragmentShader:`precision highp float;varying vec2 p;uniform vec3 c,horizon,land,eyeAt;uniform mat3 world;uniform vec2 reach;uniform float beam,brake;
@@ -89,8 +90,16 @@ vec3 far(vec3 o){float d=length(p-vec2(-2.,0.));vec3 back=mix(land,horizon,smoot
 void main(){vec2 w=(world*vec3(p,1.)).xy;float d=distance(vec3(p,0.),eyeAt);${own}}`});m.color=m.uniforms.c.value;return m};
 const lit=`if(d<90.){float x=max(p.x,0.),s=1.3+.2*x,l=(p.y-.45)/s,r=(p.y+.45)/s,q=p.y/1.25;o+=vec3(1.,.95,.84)*beam*.17*smoothstep(0.,5.,p.x)*exp(-x/20.)*(exp(-l*l)+exp(-r*r));
 o+=vec3(1.,.1,.05)*brake*.26*(1.-smoothstep(-6.4,-4.4,p.x))*exp(min(p.x+5.2,0.)/1.9)*exp(-q*q);}`;
-mats.road=flat(`float g=(noise(w*17.)+noise(w*31.+7.)-1.)*(1.-smoothstep(9.,24.,d)),b=noise(w*vec2(.3))+.5*noise(w*1.1)-.75;vec3 o=c*(1.+g*.07+b*.07);${lit}gl_FragColor=vec4(far(o),1.);`);
-mats.kerb=flat(`vec3 o=c;${lit}gl_FragColor=vec4(far(o),1.);`);
+// All surfaces are one: `town` holds how far each place of the map lies inside its roads (fuse), and the band under our lane flows into that
+const surface=band=>{const m=flat(`vec2 at=(w-shift)/${AREA}.+.5,to=dFdy(at)*.25;float s=-4.;  // far away a pixel is many metres long: four places along it
+if(paved>.5&&at.x>0.&&at.y>0.&&at.x<1.&&at.y<1.)s=(texture2D(town,at-to*1.5).r+texture2D(town,at-to*.5).r+texture2D(town,at+to*.5).r+texture2D(town,at+to*1.5).r)*2.-4.;
+${band?`{float mine=mix(-4.,4.6-7.6*abs(side),given),h=max(3.-abs(mine-s),0.)/3.;s=max(mine,s)+h*h*.75;}`:""}
+float e=clamp(fwidth(s),.015,3.),edge=smoothstep(-.2-e,-.2+e,s);if(edge<.004)discard;
+float g=(noise(w*17.)+noise(w*31.+7.)-1.)*(1.-smoothstep(9.,24.,d)),b=noise(w*vec2(.3))+.5*noise(w*1.1)-.75;vec3 o=c*(1.+g*.07+b*.07)*(.86+.14*smoothstep(0.,1.4,s));o=mix(kerb,o,smoothstep(-e,e,s));${lit}gl_FragColor=vec4(far(o),edge);`);
+  m.blending=T.CustomBlending;m.extensions.derivatives=true;
+  if(band){m.vertexShader="attribute float a,u;varying float given,side;"+m.vertexShader.replace("{","{given=a;side=u;");m.fragmentShader=m.fragmentShader.replace("varying vec2 p;","varying vec2 p;varying float given,side;")}
+  m.fragmentShader=m.fragmentShader.replace("uniform float beam","uniform vec3 kerb;uniform sampler2D town;uniform vec2 shift;uniform float paved,beam");return m};
+mats.road=surface(true);const network=surface(false);network.uniforms.c=mats.road.uniforms.c;
 mats.land=flat(`vec3 o=land;${lit.replace(".17*",".06*")}gl_FragColor=vec4(mix(o,horizon,smoothstep(reach.x*.6,reach.y*1.6,length(p-vec2(-2.,0.)))),1.);`);
 {const m=new T.Mesh(new T.PlaneGeometry(1200,1200),mats.land);m.renderOrder=-20;m.frustumCulled=false;scene.add(m)}
 // The sky above the horizon, the lightest right over it
@@ -218,28 +227,58 @@ function lay(m,from,to,at,left,right,alpha){
   for(let i=0;i<n;i++){const f=i/(n-1),d=mix(from,to,f),l=at(d),b=Math.atan2(at(d+.5)-l,.5),s=sin(b),c=cos(b);p.setXYZ(i*2,d-s*left,l+c*left,0);p.setXYZ(i*2+1,d-s*right,l+c*right,0);const v=alpha?alpha(f):1;a.setX(i*2,v);a.setX(i*2+1,v)}
   p.needsUpdate=a.needsUpdate=true;m.visible=true;
 }
-const ground=band(mats.road,-9),edges=[0,1].map(()=>band(fading(),-7)),beside=[0,1].map(()=>band(fading(),-7)),rails=[0,1].map(()=>band(fading(),-6)),way=band(rainbow(),-5);
+const ground=band(mats.road,-9),bed=(at,sure)=>lay(ground,-30,120,at,7.6,-7.6,f=>roads.visible?1-ease((f*150-30-sure)/25):1),edges=[0,1].map(()=>band(fading(),-7)),beside=[0,1].map(()=>band(fading(),-7)),rails=[0,1].map(()=>band(fading(),-6)),way=band(rainbow(),-5);
 way.geometry.setAttribute("far",new T.BufferAttribute(new Float32Array(N*2),1));
-const railNow=[null,null],railShow=[0,0],besideNow=[null,null],besideShow=[0,0],edgeNow=[null,null],edgeShow=[0,0];let pathNow=null;
+const railNow=[null,null],railShow=[0,0],railEnd=[99,99],besideNow=[null,null],besideShow=[0,0],edgeNow=[null,null],edgeShow=[0,0];let pathNow=null;
 const blind=[1,-1].map(y=>{const m=new T.Mesh(new T.PlaneGeometry(9,2.6),new T.MeshBasicMaterial({color:0xe23a34,blending:T.CustomBlending,opacity:0,depthTest:false,depthWrite:false}));m.position.set(-4.5,y*2.9,0);m.renderOrder=-6;scene.add(m);return m});
 
 // Ease a curve towards the newest one, point by point
 function follow(now,to,k){if(!now||now[0].length!==to[0].length)return to.map(v=>[...v]);for(const j of[0,1])for(let i=0;i<now[j].length;i++)now[j][i]=mix(now[j][i],to[j][i],k);return now}
 const even=curve=>{const a=curve[0][0],b=curve[0][curve[0].length-1],x=[],y=[];for(let i=0;i<24;i++){x.push(mix(a,b,i/23));y.push(look(curve,x[i]))}return[x,y]};
+const calm=curve=>{const[x,y]=even(curve);for(let n=0;n<4;n++){let was=y[0];for(let i=1;i<23;i++){const v=y[i];y[i]=(was+2*v+y[i+1])/4;was=v}}return[x,y]};  // without its corners
 
 // ---- The roads of the offline map ----
-const roads=new T.Group();scene.add(roads);let roadsId=0,pending=null,pose=null;
+const roads=new T.Mesh(new T.PlaneGeometry(700,700),network);roads.frustumCulled=false;roads.renderOrder=-10;scene.add(roads);
+let roadsId=0,pose=null,townId=0;
+// How far each cell lies inside the roads, 0 to 255 for -4 to 4 m. The roads first grow by `r` cells and then shrink by as much, which leaves
+// straight edges where they are but rounds every corner between two roads and fills the wedges and slits. It takes a moment, so a worker does it
+function fuse(rgba,n,r,scale){
+  const N=n*n,px=new Float32Array(N),py=new Float32Array(N),a=new Float32Array(N),cover=i=>rgba[i*4+3]/255;  // px, py: the nearest point of an edge, finer than the cells
+  const clear=()=>{px.fill(1e6);py.fill(1e6)};
+  const spread=()=>{  // hand the nearest point on to the neighbours, down and up again
+    const from=(i,x,y,j)=>{const u=px[j]-x,v=py[j]-y,g=px[i]-x,h=py[i]-y;if(u*u+v*v<g*g+h*h){px[i]=px[j];py[i]=py[j]}};
+    for(let y=1;y<n-1;y++){for(let x=1;x<n-1;x++){const i=y*n+x;from(i,x,y,i-1);from(i,x,y,i-n);from(i,x,y,i-n-1);from(i,x,y,i-n+1)}for(let x=n-2;x>0;x--)from(y*n+x,x,y,y*n+x+1)}
+    for(let y=n-2;y>0;y--){for(let x=n-2;x>0;x--){const i=y*n+x;from(i,x,y,i+1);from(i,x,y,i+n);from(i,x,y,i+n-1);from(i,x,y,i+n+1)}for(let x=1;x<n-1;x++)from(y*n+x,x,y,y*n+x-1)}};
+  clear();
+  for(let y=1;y<n-1;y++)for(let x=1;x<n-1;x++){const i=y*n+x,c=cover(i);if(c===0)continue;
+    const l=cover(i-1),e=cover(i+1),u=cover(i-n),d=cover(i+n);if(c===1&&l&&e&&u&&d)continue;
+    const g=l-e,h=u-d,m=Math.hypot(g,h);if(m){px[i]=x+g/m*(c-.5);py[i]=y+h/m*(c-.5)}}
+  spread();
+  for(let i=0;i<N;i++)a[i]=cover(i)>=.5?-r:Math.hypot(px[i]-i%n,py[i]-Math.floor(i/n))-r;
+  const ax=px.slice(),ay=py.slice();clear();
+  for(let i=0;i<N;i++){const e=a[i];if(e>-.8&&e<.8){const x=i%n,y=Math.floor(i/n),k=e/(e+r);px[i]=x+(ax[i]-x)*k;py[i]=y+(ay[i]-y)*k}}
+  spread();
+  for(let i=0;i<N;i++)a[i]=a[i]>=0?-r:Math.min(Math.hypot(px[i]-i%n,py[i]-Math.floor(i/n))-r,r);
+  const out=new Uint8Array(n*n);  // softened a little, which takes the steps of the cells away
+  for(let y=1;y<n-1;y++)for(let x=1;x<n-1;x++){const i=y*n+x,s=(4*a[i]+2*(a[i-1]+a[i+1]+a[i-n]+a[i+n])+a[i-n-1]+a[i-n+1]+a[i+n-1]+a[i+n+1])/16;out[i]=Math.max(0,Math.min(255,Math.round((s*scale+4)/8*255)))}
+  return out;
+}
+let mason=null;
+try{mason=new Worker(URL.createObjectURL(new Blob([fuse.toString()+";onmessage=e=>{const[id,...a]=e.data,o=fuse(...a);postMessage([id,o],[o.buffer])}"],{type:"text/javascript"})))}catch(e){}
+function laid([id,cells]){
+  const old=common.town.value,t=new T.DataTexture(cells,GRID,GRID,T.LuminanceFormat);t.minFilter=t.magFilter=T.LinearFilter;t.generateMipmaps=false;t.unpackAlignment=1;t.needsUpdate=true;
+  common.town.value=t;if(old)old.dispose();townId=id;if(state&&state.pose&&state.pose[5]===id){roadsId=id;common.shift.value.set(0,0)}
+}
+const slate=document.createElement("canvas");slate.width=slate.height=GRID;const pen=slate.getContext("2d",{willReadFrequently:true});
 function pave(data){
-  for(const m of roads.children)m.geometry.dispose();roads.clear();
-  const p=[],ix=[];
-  const wide=[],K=.14;  // the same roads a little wider under them all: a kerb, without lines across the junctions
-  for(const[l,r]of data.roads){const n=p.length/3;for(let i=0;i<l.length;i+=2){
-    p.push(l[i],l[i+1],0,r[i],r[i+1],0);const x=l[i]-r[i],y=l[i+1]-r[i+1],e=K/(hypot(x,y)||1);wide.push(l[i]+x*e,l[i+1]+y*e,0,r[i]-x*e,r[i+1]-y*e,0);
-    if(i){const k=n+i;ix.push(k-2,k-1,k,k-1,k+1,k)}}}
-  for(const[q,mat,order]of[[wide,mats.kerb,-12],[p,mats.road,-10]]){
-    const g=new T.BufferGeometry();g.setAttribute("position",new T.Float32BufferAttribute(q,3));g.setIndex(ix);
-    const m=new T.Mesh(g,mat);m.frustumCulled=false;m.renderOrder=order;roads.add(m)}
-  roadsId=data.id;
+  const k=GRID/AREA;pen.setTransform(1,0,0,1,0,0);pen.clearRect(0,0,GRID,GRID);pen.setTransform(k,0,0,k,GRID/2,GRID/2);
+  // One side of a road, its bends rounded over at most 5 m
+  const side=(e,first)=>{const n=e.length/2;(first?pen.moveTo:pen.lineTo).call(pen,e[0],e[1]);
+    for(let i=1;i<n-1;i++){const x=e[i*2],y=e[i*2+1],go=j=>{const u=e[j*2]-x,w=e[j*2+1]-y,l=hypot(u,w)||1,c=min(5,l/2)/l;return[x+u*c,y+w*c]};pen.lineTo(...go(i-1));pen.quadraticCurveTo(x,y,...go(i+1))}
+    pen.lineTo(e[n*2-2],e[n*2-1])};
+  for(const[l,r]of data.roads){const back=[];for(let i=r.length-2;i>=0;i-=2)back.push(r[i],r[i+1]);pen.beginPath();side(l,true);side(back,false);pen.closePath();pen.fill()}
+  const job=[data.id,pen.getImageData(0,0,GRID,GRID).data,GRID,4*k,1/k];
+  if(mason){mason.onmessage=e=>laid(e.data);mason.onerror=()=>{mason=null;laid([job[0],fuse(...job.slice(1))])};mason.postMessage(job)}else laid([job[0],fuse(...job.slice(1))]);
 }
 const ahead=(p,dt)=>[p[0]+sin(p[2])*p[3]*dt,p[1]+cos(p[2])*p[3]*dt,...p.slice(2)],wrap=a=>Math.atan2(sin(a),cos(a));
 // Move with the car between messages and ease out what the network delays
@@ -284,8 +323,12 @@ let cars=[];const spare={sedan:[],scooter:[],large:[]};
 function mesh(type){let m=spare[type].pop();if(!m){m=build(type);scene.add(m)}m.visible=true;return m}
 function drop(m){m.visible=false;spare[m.userData.type].push(m)}
 function accept(m){
-  state=m;received=performance.now();
-  if(pending&&m.pose&&m.pose[5]===pending.id){pave(pending);pending=null}
+  const was=state&&state.pose,t=performance.now();
+  if(m.pose&&m.pose[5]!==roadsId){
+    if(townId===m.pose[5]){roadsId=townId;common.shift.value.set(0,0)}
+    else if(was&&was[5]===roadsId){const o=ahead(was,min((t-received)/1000,.5)),s=common.shift.value;s.x+=m.pose[0]-o[0];s.y+=m.pose[1]-o[1];roadsId=m.pose[5]}  // until the new roads are drawn, the old ones move along
+  }
+  state=m;received=t;
   const left=cars,next=[],scooters=new Set(m.camera?m.camera.scooters:[]),large=new Set(m.camera?m.camera.large:[]);
   m.vehicles.forEach(([d,lat,kind,on,angle=0],n)=>{
     let best=-1,gap=4;left.forEach((v,i)=>{const e=abs(v.to[0]-d)+2*abs(v.to[1]-lat);if(v.on===on&&e<gap){gap=e;best=i}});
@@ -349,7 +392,7 @@ function connect(){
   if(source)source.close();geo=null;source=new EventSource("/feed?geo=1&camera=1");
   source.addEventListener("geo",e=>{geo=JSON.parse(e.data)});
   source.addEventListener("route",e=>{route=JSON.parse(e.data);config()});
-  source.addEventListener("roads",e=>{pending=JSON.parse(e.data)});
+  source.addEventListener("roads",e=>pave(JSON.parse(e.data)));
   source.onmessage=e=>accept(JSON.parse(e.data));
   source.onerror=()=>{if(source.readyState===2)setTimeout(connect,2000)};
 }
@@ -368,11 +411,11 @@ function draw(now){
   nose=mix(nose,m.nose||0,k);ego.rotation.z=nose;ego.position.x=MIDDLE;
   if(shell){const u=shell.material.uniforms;u.turn.value=nose*.8;u.roll.value=(u.roll.value+v*dt/.373)%(2*PI)}
   lamps.set(m.lamps[0]?1:0,m.lamps[1]&&blink?1:0,m.lamps[2]&&blink?1:0);
-  roads.visible=!!pose&&pose[5]===roadsId;
-  if(roads.visible){const a=PI/2-pose[2];roads.rotation.z=-a;roads.position.set(-(pose[0]*cos(a)+pose[1]*sin(a))-BUMPER,pose[0]*sin(a)-pose[1]*cos(a)+pose[4],0)}
+  roads.visible=!!pose&&!!common.town.value&&pose[5]===roadsId;
+  common.paved.value=roads.visible?1:0;
   // Where the grain of the asphalt lies
-  if(roads.visible){turned=-roads.rotation.z;gone=null}else{if(gone===null)gone=0;gone=(gone+v*dt)%4096;turned=0}
-  {const a=cos(turned),b=sin(turned),x=gone===null?roads.position.x:-gone,y=gone===null?roads.position.y:0;common.world.value.set(a,-b,-(a*x-b*y),b,a,-(b*x+a*y),0,0,1)}
+  let ox=0,oy=0;if(roads.visible){const a=turned=PI/2-pose[2];ox=-(pose[0]*cos(a)+pose[1]*sin(a))-BUMPER;oy=pose[0]*sin(a)-pose[1]*cos(a)+pose[4];gone=null}else{if(gone===null)gone=0;gone=(gone+v*dt)%4096;turned=0}
+  {const a=cos(turned),b=sin(turned),x=gone===null?ox:-gone,y=gone===null?oy:0;common.world.value.set(a,-b,-(a*x-b*y),b,a,-(b*x+a*y),0,0,1)}
   common.brake.value=mix(common.brake.value,m.lamps[0]?1:0,k);
   // The path; also where the road under our lane goes when the map has none
   if(m.path&&m.path[0].length>1){
@@ -380,19 +423,25 @@ function draw(now){
     const u=way.material.uniforms,colour=way.geometry.attributes.far;u.c.value.set((opt.night?NIGHT:DAY).idle);u.rainbow.value=m.engaged?1:0;u.t.value=now/9000%1;
     for(let i=0;i<N;i++){const d=mix(.4,max(end,.8),i/(N-1));colour.setX(i*2,d);colour.setX(i*2+1,d)}colour.needsUpdate=true;
     lay(way,.4,max(end,.8),at,.92,-.92,f=>(m.engaged?.9:.4)*min(1,f*8+.25)*(1-ease((f-.45)/.55)));
-    lay(ground,-30,120,at,4.6,-4.6);
-  }else{way.visible=false;pathNow=null;lay(ground,-30,120,()=>0,4.6,-4.6)}
+    bed(at,clamp(end,15,60));  // where the map has roads, only as far as the path is known
+  }else{way.visible=false;pathNow=null;bed(()=>0,15)}
   // A curve that comes and goes softly
-  const soft=(b,now,show,i,l,ink,half,strength)=>{if(l)now[i]=follow(now[i],even(l),k);show[i]=clamp(show[i]+(l?dt:-dt)*3,0,1);const c=now[i];if(!show[i])now[i]=null;
-    if(c&&show[i]){b.material.uniforms.c.value.copy(ink);lay(b,c[0][0],c[0][23],d=>look(c,d),half,-half,f=>strength*show[i]*min(1,f*8)*(1-ease((f-.55)/.45)))}else b.visible=false};
+  const soft=(b,now,show,i,l,ink,half,strength,clear=()=>1)=>{if(l)now[i]=follow(now[i],calm(l),k);show[i]=clamp(show[i]+(l?dt:-dt)*3,0,1);const c=now[i];if(!show[i])now[i]=null;
+    if(c&&show[i]){b.material.uniforms.c.value.copy(ink);lay(b,c[0][0],c[0][23],d=>look(c,d),half,-half,f=>strength*show[i]*min(1,f*8)*(1-ease((f-.55)/.45))*clear(mix(c[0][0],c[0][23],f),look(c,mix(c[0][0],c[0][23],f))))}else b.visible=false};
+  // The lines of our lane as the car's own camera sees them. Gone means it does not see them.
+  // Far away one of them can run off, mostly at a junction: from where the lane is no longer as wide as beside us, the line that bends more fades out
+  rails.forEach((r,i)=>{const l=m.camera&&m.camera.lines[i];if(l)railNow[i]=follow(railNow[i],l,k);railShow[i]=clamp(railShow[i]+(l?dt:-dt)*4,0,1);if(!l&&!railShow[i])railNow[i]=null});
+  const want=[99,99];if(railNow[0]&&railNow[1]){const y=(i,d)=>look(railNow[i],d),wide=y(0,3)-y(1,3);
+    for(let d=8;d<=60;d+=2)if(abs(y(0,d)-y(1,d)-wide)>.5){const bend=i=>abs(y(i,d)-y(i,0)-(y(i,0)-y(i,-4))/4*d);want[bend(0)>bend(1)?0:1]=d;break}}
+  const drawn=(i,d)=>railNow[i]?railShow[i]*(1-ease((d-railEnd[i]+12)/12)):0;
+  rails.forEach((r,i)=>{railEnd[i]=mix(railEnd[i],want[i],k*.4);const c=railNow[i];
+    if(c){const a=c[0][0],b=c[0].at(-1);r.material.uniforms.c.value.copy(railInk);lay(r,a,b,d=>look(c,d),.34,-.34,f=>drawn(i,mix(a,b,f))*min(1,f*6)*(1-ease((f-.6)/.4)))}else r.visible=false});
   const sides=m.lines.filter(l=>l[0]===1).map(l=>l[1]),at8=c=>look(c,min(8,c[0].at(-1)));
-  edges.forEach((e,i)=>soft(e,edgeNow,edgeShow,i,sides.find(c=>(at8(c)>0)===!i),edgeInk,.36,.75));
+  edges.forEach((e,i)=>soft(e,edgeNow,edgeShow,i,sides.find(c=>(at8(c)>0)===!i),edgeInk,.36,.6,
+    (d,y)=>railNow[i]?mix(1,ease(((y-look(railNow[i],d))*(i?-1:1)-.4)/.9),drawn(i,d)):1));  // not through or right beside the line of our lane
   // The far lines of the lanes beside us, which only openpilot's model sees
   const outer=m.lines.filter(l=>l[0]===0).map(l=>l[1]),mine=i=>m.camera&&m.camera.lines[i]?at8(m.camera.lines[i]):i?-1.75:1.75;
   beside.forEach((b,i)=>{const s=i?-1:1;soft(b,besideNow,besideShow,i,outer.find(c=>{const y=(at8(c)-mine(i))*s;return y>2.3&&y<5}),railInk,.3,.5)});
-  // The lines of our lane as the car's own camera sees them. Gone means it does not see them
-  rails.forEach((r,i)=>{const l=m.camera&&m.camera.lines[i];if(l)railNow[i]=follow(railNow[i],l,k);railShow[i]=clamp(railShow[i]+(l?dt:-dt)*4,0,1);if(!l&&!railShow[i])railNow[i]=null;const c=railNow[i];
-    if(c){r.material.uniforms.c.value.copy(railInk);lay(r,c[0][0],c[0].at(-1),d=>look(c,d),.34,-.34,f=>railShow[i]*min(1,f*6)*(1-ease((f-.6)/.4)))}else r.visible=false});
   for(const c of cars){
     c.d+=(c.to[0]-c.d)*k*.8;c.lat+=(c.to[1]-c.lat)*k*.8;c.angle+=wrap(c.to[2]-c.angle)*k;
     const g=c.mesh,half=g.userData.l/2;g.position.set(c.d+(c.d<-LEN/2?LEN-half:half),c.lat,0);g.rotation.z=c.angle+(c.on?PI:0);for(const b of g.paint)b.material=(g.skin||mats)[c.kind==="lead"?"lead":"car"];
@@ -408,7 +457,7 @@ function draw(now){
 const railInk=new T.Color(),edgeInk=new T.Color(),out=new T.Vector3();let gone=0,turned=0;
 function paint(){
   const c=opt.night?NIGHT:DAY;document.documentElement.classList.toggle("night",opt.night);
-  for(const n in mats)mats[n].color.set(c[n]);railInk.set(c.line);edgeInk.set(c.edge);common.horizon.value.set(c.horizon);common.land.value.set(c.land);heaven.uniforms.high.value.set(c.sky);common.beam.value=c.beam;
+  for(const n in mats)mats[n].color.set(c[n]);railInk.set(c.line);edgeInk.set(c.edge);common.horizon.value.set(c.horizon);common.land.value.set(c.land);common.kerb.value.set(c.kerb);heaven.uniforms.high.value.set(c.sky);common.beam.value=c.beam;
   common.reach.value.set(...(opt.top?[80,150]:[45,105]));for(const b of[...rails,...beside,...edges])b.material.uniforms.halo.value=opt.night?.24:.1;
   for(const{uniforms:u,userData:d}of skins){u.dim.value=opt.night?.86:1;u.paint.value.set(d.fixed?d.paint:c[d.paint]);u.haze.value.set(c.horizon);u.reach.value.set(55,150)}
   $("top").className=opt.top?"on":"";$("split").className=opt.split?"on":"";$("dark").textContent=opt.night?"白天":"夜間";
