@@ -1,2 +1,5 @@
 # small numeric files that are kept in the repository itself, not in Git LFS
 *.npz -filter -diff -merge -text
+# made by compile_window_warp.py and compile_launch.py, byte for byte those of commaai/openpilot
+vision/big_window_*.pkl -filter -diff -merge -text
+vision/big_launch_*.pkl -filter -diff -merge -text

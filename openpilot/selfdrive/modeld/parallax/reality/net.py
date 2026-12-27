@@ -180,6 +180,7 @@ class View:
     self.ring = Tensor.zeros(1, self.c_ring, RING_H, RING_W).contiguous().realize()
     self.road = Tensor.zeros(1, self.c_road, self.road_nx, ROAD_Y).contiguous().realize()
     self.block_now = None
+    self.held = {}   # what put and copies gave, by name
     self.lit = None   # the lamps, and our own car with them
     self.off = np.zeros(3)   # where the car stands in the block: m ahead, m left, radians left
     self.off_drawn = np.zeros(3)   # the same in block_now, which stays as it was until a moment is done
@@ -194,6 +195,29 @@ class View:
   def run(self, stage, *x):
     self.stage = stage
     return self.stages[stage](*x)
+
+  def put(self, name, *arrays):
+    """numpy -> Tensors. Those of one name are always the same ones, with other numbers in them: a new Tensor goes through all of tinygrad's scheduler, which
+    takes long on the comma's small cores"""
+    arrays = [np.ascontiguousarray(a, np.int32 if a.dtype == np.int32 else np.float32) for a in arrays]
+    held = self.held.get(name)
+    if held is None or [t.shape for t in held] != [a.shape for a in arrays] or held[0]._buffer().get_storage().host is None:   # not on the PC's chip
+      held = self.held[name] = [Tensor(a).realize() for a in arrays]
+    else:
+      held[0]._buffer().allocator.dev.synchronize()   # a program may still read them
+      for t, a in zip(held, arrays, strict=True):
+        t._buffer().host[:] = memoryview(a).cast('B')
+    return held
+
+  def copies(self, name, tensors):
+    """of what a jit gave: its results are in the same places each time"""
+    held = self.held.get(name)
+    if held is None or held[0]._buffer().get_storage().host is None:
+      held = self.held[name] = [t.clone().realize() for t in tensors]
+    else:
+      for new, t in zip(held, tensors, strict=True):
+        new._buffer().host[:] = t._buffer().as_memoryview(allow_zero_copy=True)
+    return held
 
   # layers
   def conv(self, name, x, groups=1):
@@ -416,8 +440,14 @@ class View:
       return ((f[j[0]] * w).sum(-1) * (1 - fa) + (f[j[1]] * w).sum(-1) * fa).contiguous()
     return at, between, inside, pz
 
+  def odd(self, d):
+    """[rays, 3]. When their number is a multiple of 16 a few come with it that see nothing: else the comma's chip reads the table of all steps as a
+    picture, and _march takes 39 ms, not 6"""
+    return d if len(self.rays) % 16 else d.pad(((0, 8), (0, 0)))
+
   def _solid(self, solid, eye, d, off, free):
-    """-> how much of what is at each step gets to the eye [steps, rays], all of it, and log m to it [rays]"""
+    """-> how much of what is at each step gets to the eye [steps, rays with those of odd()], all of it, and log m to it [rays]"""
+    d, n = self.odd(d), d.shape[0]
     _, between, inside, pz = self.way(eye, d, off)
     solid = between(solid.reshape(-1, 4))
     way = self.steps.reshape(-1, 1) * d.square().sum(1).sqrt().reshape(1, -1)   # m
@@ -426,11 +456,12 @@ class View:
     solid = solid.contiguous()
     k = ((-(solid.cumsum(0) - solid)).exp() * (1 - (-solid).exp())).contiguous()
     full = k.sum(0).contiguous()
-    return stored(k, full, (k * self.steps.log().reshape(-1, 1)).sum(0) + (1 - full) * FAR)
+    return stored(k, full[:n], ((k * self.steps.log().reshape(-1, 1)).sum(0) + (1 - full) * FAR)[:n])
 
   def _march(self, look, k, eye, d, off):
-    at, _, _, _ = self.way(eye, d, off)
+    at, _, _, _ = self.way(eye, self.odd(d), off)
     look = look.reshape(-1, self.c_look)
+    # with the rays of odd(). _join cuts them off: a cut here makes this slow again
     return (at(0, look, k).sum(0).contiguous() + at(1, look, k).sum(0).contiguous()).contiguous().realize()   # [rays, channels]
 
   def _paint(self, lamps):
@@ -465,7 +496,7 @@ class View:
   def _join(self, look, full, depth, own, cover, own_2, cover_2, which, ring, i, w, more):
     """which: the number of each ray among those of our own car"""
     own, cover = own.cat(own_2, Tensor.zeros(1, self.c_look))[which].contiguous(), cover.cat(cover_2, Tensor.zeros(1))[which].contiguous()
-    left = (1 - cover).unsqueeze(1)
+    look, left = look[:full.shape[0]], (1 - cover).unsqueeze(1)
     far = self.take(ring.reshape(self.c_ring, -1).transpose(0, 1).contiguous(), i, w) * (1 - full).unsqueeze(1)
     x = Tensor.cat(look * left + own, far * left, *(a.unsqueeze(1) for a in (full, *more[:3], depth / 3 - 1, more[3])), dim=1)
     x = x.transpose(0, 1).reshape(1, -1, self.rows, self.cols).pad((0, -self.cols % 8, 0, 0))
@@ -575,9 +606,13 @@ class View:
     x = x.cat(cover.reshape(1, 1, self.rows, self.cols).interpolate((4 * self.rows, 4 * self.cols)), dim=1)
     return (x * 255 + .5).clip(0, 255).cast('uint8')[0].permute(1, 2, 0).flatten().contiguous().realize()
 
+  def ways(self):
+    """where the car stands in each part of the memory"""
+    return self.off, self.off_drawn, self.since, *self.where
+
   def move(self, motion):
     """the car drove on, by this motion since the last call: m ahead, m left, radians left. What the memory holds stays on the road"""
-    for way in (self.off, self.off_drawn, self.since, *self.where):
+    for way in self.ways():
       s, k = np.sin(way[2]), np.cos(way[2])
       way[:3] += k * motion[0] - s * motion[1], s * motion[0] + k * motion[1], motion[2]
     self.turned += motion[2]
@@ -594,8 +629,6 @@ class View:
   def look_in_parts(self, c, g):
     """c [1, 128, 24] and g [1, 32, 512]: the vision features of the frame up to which the car has moved. Between two parts the car may move on and
     pictures may be drawn"""
-    def put(*a):
-      return [Tensor(np.ascontiguousarray(x)).realize() for x in a]
     self.since[:] = 0
     if np.hypot(*self.off[:2]) > NEW_BLOCK_M or self.off[0] < -NEW_BLOCK_BACK or abs(self.off[2]) > NEW_BLOCK_TURN:
       s, k = np.sin(self.off[2]), np.cos(self.off[2])
@@ -604,14 +637,15 @@ class View:
       i, w = corners(b, a, NY, self.nx)
       inside = (a > -.5) & (a < self.nx - .5) & (b > -.5) & (b < NY - .5)
       edge = (1 + np.minimum(a, self.nx - 1 - a)).clip(0, 1) * (1 + np.minimum(b, NY - 1 - b)).clip(0, 1)   # nothing lies outside
-      self.map.assign(self.run('anew', self.map, *put(i, (w * inside * edge).astype(np.float32)))).realize()
-      self.road.assign(self.run('anew_road', self.road, *put(self.stands(self.off)))).realize()
+      self.map.assign(self.run('anew', self.map, *self.put('anew', i, (w * inside * edge).astype(np.float32)))).realize()
+      self.road.assign(self.run('anew_road', self.road, *self.put('anew_road', self.stands(self.off)))).realize()
       self.off[:] = 0
     az = np.radians((np.arange(RING_W) + .5) * 2.5 - 180)[None] - self.turned
     el = np.radians((np.arange(RING_H) + .5) * 2.5 - 12)[:, None]
     x, y, z = (np.broadcast_to(400 * a, (RING_H, RING_W)).ravel() for a in (np.cos(el) * np.cos(az), np.cos(el) * np.sin(az), np.sin(el)))
-    off, far = put(self.stands(self.off), np.stack((x, y, z)).astype(np.float32))
-    q = self.run('eyes_8', *put(c, g))
+    off, far = self.put('look', self.stands(self.off), np.stack((x, y, z)).astype(np.float32))
+    to_read = self.put('to_read', *self.to_read())   # now: the car drives on while the parts of this look wait for their turn
+    q = self.run('eyes_8', *self.put('features', c, g))
     for stage in ('eyes_16', 'eyes_32', 'eyes_64'):
       q = self.run(stage, q)
       if stage != 'eyes_32':
@@ -621,13 +655,13 @@ class View:
       self.nod = self.run('nods', seen)
     if self.looks:
       # the newest look moves on only when the car has come 5 m or half a radian since the one before it, so that the kept ones lie apart
-      a, b = self.where[:2]
-      if np.hypot(*(a - b)[:2]) > 5 or abs(a[2] - b[2]) > .5 or not b[3]:
+      a, b = self.where[0], self.where[min(1, self.looks - 1)]
+      if self.looks > 1 and (np.hypot(*(a - b)[:2]) > 5 or abs(a[2] - b[2]) > .5 or not b[3]):
         self.seen, self.where = self.seen[-1:] + self.seen[:-1], np.roll(self.where, 1, 0)
       self.run('keep_look', q, seen, self.nod, *self.seen[0])
       self.where[0] = *self.since, 1
     yield
-    new = self.run('lift', q, off, self.eye_lens, self.nod, *put(*self.to_read()))
+    new = self.run('lift', q, off, self.eye_lens, self.nod, *to_read)
     yield
     self.run('keep', self.map, *new)
     yield
@@ -637,7 +671,19 @@ class View:
     self.block_now = self.run('think', self.map)
     self.off_drawn[:] = self.off
 
-  def draw(self, eye, at, lamps=(0, 0, 0)):
+  def draw(self, eye, at, lamps=(0, 0, 0), back=(0., 0., 0.)):
+    """back: the car's way from now to where the picture shows it, as in move. A place that it left a while ago has been seen from close by since then, so
+    that picture is sharper than one of now, and needs fewer looks"""
+    kept, turned = [way.copy() for way in self.ways()], self.turned
+    self.move(back)
+    try:
+      return self.draw_here(eye, at, lamps)
+    finally:
+      for way, old in zip(self.ways(), kept, strict=True):
+        way[:] = old
+      self.turned = turned
+
+  def draw_here(self, eye, at, lamps):
     """lamps of our own car: brake, left, right blinker, 0 or 1 -> uint8 [4 rows, 4 cols, 4]: colour, and how much our own car covers"""
     d = self.rays @ axes(eye, at).T
     e = d / np.linalg.norm(d, axis=1, keepdims=True)
@@ -652,12 +698,9 @@ class View:
     p, q = ((b - eye) / np.where(np.abs(d) < 1e-6, 1e-6, d) for b in self.own_box)
     start, end = np.minimum(p, q).max(1).clip(.3), np.maximum(p, q).min(1)
     step = (end - start).clip(0) / OWN_STEPS * (out > 1.5)
-
-    def put(*a):
-      return [Tensor(np.ascontiguousarray(x, np.int32 if x.dtype == np.int32 else np.float32)).realize() for x in a]
     rays, place = d, eye
     free = np.array([self.far_clear if out > 15.5 else out - 2.5])
-    eye, d, off, off_road, w, more, free, i = put(eye, d, self.stands(self.off_drawn), self.stands(self.off), w, more, free, i)
+    eye, d, off, off_road, w, more, free, i = self.put('draw', eye, d, self.stands(self.off_drawn), self.stands(self.off), w, more, free, i)
     look, solid = self.block_now
     k, full, depth = self.run('solid', solid, eye, d, off, free)
     seen_from = tuple(np.round(np.concatenate((place, at)), 3)), tuple(lamps)
@@ -667,25 +710,25 @@ class View:
       which[theirs] = np.arange(len(theirs))
       theirs = np.resize(theirs, self.own_rays) if len(theirs) else np.zeros(self.own_rays, np.int32)
       if self.lit is None or self.lit[0] != tuple(lamps):
-        self.lit = tuple(lamps), self.run('paint', *put(np.array(lamps, np.float32)))
+        self.lit = tuple(lamps), self.run('paint', *self.put('paint', np.array(lamps, np.float32)))
       halves = []   # each half is short enough for the gap between two of the driving model's frames
-      for half in np.split(theirs, 2):   # the jit's results are the same two places each time: copies of them
-        halves.append([a.clone().realize() for a in self.run('own', self.lit[1], eye, *put(rays[half], start[half], step[half]))])
-      self.own_now = seen_from, halves, put(which)
+      for n, half in enumerate(np.split(theirs, 2)):
+        halves.append(self.copies(f'own_{n}', self.run('own', self.lit[1], eye, *self.put('own', rays[half], start[half], step[half]))))
+      self.own_now = seen_from, halves, self.put('which', which)
     _, own, which = self.own_now
     x, cover = self.run('join', self.run('march', look, k, eye, d, off), full, depth, *own[0], *own[1], *which, self.ring, i, w, more)
-    x, (turn,), near, told = self.run('body', x), put(axes(place, at)), None, ()
+    x, (turn,), near, told = self.run('body', x), self.put('turn', axes(place, at)), None, ()
     if self.looks:
       rays, t, near = self.run('aim', eye, turn, depth)
-      wheres = put(*(np.array([a, b, np.cos(c), np.sin(c), there]) for a, b, c, there in self.where))
+      wheres = self.put('where', *(np.array([a, b, np.cos(c), np.sin(c), there]) for a, b, c, there in self.where))
       # one by one: a jit does not see what lies in a list of lists
       told = self.run('tell', near, cover, *[p for kept, where in zip(self.seen, wheres, strict=True) for p in self.look_up(*kept, where, eye, rays, t)])
     x = self.run('up_1', x, self.road, eye, turn, off_road, depth, cover, near, told)
     return self.run('up_2', cover, *x).numpy().reshape(4 * self.rows, 4 * self.cols, 4)
 
   def look_up(self, seen, nod, where, eye, rays, t):
-    """a jit gives the same two places for every look: copies of them"""
-    return [a.clone().realize() for a in self.run('look_up', seen, nod, where, eye, rays, t, self.eye_lens)]
+    found = self.run('look_up', seen, nod, where, eye, rays, t, self.eye_lens)
+    return found if self.looks == 1 else [a.clone().realize() for a in found]   # the jit has only one place for them
 
   def warm_up(self, times=3):
     """runs everything, which makes the programs, then forgets"""

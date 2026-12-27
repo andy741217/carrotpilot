@@ -19,9 +19,10 @@ MODEL = FOLDER / "big_driving_parallax_tinygrad.pkl"
 SPARE = 2 * 1024 ** 3  # bytes that stay free for the drives
 CHUNK = 1024 * 1024
 # for the picture of the street on the C4's screen (reality/README.md), only when its switch is on: name, SHA-256, size. The weights last: with them it starts
-REALITY = FOLDER / "reality"
-REALITY_FILES = (("programs_763c3c4548bfaa29.pkl.zst", "92429b7f09a077d9e8f855c3cfb0cb578c9df41cee50878e1c50f085adb71ce9", 39935273),
-                 ("view.npz", "7c088f9a640902db66a0b26281efbe5151d4e43f9af90602abd9e816ad32714a", 14012471))
+REALITY = FOLDER / "reality_8a427a9c72ebb5dc"  # each version has its own place: the one of before does not fit the new code
+OLD_REALITY = FOLDER / "reality"
+REALITY_FILES = (("programs_8a427a9c72ebb5dc.pkl.zst", "0307a745cdd86aaa200335cf6b6e7090103ac7da63d0683095857b8168dbbe56", 38044011),
+                 ("view.npz", "1e0b8d4923bf6ec86b5e104913bfc216fbec6c86af6b1f581e1a86d6771651fc", 15285318))
 RETRY = 60.0  # s
 
 
@@ -132,6 +133,7 @@ def main():
     if params.get_bool("RealityView") and not reality_ready():
       bring(reality_ready, download_reality, lambda text: show(f"模型就緒，街景{text}"))
       if reality_ready():
+        shutil.rmtree(OLD_REALITY, ignore_errors=True)
         show("模型就緒，街景就緒")
     time.sleep(5.0)
 

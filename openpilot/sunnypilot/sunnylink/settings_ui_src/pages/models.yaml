@@ -111,7 +111,7 @@ sections:
   - key: RealityView
     widget: toggle
     title: C4 螢幕顯示街景（測試）
-    description: 熄火才能改，下次發動生效。從車子後上方看的街景，由小模型依 Parallax 看到的畫面畫出來，約每秒一張，手指滑動可以轉。只是畫面，不影響方向和煞車，但會多用 C4 的繪圖晶片。只在 Parallax 模型開著時有作用，檔案（54 MB）會在停車連 Wi-Fi 時自動下載。
+    description: 熄火才能改，下次發動生效。從車子後上方看的街景，由小模型依 Parallax 看到的畫面畫出來，每秒一到三張，手指滑動可以轉。只是畫面，不影響方向和煞車，但會多用 C4 的繪圖晶片。只在 Parallax 模型開著時有作用，檔案（53 MB）會在停車連 Wi-Fi 時自動下載。
     enablement:
     - $ref: '#/macros/offroad'
 - id: camera

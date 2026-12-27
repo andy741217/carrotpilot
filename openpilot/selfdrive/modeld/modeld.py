@@ -4,6 +4,7 @@ from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, cast
 import base64
 import ctypes
+from contextlib import nullcontext
 import gc
 from functools import cached_property
 import os
@@ -53,8 +54,11 @@ from openpilot.selfdrive.modeld.parallax.live import (NavReader, lane_assist_ste
                                                        prepare_side_view, replay_graph, start_cabin_process, start_side_process, use_cabin_process,
                                                        use_side_process)
 from openpilot.selfdrive.modeld.parallax.reality.memory import ModelFeatures
+from openpilot.selfdrive.modeld.parallax.vision.cache_clear import clear_caches_when_idle
+from openpilot.selfdrive.modeld.parallax.vision.launch import addresses_in_one_piece, launch_path, one_launch
 from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
 from openpilot.selfdrive.modeld.parallax.vision.taps import STOCK, WIDTH
+from openpilot.selfdrive.modeld.parallax.vision.window import SIZES as WINDOW_SIZES, cut, window_bytes, window_start, window_warp_path
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
 from openpilot.sunnypilot.livedelay.helpers import get_lat_delay
 from openpilot.sunnypilot.modeld_v2.camera_offset_helper import CameraOffsetHelper
@@ -175,7 +179,7 @@ def compile_copy(tensor: Tensor) -> Callable[[], Tensor]:
 class ModelState(ModelStateBase):
   prev_desire: np.ndarray  # for tracking the rising edge of the pulse
 
-  def __init__(self, cam_w: int, cam_h: int, chestnut: bool):
+  def __init__(self, cam_w: int, cam_h: int, chestnut: bool, short_ways: bool = True):
     ModelStateBase.__init__(self)
     replay = replay_graph() if chestnut else None
     self.parallax_row = None
@@ -191,6 +195,19 @@ class ModelState(ModelStateBase):
 
     stride, y_height, uv_height, _ = get_nv12_info(cam_w, cam_h)
     self.frame_copy_size = stride * (y_height + uv_height)
+    self.cam = cam_w, cam_h, stride, y_height
+    # the Chestnut gets only the part of the pictures that the warp reads (window.py), and the whole ones for a transform that does not fit
+    self.run_window = None
+    if short_ways and self.parallax_runner is not None and (window_path := window_warp_path(cam_w, cam_h)).is_file():
+      try:
+        with open(window_path, 'rb') as f:
+          window = pickle.load(f)['run']
+        window.captured._linear = lower_and_compile(window.captured._linear)
+        self.run_window = window
+      except Exception:
+        cloudlog.exception("the window warp does not load")
+    self.use_window, self.use_launch = self.run_window is not None, False
+    self.whole_pictures = 0
     self.pack_inputs()
     with open(MODELS_DIR / f'{"big_" if chestnut else ""}driving_warp_{cam_w}x{cam_h}_tinygrad.pkl', 'rb') as f:
       self.run_warp = pickle.load(f)['run']
@@ -199,6 +216,26 @@ class ModelState(ModelStateBase):
     self.run_model.captured._linear = lower_and_compile(self.run_model.captured._linear)
     self.outputs = {name: Tensor(np.zeros(shape, dtype=dtype), device=device).realize() for name, (shape, dtype, device) in jits['output_specs'].items()}
     self.copy_outputs = compile_copy(self.outputs['outputs'].to('CPU'))
+    if self.parallax_runner is not None:
+      for run in (self.run_warp, self.run_model, self.run_window):
+        try:
+          if run is not None:
+            run.captured._linear = clear_caches_when_idle(run.captured._linear)
+        except Exception:  # it runs as before
+          cloudlog.exception("the caches are cleared as the file says")
+    # upload, warp and the big model as one launch, two of them: one for each order of the state buffers
+    self.launch: Callable[[], None] | None = None  # in the order of the states now
+    self.next_launch: Callable[[], None] | None = None
+    if self.run_window is not None and (path := launch_path(cam_w, cam_h)).is_file():
+      try:
+        shape, dtype = self.input_shapes['new_img']
+        image = Tensor(np.zeros(shape, dtype=dtype), device=self.model_device).realize()
+        buffers = {'upload': self.input_device, 'upload_host': self.input_host, 'new_img': image}
+        buffers |= {name: self.input_queues[name] for name in self.state_pairs} | self.outputs
+        self.launch, self.next_launch = one_launch(path, self.run_model, self.offsets, buffers, self.state_pairs)
+        self.use_launch = True
+      except Exception:
+        cloudlog.exception("the one launch does not load")
     self.parser = Parser()
 
   def pack_inputs(self) -> None:
@@ -207,21 +244,48 @@ class ModelState(ModelStateBase):
                          for name, (shape, dtype) in self.input_shapes.items() if name in self.state_pairs}
     shapes = {'tfm': (2, 3, 3)} | {name: shape for name, (shape, _) in self.input_shapes.items()
                                    if name not in self.state_pairs and name != 'new_img'}
+    if self.run_window is not None:
+      shapes['start'] = (2, 2)
     npy_size = sum(round_up(math.prod(shape) * 4, 128) for shape in shapes.values())
-    self.packed_input = np.zeros(npy_size + 2 * self.frame_copy_size, dtype=np.uint8)
+    window_sizes = [window_bytes(size) for size in WINDOW_SIZES]
+    self.packed_input = np.zeros(npy_size + (2 * self.frame_copy_size if self.run_window is None else sum(window_sizes)), dtype=np.uint8)
     self.input_host = Tensor(self.packed_input, device='NPY')
     self.input_device = self.input_host.to(self.model_device)
     self.copy_inputs = compile_copy(self.input_device)
     self.copy_inputs()
     self.npy = {}
     offset = 0
+    self.offsets = {'input_frame': npy_size}
     for name, shape in shapes.items():
-      self.npy[name] = np.ndarray(shape, dtype=np.float32, buffer=self.packed_input, offset=offset)
-      self.input_queues[name] = input_view(self.input_device._buffer(), shape, dtypes.float32, offset)
+      self.offsets['M_inv' if name == 'tfm' else name] = offset
+      self.npy[name] = np.ndarray(shape, dtype=np.int32 if name == 'start' else np.float32, buffer=self.packed_input, offset=offset)
+      self.input_queues[name] = input_view(self.input_device._buffer(), shape, dtypes.int32 if name == 'start' else dtypes.float32, offset)
       offset += round_up(self.npy[name].nbytes, 128)
-    self.frames = self.packed_input[npy_size:].reshape(2, self.frame_copy_size)
-    self.warp_inputs = {'input_frame': input_view(self.input_device._buffer(), self.frames.shape, dtypes.uint8, npy_size),
-                        'M_inv': self.input_queues.pop('tfm')}
+    tfm = self.input_queues.pop('tfm')
+    if self.run_window is None:
+      self.frames = self.packed_input[npy_size:].reshape(2, self.frame_copy_size)
+      self.warp_inputs = {'input_frame': input_view(self.input_device._buffer(), self.frames.shape, dtypes.uint8, npy_size), 'M_inv': tfm}
+      return
+    self.windows = np.split(self.packed_input[npy_size:], window_sizes[:1])
+    self.window_inputs = {'input_frame': input_view(self.input_device._buffer(), (sum(window_sizes),), dtypes.uint8, npy_size), 'M_inv': tfm,
+                          'start': self.input_queues.pop('start')}
+    self.frames = np.zeros((2, self.frame_copy_size), dtype=np.uint8)
+    self.frames_host = Tensor(self.frames, device='NPY')
+    self.frames_device = self.frames_host.to(self.model_device)
+    self.copy_frames = compile_copy(self.frames_device)
+    self.copy_frames()
+    self.warp_inputs = {'input_frame': input_view(self.frames_device._buffer(), self.frames.shape, dtypes.uint8, 0), 'M_inv': tfm}
+
+  def cut_windows(self, bufs: Mapping[str, VisionBuf | np.ndarray]) -> bool:
+    """the windows of both pictures into the upload. False: the whole pictures go, a transform needs more than its window"""
+    width, height, stride, y_height = self.cam
+    starts = [window_start(tfm, size, width, height) for tfm, size in zip(self.npy['tfm'], WINDOW_SIZES, strict=True)]
+    for i, (key, start, size) in enumerate(zip(self.vision_input_names, starts, WINDOW_SIZES, strict=True)):
+      if start is None:
+        return False
+      self.npy['start'][i] = start
+      cut(self.windows[i], np.frombuffer(bufs[key].data, dtype=np.uint8, count=self.frame_copy_size), start, size, stride, y_height)
+    return True
 
   def slice_outputs(self, model_outputs: np.ndarray, output_slices: dict[str, slice]) -> dict[str, np.ndarray]:
     return {k: model_outputs[np.newaxis, v] for k,v in output_slices.items()}
@@ -229,8 +293,15 @@ class ModelState(ModelStateBase):
   def run(self, bufs: Mapping[str, VisionBuf | np.ndarray], transforms: dict[str, np.ndarray],
           inputs: dict[str, np.ndarray], after_enqueue: Callable[[], None] | None = None) -> dict[str, np.ndarray]:
     for i, key in enumerate(self.vision_input_names):
-      np.copyto(self.frames[i], np.frombuffer(bufs[key].data, dtype=np.uint8, count=self.frame_copy_size))
       self.npy['tfm'][i] = transforms[key]
+    window = self.use_window and self.cut_windows(bufs)
+    if not window:
+      if self.use_window:
+        self.whole_pictures += 1
+        if self.whole_pictures % 200 == 1:
+          cloudlog.error(f"the warp needs more than its window, whole pictures sent: {self.whole_pictures}")
+      for i, key in enumerate(self.vision_input_names):
+        np.copyto(self.frames[i], np.frombuffer(bufs[key].data, dtype=np.uint8, count=self.frame_copy_size))
 
     # Model decides when action is completed, so desire input is just a pulse triggered on rising edge
     inputs['desire_pulse'][0] = 0
@@ -240,9 +311,17 @@ class ModelState(ModelStateBase):
     self.npy['action_t'][:] = inputs['action_t']
 
     for attempt in range(NOT_FINITE_RETRIES + 1):
-      self.copy_inputs()
-      self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
-      self.run_model(output_buffers=self.outputs, **self.input_queues)
+      if window and self.use_launch and self.launch is not None:
+        self.launch()
+      else:
+        self.copy_inputs()
+        if window:
+          self.input_queues['new_img'] = self.run_window(**self.window_inputs)
+        else:
+          if self.run_window is not None:
+            self.copy_frames()
+          self.input_queues['new_img'] = self.run_warp(**self.warp_inputs)
+        self.run_model(output_buffers=self.outputs, **self.input_queues)
       if self.chestnut and (err := Device[cast(str, self.outputs['outputs'].device)].error_state.host.view(fmt='q')[0]):
         raise RuntimeError(f"chestnut failed with {err}")
       if after_enqueue is not None and attempt == 0:
@@ -256,6 +335,7 @@ class ModelState(ModelStateBase):
       raise RuntimeError("model output not finite")
     for name, next_name in self.state_pairs.items():
       self.input_queues[name], self.outputs[next_name] = self.outputs[next_name], self.input_queues[name]
+    self.launch, self.next_launch = self.next_launch, self.launch
     return self._decode_output(model_output)
 
   def _decode_output(self, model_output: np.ndarray) -> dict[str, np.ndarray]:
@@ -273,8 +353,18 @@ class ModelState(ModelStateBase):
     dummy_frames = {k: np.zeros(self.frame_copy_size, dtype=np.uint8) for k in self.vision_input_names}
     eye = np.eye(3, dtype=np.float32)
     dims = {'desire_pulse': ModelConstants.DESIRE_LEN, 'traffic_convention': 2, 'action_t': 2}
-    self.run(dummy_frames, dict.fromkeys(self.vision_input_names, eye), {k: np.zeros(v, dtype=np.float32) for k, v in dims.items()})
+    with addresses_in_one_piece() if self.run_window is not None else nullcontext():
+      if self.run_window is not None:
+        self.check_short_ways(dims)
+      self.run(dummy_frames, dict.fromkeys(self.vision_input_names, eye), {k: np.zeros(v, dtype=np.float32) for k, v in dims.items()})
+    if self.parallax_runner is not None:
+      way = 'one launch' if self.use_launch else 'the window, launches apart' if self.use_window else 'whole pictures'
+      cloudlog.warning(f"to the Chestnut: {way}")
+    self.whole_pictures = 0
     self.packed_input[:] = 0
+    self.reset_queues()
+
+  def reset_queues(self) -> None:
     self.reset_parallax()
     for key in self.state_pairs:
       self.input_queues[key].assign(0).realize()
@@ -285,6 +375,36 @@ class ModelState(ModelStateBase):
     self.parallax_row = None
     if self.parallax_runner is not None:
       self.parallax_runner.reset()
+
+  def check_short_ways(self, dims: Mapping[str, int]) -> None:
+    """Not upstream's: the files of the two short ways were made for upstream's tinygrad, here another one runs them. So before each drive the same
+    made-up pictures go every way, from empty states: the one launch in both orders of the states, the whole pictures as always, and the window.
+    A way that fails or gives any other number than the whole pictures is not used in this drive."""
+    rng = np.random.default_rng(1)
+    frames = {k: rng.integers(0, 256, self.frame_copy_size, dtype=np.uint8) for k in self.vision_input_names}
+    width, height, *_ = self.cam
+    middle = np.array([[.9, .01, .35 * width], [-.01, .9, .35 * height], [0., 0., 1.]], dtype=np.float32)
+
+    def answer(window: bool, launch: bool) -> list[np.ndarray] | None:
+      self.use_window, self.use_launch, self.whole_pictures = window, launch, -1
+      try:
+        self.reset_queues()
+        self.run(frames, dict.fromkeys(self.vision_input_names, middle), {k: np.full(v, .5, dtype=np.float32) for k, v in dims.items()})
+        return [cast(np.ndarray, self.parallax_row), *(self.input_queues[name].numpy().copy() for name in self.state_pairs)]
+      except Exception:
+        cloudlog.exception(f"a way to the big model fails, window: {window}, one launch: {launch}")
+        return None
+
+    have_launch = self.launch is not None
+    launches = [answer(True, True) for _ in range(2)] if have_launch else []  # each run changes the order of the states
+    whole, window = answer(False, False), answer(True, False)
+
+    def same(other: list[np.ndarray] | None) -> bool:
+      return whole is not None and other is not None and all(np.array_equal(a, b, equal_nan=True) for a, b in zip(whole, other, strict=True))
+    self.use_window = same(window)
+    self.use_launch = self.use_window and have_launch and all(same(launch) for launch in launches)
+    if not self.use_window or not self.use_launch:
+      cloudlog.error(f"short ways to the big model that are not used: window {same(window)}, one launch {[same(launch) for launch in launches]}")
 
 
 def main(demo=False):
@@ -337,7 +457,7 @@ def main(demo=False):
       nonlocal big_model
       try:
         wait_for_chestnut()
-        m = ModelState(cam_w, cam_h, True)
+        m = ModelState(cam_w, cam_h, True, short_ways=not params.get_bool("ChestnutRetry"))  # after a failed load the way of before
         m.warmup()
         big_model = m
       except Exception:
@@ -412,6 +532,8 @@ def main(demo=False):
   long_only = model.parallax_runner is not None and bool(params.get("ParallaxLongOnly", return_default=True))
   # for the picture of the street on the screen (parallax/reality), only when it is on: a copy of what Big sees, after the driving output is sent
   reality_features = ModelFeatures() if model.parallax_runner is not None and params.get_bool("RealityView") else None
+  if reality_features is not None:
+    reality_features.one_launch(model.use_launch)
   nav_reader = NavReader() if model.parallax_runner is not None else None
   # the head hears the last 1.6 s of the microphone; every message is kept, so the sockets are not conflated
   audio_sock = messaging.sub_sock('rawAudioData', conflate=False) if model.parallax_runner is not None else None

@@ -322,7 +322,8 @@ class TestLoop(unittest.TestCase):
     settings = mock.MagicMock(get_bool=lambda key: False, get=lambda key, **kwargs:
                               b"" if key == "CarParams" else 0.0 if key == "CameraOffset" else long_only if key == "ParallaxLongOnly" else 1)
     with mock.patch.multiple(
-        modeld, ModelState=lambda w, h, chestnut: make(big if chestnut else small, chestnut), VisionIpcClient=Camera, SubMaster=lambda *a, **k: sm,
+        modeld, ModelState=lambda w, h, chestnut, short_ways=True: make(big if chestnut else small, chestnut),
+        VisionIpcClient=Camera, SubMaster=lambda *a, **k: sm,
         PubMaster=lambda names: Obj(send=lambda name, msg: sent.append((name, msg))), Params=lambda: settings, chestnut_compiled=lambda: True,
         chestnut_present=lambda: True, wait_for_chestnut=lambda: None, config_realtime_process=lambda *args: None, get_lat_delay=lambda params, delay: delay,
         get_demo_car_params=lambda: Obj(brand="hyundai", longitudinalActuatorDelay=0.5)), \
