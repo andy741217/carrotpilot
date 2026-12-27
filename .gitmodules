@@ -22,3 +22,7 @@
 	path = openpilot/sunnypilot/neural_network_data
   url = https://github.com/sunnypilot/neural-network-data.git
 
+[submodule "tinygrad_reality"]
+	path = tinygrad_reality
+	url = https://github.com/tinygrad/tinygrad.git
+	shallow = true

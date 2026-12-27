@@ -13,6 +13,7 @@ from openpilot.selfdrive.ui.mici.onroad.long_indicator import LongIndicator
 from openpilot.selfdrive.ui.mici.onroad.model_renderer import ModelRenderer
 from openpilot.selfdrive.ui.mici.onroad.navigation import NavigationPanel, PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.confidence_ball import ConfidenceBall
+from openpilot.selfdrive.ui.mici.onroad.reality_view import EDGE, RealityView
 from openpilot.selfdrive.ui.mici.onroad.cameraview import CameraView
 from openpilot.system.ui.lib.application import FontWeight, gui_app, MousePos, MouseEvent, TextAlignment, TextAlignmentVertical
 from openpilot.system.ui.widgets.label import UnifiedLabel
@@ -71,6 +72,11 @@ class BookmarkIcon(Widget):
     self._triggered_time: float = 0.0
     self._triggered_duration = 1.5
     self._swipe_expired = False
+    self._from_edge = False
+
+  def set_from_edge(self, from_edge: bool):
+    """Only swipes that start at the right edge of the screen: the others are the Reality View's"""
+    self._from_edge = from_edge
 
   def is_swiping_left(self) -> bool:
     """Check if currently swiping left (for scroller to disable)."""
@@ -114,6 +120,10 @@ class BookmarkIcon(Widget):
       return
 
     if mouse_event.left_pressed:
+      if self._from_edge and mouse_event.pos.x < self._rect.x + self._rect.width - EDGE:
+        self._is_swiping = self._is_swiping_left = False
+        return
+
       if self._state == BookmarkState.TRIGGERED:
         self._triggered_time = rl.get_time()
         self._triggered_duration = 0.5
@@ -179,6 +189,8 @@ class AugmentedRoadView(CameraView):
     # Bookmark icon with swipe gesture
     self._bookmark_icon = BookmarkIcon(bookmark_callback)
 
+    self._reality_view = RealityView()
+    self._reality_view_shown = False
     self._navigation = NavigationPanel()
     self._model_renderer = ModelRenderer()
     self._hud_renderer = HudRenderer()
@@ -201,6 +213,10 @@ class AugmentedRoadView(CameraView):
     """Check if currently swiping left (for scroller to disable)."""
     return self._bookmark_icon.is_swiping_left()
 
+  def is_swiping_view(self) -> bool:
+    """Check if a finger turns the Reality View (for scroller to disable)."""
+    return self._reality_view.swiping
+
   def _update_state(self):
     super()._update_state()
 
@@ -218,14 +234,20 @@ class AugmentedRoadView(CameraView):
       self._offroad_label.set_font_size(46)
       self._offroad_sublabel.set_text("to use sunnypilot")
 
+  def _handle_mouse_event(self, mouse_event: MouseEvent):
+    super()._handle_mouse_event(mouse_event)
+    if not self._reality_view_shown:
+      self._reality_view.touched_without_view(mouse_event)
+
   def _handle_mouse_release(self, mouse_pos: MousePos):
     # Don't trigger click callback if bookmark was triggered
-    if not self._bookmark_icon.interacting():
+    if not self._bookmark_icon.interacting() and not self._reality_view.swiped:
       super()._handle_mouse_release(mouse_pos)
 
   def _render(self, rect: rl.Rectangle):
     # Offroad shows the side panel in its disengaged state with text in the camera area
     if not ui_state.started:
+      self._reality_view_shown = False
       rl.draw_rectangle_rec(self.rect, rl.BLACK)
       self._render_offroad_text(rl.Rectangle(self.rect.x + SIDE_PANEL_WIDTH, self.rect.y, self.rect.width - SIDE_PANEL_WIDTH, self.rect.height))
       self._hud_renderer.set_wheel_critical_icon(False)
@@ -240,6 +262,12 @@ class AugmentedRoadView(CameraView):
 
     alert_to_render, not_animating_out = self._alert_renderer.will_render()
     show_navigation = ui_state.navigation_enabled and ui_state.nav_destination_set and alert_to_render is None
+
+    self._reality_view_shown = self._reality_view.ready
+    self._bookmark_icon.set_from_edge(self._reality_view_shown)
+    if self._reality_view_shown:
+      self._render_reality_view(alert_to_render, show_navigation)
+      return
 
     side_panel = 0 if show_navigation else SIDE_PANEL_WIDTH
     self._content_rect = rl.Rectangle(self.rect.x + side_panel, self.rect.y,
@@ -291,6 +319,24 @@ class AugmentedRoadView(CameraView):
     if show_navigation:
       self._navigation.render(rl.Rectangle(self._content_rect.x + self._content_rect.width, self.rect.y, PANEL_WIDTH, self.rect.height))
 
+    self._bookmark_icon.render(self.rect)
+
+  def _render_reality_view(self, alert, show_navigation: bool):
+    """The street around the car on the whole screen, in place of the camera. Our own warnings stay on it"""
+    self._content_rect = self.rect
+    rl.begin_scissor_mode(int(self.rect.x), int(self.rect.y), int(self.rect.width), int(self.rect.height))
+    self._reality_view.render(self.rect)
+    self._hud_renderer.set_can_draw_top_icons(alert is None)
+    self._hud_renderer.set_wheel_critical_icon(False)
+    self._driver_state_renderer.set_warning(False)
+    self._hud_renderer.set_torque_bar_hidden(alert is not None and alert.status == log.SelfdriveState.AlertStatus.critical)
+    self._alert_renderer.render(rl.Rectangle(self.rect.x + SIDE_PANEL_WIDTH, self.rect.y, self.rect.width - SIDE_PANEL_WIDTH, self.rect.height))
+    self._hud_renderer.render(self.rect)
+    self._model_renderer.update_has_lead()
+    self._render_left_panel(True)
+    if show_navigation:
+      self._navigation.render(rl.Rectangle(self.rect.x + self.rect.width - PANEL_WIDTH, self.rect.y, PANEL_WIDTH, self.rect.height))
+    rl.end_scissor_mode()
     self._bookmark_icon.render(self.rect)
 
   def _render_offroad_text(self, rect: rl.Rectangle):

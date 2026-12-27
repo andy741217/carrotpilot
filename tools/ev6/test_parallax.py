@@ -1,4 +1,5 @@
 """Offline tests for Parallax with the route of the phone map: the route reaches the head, the head follows it, and everything falls back."""
+import contextlib
 import gzip
 import hashlib
 import http.server
@@ -522,6 +523,15 @@ class TestDownload(unittest.TestCase):
           with self.assertRaises(OSError):
             download.download()
         self.assertFalse(download.ready() or (Path(folder) / "m.part").exists())
+      # the files of the street on the screen: the weights last
+      files = tuple((name, hashlib.sha256(data).hexdigest(), len(data)) for name in ("programs_1.pkl.zst", "view.npz"))
+      with mock.patch.multiple(download, REALITY=Path(folder) / "reality", REALITY_FILES=files):
+        done = []
+        while not download.reality_ready():
+          with contextlib.suppress(OSError):
+            download.download_reality()
+          done.append(sorted(p.name for p in download.REALITY.iterdir()))
+        self.assertEqual(done[-2:], [["programs_1.pkl.zst", "view.part"], ["programs_1.pkl.zst", "view.npz"]])
     server.shutdown()
 
 

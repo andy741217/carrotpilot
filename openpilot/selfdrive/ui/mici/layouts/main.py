@@ -53,7 +53,7 @@ class MiciMainLayout(Scroller):
     self._scroller.set_reset_scroll_at_show(False)
 
     # Disable scrolling when onroad is interacting with bookmark
-    self._scroller.set_scrolling_enabled(lambda: not self._car_onroad_layout.is_swiping_left())
+    self._scroller.set_scrolling_enabled(lambda: not self._car_onroad_layout.is_swiping_left() and not self._car_onroad_layout.is_swiping_view())
 
     # Set callbacks
     self._setup_callbacks()

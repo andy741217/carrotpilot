@@ -12,6 +12,7 @@ from openpilot.common.hardware.hw import Paths
 from openpilot.sunnypilot.mapd.mapd_manager import MAPD_PATH
 
 from openpilot.selfdrive.modeld.helpers import parallax_selected
+from openpilot.selfdrive.modeld.parallax.reality import programs as reality_programs
 from openpilot.sunnypilot.models.helpers import get_active_model_runner
 from openpilot.sunnypilot.sunnylink.utils import sunnylink_need_register, sunnylink_ready, use_sunnylink_uploader
 
@@ -80,6 +81,14 @@ def parallax(started: bool, params: Params) -> bool:
 def parallax_download(started: bool, params: Params, CP: car.CarParams) -> bool:
   try:
     return not started and not PC and params.get_bool("ParallaxModel")
+  except Exception:  # params library from before the setting existed
+    return False
+
+def reality_view(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # only a picture on the screen, from what the Parallax model sees. With the car off only until its programs are made
+  try:
+    return not PC and params.get_bool("RealityView") and parallax(started, params) and \
+           (reality_programs.WEIGHTS.exists() if started else reality_programs.missing())
   except Exception:  # params library from before the setting existed
     return False
 
@@ -166,6 +175,7 @@ procs = [
   PythonProcess("modeld", "openpilot.selfdrive.modeld.modeld", and_(only_onroad, is_stock_model)),
   PythonProcess("navd", "openpilot.selfdrive.navigation.navd", route),
   PythonProcess("mapsd", "openpilot.selfdrive.navigation.mapsd", route_map),
+  PythonProcess("realityviewd", "openpilot.selfdrive.modeld.parallax.reality.realityviewd", reality_view),
   PythonProcess("parallax_download", "openpilot.selfdrive.modeld.parallax.download", parallax_download),
   PythonProcess("dmonitoringmodeld", "openpilot.selfdrive.modeld.dmonitoringmodeld", driverview, enabled=(WEBCAM or not PC)),
 

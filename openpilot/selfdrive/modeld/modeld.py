@@ -52,6 +52,7 @@ from openpilot.selfdrive.modeld.parallax.audio import AudioBuffer
 from openpilot.selfdrive.modeld.parallax.live import (NavReader, lane_assist_step, parallax_begin, parallax_output, parallax_step, prepare_cabin, prepare_side,
                                                        prepare_side_view, replay_graph, start_cabin_process, start_side_process, use_cabin_process,
                                                        use_side_process)
+from openpilot.selfdrive.modeld.parallax.reality.memory import ModelFeatures
 from openpilot.selfdrive.modeld.parallax.vision.side import SideStrips
 from openpilot.selfdrive.modeld.parallax.vision.taps import STOCK, WIDTH
 from openpilot.selfdrive.modeld.helpers import MODELS_DIR, chestnut_present, chestnut_compiled, modeld_pkl_path, load_oob, wait_for_chestnut
@@ -409,6 +410,8 @@ def main(demo=False):
   lane_x = np.array(ModelConstants.X_IDXS)
   # the head for the speed only, Big steers. Read once: which model steers does not change on the road
   long_only = model.parallax_runner is not None and bool(params.get("ParallaxLongOnly", return_default=True))
+  # for the picture of the street on the screen (parallax/reality), only when it is on: a copy of what Big sees, after the driving output is sent
+  reality_features = ModelFeatures() if model.parallax_runner is not None and params.get_bool("RealityView") else None
   nav_reader = NavReader() if model.parallax_runner is not None else None
   # the head hears the last 1.6 s of the microphone; every message is kept, so the sockets are not conflated
   audio_sock = messaging.sub_sock('rawAudioData', conflate=False) if model.parallax_runner is not None else None
@@ -620,6 +623,8 @@ def main(demo=False):
       pm.send('drivingModelData', drivingdata_send)
       pm.send('cameraOdometry', posenet_send)
       pm.send('modelDataV2SP', mdv2sp_send)
+      if reality_features is not None:
+        reality_features.write(model.parallax_row, meta_main.frame_id)
     last_vipc_frame_id = meta_main.frame_id
 
 if __name__ == "__main__":

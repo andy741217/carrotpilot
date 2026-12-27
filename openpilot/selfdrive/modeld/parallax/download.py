@@ -18,15 +18,27 @@ FOLDER = Path(os.environ.get("PARALLAX_MODEL_DIR", "/data/media/0/parallax"))
 MODEL = FOLDER / "big_driving_parallax_tinygrad.pkl"
 SPARE = 2 * 1024 ** 3  # bytes that stay free for the drives
 CHUNK = 1024 * 1024
+# for the picture of the street on the C4's screen (reality/README.md), only when its switch is on: name, SHA-256, size. The weights last: with them it starts
+REALITY = FOLDER / "reality"
+REALITY_FILES = (("programs_763c3c4548bfaa29.pkl.zst", "92429b7f09a077d9e8f855c3cfb0cb578c9df41cee50878e1c50f085adb71ce9", 39935273),
+                 ("view.npz", "7c088f9a640902db66a0b26281efbe5151d4e43f9af90602abd9e816ad32714a", 14012471))
 RETRY = 60.0  # s
 
 
-def ready() -> bool:
+def there(path, size) -> bool:
   """The file gets this name only after its SHA-256 was checked."""
   try:
-    return MODEL.stat().st_size == SIZE
+    return path.stat().st_size == size
   except OSError:
     return False
+
+
+def ready() -> bool:
+  return there(MODEL, SIZE)
+
+
+def reality_ready() -> bool:
+  return all(there(REALITY / name, size) for name, _, size in REALITY_FILES)
 
 
 def sha256(path) -> str:
@@ -35,19 +47,27 @@ def sha256(path) -> str:
 
 
 def download(show=lambda text: None, allowed=lambda: True) -> bool:
+  return fetch(MODEL, URL, SHA256, SIZE, show, allowed)
+
+
+def download_reality(show=lambda text: None, allowed=lambda: True) -> bool:
+  return all(fetch(REALITY / name, URL.replace(SHA256, sha), sha, size, show, allowed) for name, sha, size in REALITY_FILES)
+
+
+def fetch(target, url, sha, size, show, allowed) -> bool:
   """Goes on where the last try stopped. False when it was told to stop, raises OSError when it did not work."""
-  if ready():
+  if there(target, size):
     return True
-  FOLDER.mkdir(parents=True, exist_ok=True)
-  part = MODEL.with_suffix(".part")
+  target.parent.mkdir(parents=True, exist_ok=True)
+  part = target.with_suffix(".part")
   have = part.stat().st_size if part.exists() else 0
-  if have > SIZE:
+  if have > size:
     part.unlink()
     have = 0
-  if shutil.disk_usage(FOLDER).free < SIZE - have + SPARE:
+  if shutil.disk_usage(target.parent).free < size - have + SPARE:
     raise OSError("空間不足")
-  if have < SIZE:
-    request = urllib.request.Request(URL, headers={"Range": f"bytes={have}-", "User-Agent": "openpilot-lfs"})
+  if have < size:
+    request = urllib.request.Request(url, headers={"Range": f"bytes={have}-", "User-Agent": "openpilot-lfs"})
     with urllib.request.urlopen(request, timeout=30) as response:
       if response.status != 206:  # the server sends the whole file
         have = 0
@@ -58,20 +78,20 @@ def download(show=lambda text: None, allowed=lambda: True) -> bool:
             return False
           f.write(data)
           have += len(data)
-          if have > SIZE:
+          if have > size:
             raise OSError("檔案大小不對")
           if time.monotonic() - shown > 1.0:
             shown = time.monotonic()
-            show(f"下載中 {100 * have // SIZE}%")
+            show(f"下載中 {100 * have // size}%")
         f.flush()
         os.fsync(f.fileno())
-    if have < SIZE:
+    if have < size:
       raise OSError("連線中斷")
   show("核對中")
-  if sha256(part) != SHA256:
+  if sha256(part) != sha:
     part.unlink()
     raise OSError("核對失敗，重新下載")
-  os.replace(part, MODEL)
+  os.replace(part, target)
   return True
 
 
@@ -92,21 +112,28 @@ def main():
   def show(text):
     params.put("ParallaxDownload", text)
 
-  while not ready():
+  def bring(done, load, show):
     try:
       if allowed():
-        download(show, allowed)
+        load(show, allowed)
       else:
         show("等待 Wi-Fi")
     except (OSError, ValueError) as e:
       reason = str(e) if type(e) is OSError else type(e).__name__
       cloudlog.warning(f"parallax: download failed: {reason}")
       show(f"下載失敗：{reason[:60]}")
-    if not ready():
+    if not done():
       time.sleep(5.0 if not allowed() else RETRY)
+
+  while not ready():
+    bring(ready, download, show)
   show("模型就緒")
   while True:
-    time.sleep(3600)
+    if params.get_bool("RealityView") and not reality_ready():
+      bring(reality_ready, download_reality, lambda text: show(f"模型就緒，街景{text}"))
+      if reality_ready():
+        show("模型就緒，街景就緒")
+    time.sleep(5.0)
 
 
 if __name__ == "__main__":
