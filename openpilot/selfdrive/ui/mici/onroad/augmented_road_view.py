@@ -331,7 +331,8 @@ class AugmentedRoadView(CameraView):
     self._driver_state_renderer.set_warning(False)
     self._hud_renderer.set_torque_bar_hidden(alert is not None and alert.status == log.SelfdriveState.AlertStatus.critical)
     self._alert_renderer.render(rl.Rectangle(self.rect.x + SIDE_PANEL_WIDTH, self.rect.y, self.rect.width - SIDE_PANEL_WIDTH, self.rect.height))
-    self._hud_renderer.render(self.rect)
+    # the steering bar stays left of the map, whose lowest line has the time left
+    self._hud_renderer.render(rl.Rectangle(self.rect.x, self.rect.y, self.rect.width - (PANEL_WIDTH if show_navigation else 0), self.rect.height))
     self._model_renderer.update_has_lead()
     self._render_left_panel(True)
     if show_navigation:

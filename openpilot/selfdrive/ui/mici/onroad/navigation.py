@@ -9,7 +9,8 @@ from openpilot.selfdrive.navigation.helpers import latest_gps_source
 from openpilot.selfdrive.navigation.renderer import EGO, ROUTE_INTENSITY, SIZE
 from openpilot.selfdrive.ui.onroad.cameraview import CONNECTION_RETRY_INTERVAL
 from openpilot.selfdrive.ui.ui_state import ui_state
-from openpilot.system.ui.lib.application import FontWeight, TextAlignmentVertical
+from openpilot.system.ui.lib.application import FontWeight, TextAlignmentVertical, gui_app
+from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 from openpilot.system.ui.widgets.label import UnifiedLabel, gui_label
 
@@ -24,10 +25,24 @@ MAP_COLORS[ROUTE_INTENSITY - 1:ROUTE_INTENSITY + 2] = (72, 235, 132)
 
 
 def format_distance(meters: float) -> str:
-  """m / ft under 1000 m / 300 m, km / mi beyond."""
+  """m / ft under 1000 m / 300 m, km / mi beyond. From 100 km / mi on without a decimal, which has no room beside the arrow."""
   if ui_state.is_metric:
-    return f'{round(meters / 10) * 10} m' if meters < 1000 else f'{meters / 1000:.1f} km'
-  return f'{round(meters * CV.METER_TO_FOOT / 50) * 50} ft' if meters < 300 else f'{meters * CV.METER_TO_MILE:.1f} mi'
+    if meters < 1000:
+      return f'{round(meters / 10) * 10} m'
+    far, unit = meters / 1000, 'km'
+  else:
+    if meters < 300:
+      return f'{round(meters * CV.METER_TO_FOOT / 50) * 50} ft'
+    far, unit = meters * CV.METER_TO_MILE, 'mi'
+  return f'{far:.1f} {unit}' if far < 99.95 else f'{far:.0f} {unit}'
+
+
+def format_left(seconds: float, meters: float, fits) -> str:
+  """The time left, with the distance if both fit: a text that scrolls looks broken at a glance."""
+  minutes = max(1, round(seconds / 60))
+  time_left = f'{minutes} min' if minutes < 60 else f'{minutes // 60} h {minutes % 60} min'
+  both = f'{time_left} / {format_distance(meters)}'
+  return both if fits(both) else time_left
 
 
 class NavigationPanel(Widget):
@@ -39,7 +54,7 @@ class NavigationPanel(Widget):
     self._last_connect = 0.0
     self._frame_time = 0.0
     self._texture = None
-    self._eta_label = UnifiedLabel('', 34, FontWeight.BOLD, rl.WHITE, scroll=True)
+    self._eta_label = UnifiedLabel('', 34, FontWeight.BOLD, rl.WHITE)
     self._accent = rl.Color(155, 230, 185, 255)
     self._muted = rl.Color(162, 175, 185, 255)
 
@@ -113,8 +128,10 @@ class NavigationPanel(Widget):
     if self.routing:
       seconds = max(0, instruction.timeRemaining)
       remaining = max(0, instruction.distanceRemaining)
-      self._eta_label.set_text(f'{max(1, round(seconds / 60))} min / {format_distance(remaining)}')
-      self._eta_label.render(rl.Rectangle(x+9, y+rect.height-45, rect.width-18, 40))
+      place = rl.Rectangle(x+9, y+rect.height-45, rect.width-18, 40)
+      font = gui_app.font(FontWeight.BOLD)
+      self._eta_label.set_text(format_left(seconds, remaining, lambda text: measure_text_cached(font, text, 34).x <= place.width))
+      self._eta_label.render(place)
 
   def _unload_texture(self):
     if self._texture:
