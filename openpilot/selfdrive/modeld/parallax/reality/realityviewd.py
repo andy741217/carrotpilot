@@ -6,6 +6,7 @@ import os
 import sys
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -24,7 +25,7 @@ from .pose import swung
 CORES = (0, 1, 2, 3)
 LAST_IN_LINE = 15   # priority of our work on the graphics chip, 0 to 15: the screen and the driving nets have 8
 # s: the work of a look is spread over so long, and pictures are drawn in between | from look to look when no screen shows the view. On a comma four with the
-# car's load that gives 3.2 pictures a second: a look takes 181 ms of the chip, a picture 74. A longer span gives more pictures, but less sharp ones:
+# car's load that gives 4.2 pictures a second: a look takes 181 ms of the chip, a picture 74. A longer span gives more pictures, but less sharp ones:
 # computed over the same streets they are off by 5.6 of 255 with 1.2 s and by 7.2 with 2.4 s
 LOOK_SPAN, LOOK_PERIOD_UNSEEN = 1.2, 2.
 PICTURE_PERIOD = .2   # s from picture to picture, when the chip has the time
@@ -32,9 +33,12 @@ PICTURE_PERIOD = .2   # s from picture to picture, when the chip has the time
 # it. With the big model in one launch on the Chestnut the forecast runs 7 ms earlier, and our work slows it much less. Measured on a comma four with the car's
 # load, BUSY: modeld's worst 1 %, new pictures a second. 20: 29.1 ms, .73. 16: 29.4 ms, .93. 12: 30.2 ms, 1.11. 8: 30.9 ms, 1.26. 4: 30.1 ms, 1.36. With one
 # launch for each part of the big model it was 37.6 ms, .87 at 20 and 42.4 ms, 1.19 at 12: without the one launch BUSY goes back to 20
-# ms: a frame | from the end of a picture to modeld's start on it | BUSY; times: that a program takes longer beside the others' work
-FRAME, PICTURE_TO_START, BUSY, SLOWER = 50., 24.3, 4., 2.
-BUSY_APART = 20.   # not upstream's: here modeld may find that it cannot use the one launch
+# ms: a frame | from the end of a picture to modeld's start on it | BUSY
+FRAME, PICTURE_TO_START, BUSY = 50., 24.3, 4.
+# times: a program begins only when so many times what it takes alone fit into the frame. Beside the car's load, SLOWER: new pictures a second still and under a
+# finger, modeld's worst 1 %. 2: 4.02, 3.59, 28.1 ms. 1: 4.16, 3.72, 28.2 ms. 0: 4.23, 3.87, 28.1 ms, but driver monitoring gave 19.9 answers a second, not 20
+SLOWER = 1.
+BUSY_APART, SLOWER_APART = 20., 2.   # not upstream's: here modeld may find that it cannot use the one launch
 LATE = 3.   # ms after BUSY in which every program may begin, also one that is too long for what is left
 MODELD_STANDS = .2   # s without an answer of modeld: nobody to wait for
 FEATURES_LATE = 5.   # s without new features: modeld drives with another net and has the chip for itself
@@ -81,7 +85,7 @@ class Turns:
     self.sock, self.synchronize, self.ms = messaging.sub_sock('cameraOdometry', conflate=True), synchronize, ms
     self.start, self.answered = 0., -np.inf   # s: when one of modeld's frames began, when its last answer came
     self.all_work = 0.   # ms since the start
-    self.busy = BUSY
+    self.busy, self.slower = BUSY, SLOWER
 
   def left(self, need, now):
     """s to wait before a program of this many ms"""
@@ -90,13 +94,14 @@ class Turns:
     phase = (now - self.start) * 1e3 % FRAME
     if phase < self.busy:
       return (self.busy - phase) / 1e3
-    if phase > self.busy + LATE and phase + SLOWER * need > FRAME:
+    if phase > self.busy + LATE and phase + self.slower * need > FRAME:
       return (FRAME - phase + self.busy) / 1e3
     return 0.
 
   @contextmanager
   def __call__(self, program):
     need = self.ms.get(program, 1.)
+    self.synchronize()   # here and not at the end: while the chip works on the last one, the processor gets the next one ready, about 2 ms
     while True:
       done, now = messaging.recv_one_or_none(self.sock), time.clock_gettime(time.CLOCK_BOOTTIME)   # the clock of the messages
       if done is not None:   # its frames begin with the camera's, however long it takes for them
@@ -106,7 +111,6 @@ class Turns:
         break
       time.sleep(min(wait, .02))   # not in one go: an answer may come
     yield
-    self.synchronize()
     self.all_work += need
 
 
@@ -221,6 +225,23 @@ def calibrate(view, message):
       view.calibrate(np.array(c.rpyCalib))
 
 
+class Finish:
+  """what a picture still needs from the processor, 14 ms on a small core. It runs beside the next work of the chip, which would wait for it"""
+  def __init__(self, pictures):
+    self.pictures, self.night = pictures, Night() if needed(programs.WEIGHTS) else None
+    self.thread, self.last = ThreadPoolExecutor(1), None
+
+  def __call__(self, picture, wish, frame, now):
+    if self.last is not None:
+      self.last.result()   # one after the other, and an error of the last one ends the view
+    self.last = self.thread.submit(self.finish, picture, wish, frame, now)
+
+  def finish(self, picture, wish, frame, now):
+    if self.night is not None:
+      picture = self.night(picture, now)
+    self.pictures.write(enlarged(picture), wish, frame)
+
+
 def run():
   pictures = Pictures()
   pictures.clear()
@@ -237,13 +258,13 @@ def run():
   cloudlog.event("reality view ready")
   frame = features.frame()   # a frame from before we started is old
   newest, came = frame, 0.   # modeld's newest frame, s when it came
-  order, parts, report, night = Order(), None, Report(), Night() if needed(programs.WEIGHTS) else None   # parts: of the moment in work
+  order, parts, report, finish = Order(), None, Report(), Finish(pictures)   # parts: of the moment in work
   while True:
     now = time.monotonic()
     wish = pictures.wished()
     if features.frame() != newest:
       newest, came = features.frame(), now
-      turns.busy = BUSY if features.one_launch() else BUSY_APART
+      turns.busy, turns.slower = (BUSY, SLOWER) if features.one_launch() else (BUSY_APART, SLOWER_APART)
     elif came and now - came > FEATURES_LATE:
       cloudlog.event("reality view ends: no more features")
       return
@@ -267,9 +288,7 @@ def run():
       view.move(motion.until(features.frame()))   # the street as it is around the car now
       then = features.frame() - round(BEHIND / (FRAME / 1e3))
       picture = view.draw(*swung(wish.angle, wish.height), wish[2:5], motion.back(then))
-      if night is not None:
-        picture = night(picture, now)
-      pictures.write(enlarged(picture), wish, then)
+      finish(picture, wish, then, now)
       report.picture(time.monotonic(), order.seen)
     else:
       time.sleep(.005)

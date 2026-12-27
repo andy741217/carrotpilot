@@ -8,20 +8,29 @@ import numpy as np
 import raylib_nb as rl
 
 from opendbc.car.structs import car
+from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
 from openpilot.selfdrive.modeld.parallax.reality.memory import BEHIND, Pictures, Wish
-from openpilot.selfdrive.modeld.parallax.reality.pose import EYE, WIDTH, project, swung, wrap
+from openpilot.selfdrive.modeld.parallax.reality.pose import EYE, FOCAL, HEIGHT, WIDTH, axes, project, swung, wrap
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.system.ui.lib.application import MouseEvent, gui_app
 from openpilot.system.ui.lib.polygon import Gradient, draw_polygon
+from openpilot.system.ui.lib.scroll_panel2 import AUTO_SCROLL_TC, GuiScrollPanel2, MIN_VELOCITY_FOR_CLICKING, ScrollState
 from openpilot.system.ui.widgets import Widget
 
 STALE_SECONDS = 7.0
+FAR_GROUND = 300.0  # m
+CAR_COVERS = 128  # of 255, how much of a place our own car covers at least. The net gives it a wide thin edge, in which the lane lines can be seen
 EDGE = 48  # px at the left and right edge of the screen that keep their own swipes: to the home screen and the bookmark
 MOVED = 12  # px, less is a tap
-SWIPE_ANGLE = np.pi / WIDTH  # radians per px: a swipe over the whole screen goes half way around the car
-SWIPE_HEIGHT = np.log(10.0) / 240  # a swipe down over the whole screen lifts the camera to ten times the height
+# A fast swipe over half to two thirds of the screen turns the view by about 45 degrees, with its glide. Fingers let go at 2200 to 8500 px/s, so a fast
+# swipe always glides as far as it may
+SWIPE_ANGLE = np.radians(50) / WIDTH  # radians per px
+SWIPE_HEIGHT = np.log(3.0) / HEIGHT  # a swipe down over the whole screen lifts the camera to three times the height
+GLIDE_ON = np.radians(17) / SWIPE_ANGLE, np.log(1.4) / SWIPE_HEIGHT  # px that the view goes on at most when the finger is lifted: around the car, up or down
+FOLLOW_ANGLE = np.radians(12)  # the most that the shown picture is turned until the next one comes
+FOLLOW_SECONDS = 1.0  # after the finger's last movement of the view: then the pictures of its last place are there
 HEIGHT_RANGE = 0.5, 30.0  # m over the road
 RETURN_SECONDS = 3.5  # after the last touch the view glides back
 GLIDE_ANGLE, GLIDE_HEIGHT = np.radians(45), np.log(2.0)  # the most that it turns, and changes its height, from one picture to the next
@@ -29,6 +38,10 @@ FADE_SECONDS = 0.25  # from one picture to the next, a little less than they are
 FADE_STEPS = 5  # each is worked out once: to mix two pictures takes the processor several ms
 
 TURN_GAIN, TURN_MAX, TURN_DEADBAND = 1.7, np.radians(40), np.radians(4)  # the view turns into the planned path
+# m/s: slower than the first the view keeps the turn that it has, from the second on it follows the path. A standing car's plan is short and points anywhere:
+# on a drive of 29 minutes it turned the view by up to 293 degrees in one stop
+TURN_SPEEDS = 5 * CV.MPH_TO_MS, 10 * CV.MPH_TO_MS
+STANDS, STRAIGHT_SECONDS = 0.3, 0.8  # m/s, and how fast the view of a standing car goes back to straight from behind: nearly all of it in 2.5 s
 
 PATH_START, PATH_START_BACK, PATH_END, PATH_WIDTH, PATH_ALPHA = 2.4, 3.2, 90.0, 0.92, 0.62  # m, and PATH_WIDTH to each side
 # m of it that are drawn: not seen up to here, at full strength from here on. A standing car's plan is short and points anywhere
@@ -56,7 +69,28 @@ class Moment(NamedTuple):
   path: np.ndarray | None = None
   strength: float = 0.0  # of the path
   accels: np.ndarray | None = None  # m/s^2 at SLOPES_AT m along the path
-  turn: float | None = None  # of the view into the path, radians
+  turn: float = 0.0  # of the view into the path, radians
+
+
+class Swipe(GuiScrollPanel2):
+  """how far a finger went and how it goes on when it is lifted, as in the lists, but without an end. px"""
+  EVERYWHERE = rl.Rectangle(-1e4, -1e4, 2e4, 2e4)
+
+  def _get_offset_bounds(self, bounds_size: float, content_size: float) -> tuple[float, float]:
+    return float('inf'), float('-inf')
+
+  @property
+  def going_on(self) -> bool:
+    return self._state == ScrollState.AUTO_SCROLL
+
+  def touch(self, mouse_event: MouseEvent, most: float):
+    """most: px that it goes on at most"""
+    self._handle_mouse_event(mouse_event, self.EVERYWHERE, 0.0, 0.0)
+    self._previous_mouse_event = mouse_event
+    self._velocity = float(np.clip(self._velocity, -most / AUTO_SCROLL_TC, most / AUTO_SCROLL_TC))
+
+  def go_on(self):
+    self._update_state(0.0, 0.0, None)
 
 
 def path_meters(x: np.ndarray, y: np.ndarray) -> np.ndarray:
@@ -73,6 +107,7 @@ class Scene(NamedTuple):
   outline: tuple[np.ndarray, np.ndarray, np.ndarray] | None  # of the path
   strength: float  # of the path
   accels: np.ndarray | None  # m/s^2 at SLOPES_AT m along the path
+  path: np.ndarray | None
 
 
 def mixed(before: np.ndarray, after: np.ndarray, part: float) -> np.ndarray:
@@ -86,6 +121,34 @@ def blit(picture: np.ndarray, target: rl.Rectangle):
   h, w = picture.shape[:2]
   rl.cpu.target_raylib()
   rl.cpu.blit(picture, w, h, 4 * w, False, rl.Rectangle(0, 0, w, h), target, rl.Vector2(0, 0), 0.0, rl.WHITE, w != target.width)
+
+
+def without_car(street: np.ndarray, own_car: np.ndarray) -> np.ndarray:
+  """the street, with what is beside our own car in its place"""
+  covered = own_car[..., 3] > CAR_COVERS
+  rows = np.flatnonzero(covered.any(1))
+  if not len(rows):
+    return street
+  covered, street, last = covered[rows], street.copy(), street.shape[1] - 1
+  left, right = np.maximum(covered.argmax(1) - 2, 0), np.minimum(last - covered[:, ::-1].argmax(1) + 2, last)
+  a, b = (street[rows, side].astype(np.float32)[:, None] for side in (left, right))
+  columns = np.arange(left.min(), right.max() + 1)
+  part = ((columns - left[:, None]) / (right - left)[:, None]).astype(np.float32)[..., None]
+  place = rows[:, None], columns
+  street[place] = np.where((part > 0) & (part < 1), a + (b - a) * part, street[place]).astype(np.uint8)
+  return street
+
+
+def turned(street: np.ndarray, seen_from: tuple[float, float], angle: float) -> np.ndarray:
+  """about how the street looks when the camera goes on by this angle around the car. Each row of the picture shifts as the ground in its middle does: the
+  far ones most, those at the car not at all"""
+  h, w = street.shape[:2]
+  eye, at = swung(*seen_from)
+  rays = np.column_stack((np.full(h, FOCAL), np.zeros(h), (np.arange(h) + 0.5) * HEIGHT / h - HEIGHT / 2)) @ axes(eye, at).T
+  ground = eye + rays * np.minimum(eye[2] / np.maximum(-rays[:, 2], 1e-3), FAR_GROUND / FOCAL)[:, None]
+  shift = np.round((project(ground, *swung(seen_from[0] + angle, seen_from[1]))[0][:, 0] - WIDTH / 2) * w / WIDTH).astype(np.int32)
+  return street.reshape(-1, 4).view(np.uint32)[:, 0].take(np.clip(np.arange(w, dtype=np.int32) - shift[:, None], 0, w - 1)
+                                                          + np.arange(h, dtype=np.int32)[:, None] * w)[..., None].view(np.uint8)
 
 
 def glide_left(step: int, steps: int) -> float:
@@ -102,6 +165,20 @@ def turn_of(path: np.ndarray, v_ego: float) -> float | None:
   s = min(14.0, max(6.0, 1.6 * v_ego), far[-1])
   a = np.clip(TURN_GAIN * np.arctan2(np.interp(s, far, path[:, 1]), max(np.interp(s, far, path[:, 0]), 0.3)), -TURN_MAX, TURN_MAX)
   return float(np.sign(a) * max(abs(a) - TURN_DEADBAND, 0.0))
+
+
+class Turn:
+  """how far the view turns by itself, radians to the left, for each of modeld's frames"""
+  def __init__(self):
+    self.x = 0.0
+
+  def update(self, path: np.ndarray | None, v_ego: float) -> float:
+    turn = turn_of(path, v_ego) if path is not None else None
+    if v_ego < STANDS:
+      self.x *= np.exp(-1 / MODEL_FREQ / STRAIGHT_SECONDS)
+    elif turn is not None:
+      self.x += (turn - self.x) * np.interp(v_ego, TURN_SPEEDS, (0.0, 1.0))
+    return float(self.x)
 
 
 def path_of(model) -> np.ndarray | None:
@@ -193,10 +270,13 @@ class RealityView(Widget):
     self._strength = FirstOrderFilter(0.0, 0.3, 1 / MODEL_FREQ, initialized=False)  # of the path
     self._accels = FirstOrderFilter(np.zeros(len(SLOPES_AT)), ACCEL_SECONDS, 1 / MODEL_FREQ, initialized=False)
     self._turn = FirstOrderFilter(0.0, 0.7, 1 / gui_app.target_fps)  # radians that the view turns by itself
-    self._turn_target = 0.0
+    self._into_path = Turn()
     self._swiped = 0.0  # radians that the finger turned the view
     self._lifted = 0.0  # the finger's log of the camera's height over its usual one
-    self._press: tuple[float, float, float, float] | None = None  # x, y, swiped and lifted where the finger came down
+    self._press: tuple[float, float] | None = None  # where the finger came down
+    self._from = 0.0, 0.0  # swiped and lifted there
+    self._swipes = Swipe(horizontal=True), Swipe(horizontal=False)
+    self._bare: tuple[int, np.ndarray] | None = None  # the picture of this number without our own car
     self._moved = False
     self._touch_time = float('-inf')
 
@@ -251,19 +331,27 @@ class RealityView(Widget):
     if mouse_event.left_pressed:
       self._moved = False
       inside = self._rect.x + EDGE <= x < self._rect.x + self._rect.width - EDGE
-      self._press = (x, y, self._swiped, self._lifted) if inside else None
+      self._press = (x, y) if inside else None
       self._glide = None
-    elif self._press is not None:
-      x0, y0, swiped, lifted = self._press
-      self._moved = self._moved or np.hypot(x - x0, y - y0) > MOVED
-      if self._moved:
-        # the side of the car that we look at goes with the finger
-        self._swiped = swiped - (x - x0) * SWIPE_ANGLE
-        self._lifted = float(np.clip(lifted + (y - y0) * SWIPE_HEIGHT, *np.log(np.divide(HEIGHT_RANGE, EYE[2]))))
+      if inside:
+        self._from = self._swiped, self._lifted
+        self._moved = any(s.going_on and abs(s.velocity) > MIN_VELOCITY_FOR_CLICKING for s in self._swipes)  # it only stops the view, as in the lists
+        for swipe in self._swipes:
+          swipe.set_offset(0.0)
+    if self._press is not None:
+      self._moved = self._moved or np.hypot(x - self._press[0], y - self._press[1]) > MOVED
+      for swipe, most in zip(self._swipes, GLIDE_ON, strict=True):
+        swipe.touch(mouse_event, most)
+      self._follow_finger()
       if mouse_event.left_released:
         self._press = None
-        self._swiped = float(wrap(self._swiped))
     self._touch_time = rl.get_time()
+
+  def _follow_finger(self):
+    # the side of the car that we look at goes with the finger
+    aside, down = (s.get_offset() for s in self._swipes)
+    self._swiped = self._from[0] - aside * SWIPE_ANGLE
+    self._lifted = float(np.clip(self._from[1] + down * SWIPE_HEIGHT, *np.log(np.divide(HEIGHT_RANGE, EYE[2]))))
 
   def touched_without_view(self, mouse_event: MouseEvent):
     """The camera is shown. When the view went away under a finger, that touch still counts as a swipe up to its end"""
@@ -276,7 +364,7 @@ class RealityView(Widget):
     sm = ui_state.sm
     if sm.updated['modelV2']:
       path = path_of(sm['modelV2'])
-      turn = turn_of(path, sm['carState'].vEgo) if path is not None else None
+      turn = self._into_path.update(path, sm['carState'].vEgo)
       if path is not None:
         path = self._slopes.steady(path, rl.get_time())
         start, end = shown_part(path)
@@ -284,18 +372,22 @@ class RealityView(Widget):
         self._accels.update(accels_of(sm['modelV2'], path))
       self._past.append(self._now(sm['modelV2'].frameId)._replace(path=path, strength=self._strength.x, accels=self._accels.x, turn=turn))
     late = self._late()
-    if late.turn is not None:
-      self._turn_target = late.turn
     # backing up: from the front, so that the street behind the car is in the picture
-    target = np.pi if late.reverse else self._turn_target
+    target = np.pi if late.reverse else late.turn
     self._turn.x = float(wrap(self._turn.x + wrap(target - self._turn.x) * self._turn.alpha))
 
+    if self._press is None and any(s.going_on for s in self._swipes):
+      for swipe in self._swipes:
+        swipe.go_on()
+      self._follow_finger()
+      self._touch_time = rl.get_time()
     if self._press is None and (self._swiped or self._lifted) and rl.get_time() - self._touch_time > RETURN_SECONDS:
       self._glide_back()
 
   def _glide_back(self):
     """The view goes back in steps, one for each new picture"""
     if self._glide is None:
+      self._swiped = float(wrap(self._swiped))
       way = max(abs(self._swiped) / GLIDE_ANGLE, abs(self._lifted) / GLIDE_HEIGHT)
       self._glide = self._swiped, self._lifted, 0, max(1, int(np.ceil(1.5 * way)))  # 1.5: the middle steps are the largest
     elif not self._step_shown():
@@ -330,7 +422,12 @@ class RealityView(Widget):
       street[..., 3] = 255
       moment = min(self._past, key=lambda m: abs(m.frame - frame)) if self._past else self._now()
       outline = outline_of(moment.path, seen_from) if moment.path is not None else None
-      self._before, self._shown = self._shown, Scene(number, now, street, own_car, seen_from, outline, moment.strength, moment.accels)
+      self._before, self._shown = self._shown, Scene(number, now, street, own_car, seen_from, outline, moment.strength, moment.accels,
+                                                     moment.path)
+    if self._moved and now - self._touch_time < FOLLOW_SECONDS:
+      self._before = None
+      self._render_turned(rect, self._shown)
+      return
     step = int((now - self._shown.since) / FADE_SECONDS * FADE_STEPS + 0.5)
     if step >= FADE_STEPS or (self._before is not None and self._before.street.shape != self._shown.street.shape):
       self._before = None
@@ -346,6 +443,17 @@ class RealityView(Widget):
     self._draw_path(rect, self._before, 1 - part)
     self._draw_path(rect, self._shown, part)
     blit((self._shown if part >= 0.5 else self._before).own_car, rect)
+
+  def _render_turned(self, rect: rl.Rectangle, scene: Scene):
+    """The finger moves the view, and the next picture is not there yet: this one goes with it"""
+    if self._bare is None or self._bare[0] != scene.number:
+      self._bare = scene.number, without_car(scene.street, scene.own_car)
+    angle, height = scene.seen_from
+    more = FOLLOW_ANGLE * np.tanh(wrap(self.angle - angle) / FOLLOW_ANGLE)
+    blit(turned(self._bare[1], scene.seen_from, more), rect)
+    outline = outline_of(scene.path, (angle + more, height)) if scene.path is not None else None
+    self._draw_path(rect, scene._replace(outline=outline), 1.0)
+    blit(scene.own_car, rect)
 
   def _draw_path(self, rect: rl.Rectangle, scene: Scene, part: float):
     """part: how much of this scene is seen, 0 to 1"""
