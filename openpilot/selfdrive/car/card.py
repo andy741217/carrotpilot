@@ -22,7 +22,6 @@ from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 from openpilot.selfdrive.car.radar_points import CutInHold, with_points
-from openpilot.selfdrive.car.nav_cluster import ClusterSettings, NavCluster
 from openpilot.selfdrive.car.nav_signal import NavSignal, Settings
 from openpilot.selfdrive.car.moving import MOVING, Movers, ground_speed, turn_rate
 
@@ -198,8 +197,6 @@ class Car:
 
     self.nav_signal = NavSignal(self.CP, cloudlog.warning)
     self.nav_signal_settings = Settings(self.nav_signal, self.params)
-    self.nav_cluster = NavCluster(self.CP, cloudlog.warning)
-    self.nav_cluster_settings = ClusterSettings(self.nav_cluster, self.params)
 
     # card is driven by can recv, expected at 100Hz
     self.rk = Ratekeeper(100, print_delay_threshold=None)
@@ -214,7 +211,6 @@ class Car:
     CS, CS_SP = self.CI.update(can_list)
     CS_SP = convert_to_capnp(CS_SP)
     self.nav_signal.observe(can_list, CS, time.monotonic())
-    self.nav_cluster.observe(can_list)
 
     # BCW flags straight from CAN for the nominal cluster entry, so the
     # ev6_xy payload is no longer required for the cluster track.
@@ -493,8 +489,7 @@ class Car:
       if self.CP.carFingerprint == "KIA_EV6":
         self.CI.CS.modelV2 = self.sm['modelV2'] if self.sm.valid['modelV2'] and self.sm.alive['modelV2'] else None
       self.last_actuators_output, can_sends = self.CI.apply(CC, CC_SP, now_nanos)
-      can_sends = [*can_sends, *self.nav_signal.update(CS, CC, self.sm, time.monotonic()),
-                   *self.nav_cluster.update(CS, self.sm, time.monotonic())]
+      can_sends = [*can_sends, *self.nav_signal.update(CS, CC, self.sm, time.monotonic())]
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 
       self.CC_prev = CC
@@ -521,7 +516,6 @@ class Car:
       # sunnypilot
       self.v_cruise_helper.read_custom_set_speed_params()
       self.nav_signal_settings.update()
-      self.nav_cluster_settings.update()
 
       time.sleep(0.1)
 

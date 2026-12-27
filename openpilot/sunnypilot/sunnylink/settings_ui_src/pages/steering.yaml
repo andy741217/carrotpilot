@@ -304,23 +304,6 @@ sections:
     widget: info
     title: 測試結果
     description: 測試結束後更新。
-  - key: Ev6NavCluster
-    widget: toggle
-    title: 導航箭頭顯示在原廠儀表（實驗）
-    description: 把手機地圖設的路線送到儀表「右轉箭頭」那一頁：轉彎方向、距離、抵達時間。只有顯示，不影響方向盤和煞車。預設關。先在 P 檔按下面的測試，儀表有出現箭頭才需要打開。
-  - key: Ev6NavClusterTest
-    widget: multiple_button
-    title: 儀表箭頭測試（P 檔）
-    description: 車子發動、停在 P 檔，儀表切到右轉箭頭那一頁再按。依序送出右轉 100 公尺、左轉 200 公尺、直走 300 公尺、右轉 1.5 公里，各 5 秒。
-    options:
-    - value: 0
-      label: 關
-    - value: 1
-      label: 開始
-  - key: Ev6NavClusterStatus
-    widget: info
-    title: 儀表測試狀態
-    description: 只代表 C4 有送出，儀表有沒有顯示要用眼睛看。
 - id: lane_change
   title: Lane Change
   description: Automatic lane change timing and behavior
