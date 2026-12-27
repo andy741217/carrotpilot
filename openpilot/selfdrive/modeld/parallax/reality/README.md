@@ -2,7 +2,7 @@
 The street around the car from behind and above, drawn by a small net from what the driving model sees. It is only a picture: nothing here steers or brakes.
 sunnylink, models, Parallax, "C4 螢幕顯示街景". Off by default. The change takes effect when openpilot starts driving again.
 
-From commaai/openpilot parallax 689ed645. In this fork view.npz and the programs are loaded by parallax/download.py while the car is off, and the
+From commaai/openpilot parallax 621b2ead. In this fork view.npz and the programs are loaded by parallax/download.py while the car is off, and the
 process has upstream's tinygrad (tinygrad_reality) for itself, because the programs were made with it. net.py, lens.py and pose.py are upstream's, byte for
 byte: the programs' KEY depends on them. Another difference: when modeld cannot use the one launch (vision/launch.py), the view leaves the first 20 ms of
 each of its frames free instead of 4, as upstream says.
