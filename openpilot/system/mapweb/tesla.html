@@ -27,7 +27,7 @@ body{background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,"PingFang
 #deck{position:fixed;left:calc(12px + env(safe-area-inset-left));bottom:calc(12px + env(safe-area-inset-bottom));display:flex;gap:8px;z-index:2}
 button{font:inherit;font-size:15px;color:var(--ink);border:0;background:none;min-height:44px;border-radius:12px;padding:0 13px;-webkit-tap-highlight-color:transparent;touch-action:manipulation;white-space:nowrap}
 #deck button{background:var(--card)}#deck .on{background:var(--ink);color:var(--bg);font-weight:600}
-#model{position:fixed;left:calc(12px + env(safe-area-inset-left));bottom:calc(118px + env(safe-area-inset-bottom));width:min(300px,86vw);background:var(--card);border-radius:16px;padding:10px;display:grid;gap:6px;z-index:3;box-shadow:0 2px 12px #0004}#model button{border:1px solid #8886}#credit div{margin:4px;font-size:13px;line-height:1.4;color:var(--dim)}#credit b{color:var(--ink)}#model p{margin:2px 4px;font-size:14px;color:var(--dim)}
+#seen{width:100%;aspect-ratio:1;border-radius:10px;background:#8883}#model{max-height:calc(100dvh - 140px);overflow:auto;position:fixed;left:calc(12px + env(safe-area-inset-left));bottom:calc(118px + env(safe-area-inset-bottom));width:min(300px,86vw);background:var(--card);border-radius:16px;padding:10px;display:grid;gap:6px;z-index:3;box-shadow:0 2px 12px #0004}#model button{border:1px solid #8886}#credit div{margin:4px;font-size:13px;line-height:1.4;color:var(--dim)}#credit b{color:var(--ink)}#model p{margin:2px 4px;font-size:14px;color:var(--dim)}
 #go{position:fixed;left:calc(12px + env(safe-area-inset-left));bottom:calc(66px + env(safe-area-inset-bottom));background:var(--card);font-weight:600;border-radius:22px;padding:0 18px;z-index:2;font-variant-numeric:tabular-nums}#go.new{background:#2f7bf6;color:#fff}
 #trip{position:fixed;left:calc(12px + env(safe-area-inset-left));bottom:calc(118px + env(safe-area-inset-bottom));width:min(310px,calc(100vw - 24px));background:var(--card);border-radius:16px;padding:12px;z-index:3;box-shadow:0 2px 12px #0004}
 #trip b,#trip span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#trip span{color:var(--dim);font-size:14px}
@@ -49,7 +49,7 @@ button{font:inherit;font-size:15px;color:var(--ink);border:0;background:none;min
 <div id="deck"><button id="back">原地圖</button><button id="top">俯視</button><button id="split" hidden>地圖</button><button id="dark">夜間</button><button id="style">車款</button><button id="full" aria-label="全螢幕"><svg viewBox="0 0 24 24"><path d="M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15"/></svg></button></div>
 <button id="go" hidden></button><div id="trip" hidden><b></b><span></span><div id="seg"><button>只顯示</button><button>減速</button><button>減速＋轉彎</button></div><button id="stop">結束導航</button></div>
 <div id="planner" hidden></div>
-<div id="model" hidden><button>用原本的車</button><button>選車款檔案</button><input type="file" hidden><p>別的車在畫面上的樣子，檔案存在 C4。</p><div id="credit"></div><button id="eye" hidden></button><p id="eyes" hidden></p></div>
+<div id="model" hidden><button>用原本的車</button><button>選車款檔案</button><input type="file" hidden><p>別的車在畫面上的樣子，檔案存在 C4。</p><div id="credit"></div><button id="eye" hidden></button><p id="eyes" hidden></p><button id="peek" hidden>看它看到什麼</button><img id="seen" alt="" hidden><p id="key" hidden>黃：雷達的車。綠：機車。藍：人。白：汽車。橘：大車。</p></div>
 <script src="/three.js"></script>
 <script>
 "use strict";
@@ -379,8 +379,16 @@ function guide(m){
 // The kinds of the vehicles from the picture of the C4: an experiment, off until switched on here
 let recognise=null;
 function recognising(r){
-  recognise=r;$("eye").hidden=$("eyes").hidden=!r;if(!r)return;$("eye").textContent=`影像辨識車種（測試）：${r.on?"開":"關"}`;
+  recognise=r;$("eye").hidden=$("eyes").hidden=!r;$("peek").hidden=!r||!r.on;if($("peek").hidden&&peeking)$("peek").click();if(!r)return;$("eye").textContent=`影像辨識車種（測試）：${r.on?"開":"關"}`;
   $("eyes").textContent=r.on?r.status:"用 C4 的鏡頭分辨機車、轎車和大車，只影響這個畫面。";
+}
+// What the net got last, with its boxes and the vehicles of the radar, to see why a kind is wrong
+let peeking=false;
+$("peek").onclick=()=>{peeking=!peeking;$("peek").textContent=peeking?"收起來":"看它看到什麼";$("seen").hidden=$("key").hidden=!peeking;if(peeking)glance()};
+async function glance(){
+  if(!peeking||$("model").hidden||document.hidden){if(peeking)setTimeout(glance,1000);return}
+  try{const r=await fetch("/look");if(r.ok){const u=URL.createObjectURL(await r.blob()),i=$("seen"),old=i.src;i.src=u;if(old)URL.revokeObjectURL(old)}}catch(e){}
+  setTimeout(glance,1000);
 }
 $("eye").onclick=async()=>{
   try{const r=await fetch("/recognise",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({on:!recognise.on})});if(!r.ok)throw Error(r.status);recognising((await r.json()).recognise)}

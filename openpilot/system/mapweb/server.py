@@ -50,7 +50,7 @@ THREE_FILE = Path(__file__).with_name("three.min.js")  # three.js r128, MIT lice
 TOKEN_FILE = Path("/data/ev6_mapbox_token")
 PLACES_FILE = Path("/data/ev6_places.json")  # where the driver often goes, kept on the C4 for every phone
 MAX_PLACES = 12
-POLICY = "default-src 'self' 'unsafe-inline'; img-src data:; frame-ancestors 'none'"
+POLICY = "default-src 'self' 'unsafe-inline'; img-src data: blob:; worker-src blob:; frame-ancestors 'none'"
 MAPBOX_POLICY = "; ".join((
   "default-src 'none'", "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://api.mapbox.com/mapbox-gl-js/",
   "style-src 'self' 'unsafe-inline' https://api.mapbox.com/mapbox-gl-js/", "worker-src blob:", "img-src data: blob:",
@@ -629,6 +629,9 @@ def make_handler(feed, trip, recogniser=None):
       elif self.path == "/config":
         self._reply(200, "application/json", dumps({"mapbox": mapbox_token(), "trip": trip.show(), "places": trip.places.show(),
                                                      "recognise": recogniser and recogniser.show()}))
+      elif self.path.split("?")[0] == "/look" and recogniser is not None:
+        seen = recogniser.look()
+        self._reply(404 if seen is None else 200, "image/png", seen or b"")
       elif self.path in ("/car", "/othercar"):
         try:
           self._reply(200, "application/octet-stream", (CAR_FILE if self.path == "/car" else OTHER_CAR_FILE).read_bytes())

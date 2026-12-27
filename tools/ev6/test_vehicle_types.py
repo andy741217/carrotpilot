@@ -1,5 +1,6 @@
 """Offline tests for the kinds of vehicles on the phone's vision page. No net, no camera."""
 import hashlib
+import io
 import json
 import math
 import sys
@@ -45,7 +46,7 @@ class TestKinds(unittest.TestCase):
     for confidence, kind in ((0.7, "scooter"), (0.5, None)):
       kinds = vt.Kinds()
       kinds.update([(20, 0), (30, 3)], 1.0)
-      self.assertEqual([x[1:] for x in kinds.unknown()], [[0.0, 21.5], [-5.4, 31.7]])
+      self.assertEqual([x[1:] for x in kinds.unknown()], [[0.0, 21.5, 0], [-5.4, 31.7, 0]])
       kinds.result(1.0, [box("scooter", 20, 0, 0.8, confidence)])
       self.assertEqual((kinds.update([(20, 0), (30, 3), (-9, 3)], 1.05), len(kinds.unknown())), ([kind, None, None], 1 if kind else 2))
 
@@ -75,6 +76,13 @@ class TestKinds(unittest.TestCase):
     kinds = vt.Kinds()
     self.drive(kinds, lambda t: [(8 - t, 3.0)], 0.0, 5.0, lambda t: [box("scooter", 8 - t, 3.0, 0.8)])
     self.assertEqual(kinds.update([(-3.0, 3.4), (2.9, 3.0)], 5.05), [None, "scooter"])  # still there itself
+
+  def test_a_scooter_beside_a_car(self):
+    """At first only the box of the car behind it is there"""
+    kinds, start = vt.Kinds(), 0.0
+    self.assertEqual(self.drive(kinds, lambda t: [(20, 0)], start, 5.0, [box("car", 24, 0.3, 1.8)]), ["car"])
+    self.assertEqual([x[3] for x in kinds.unknown()], [1])  # it is looked at again
+    self.assertEqual(self.drive(kinds, lambda t: [(20, 0)], 5.0, 5.0, [box("car", 24, 0.3, 1.8), box("scooter", 20, 0, 0.8, 0.6)]), ["scooter"])
 
   def test_a_mistake_now_and_then(self):
     kinds, turn = vt.Kinds(), iter(range(100))
@@ -123,10 +131,10 @@ class TestPicture(unittest.TestCase):
 
   def test_where_it_looks(self):
     aim, camera = vt.Aim(), (1344, 760, DAY, math.radians(-2), math.radians(-3), 1.25)
-    targets = [[1, 5.0, 41.5], [2, -2.0, 25.0], [3, 60.0, 9.0], [4, -4.0, 6.0]]
+    targets = [[1, 5.0, 41.5, 0], [2, -2.0, 25.0, 0], [3, 60.0, 9.0, 0], [4, -4.0, 6.0, 0]]
     views = [aim(targets, *camera) for _ in range(4)]
     self.assertEqual([v[0] == (0, 0, 1344, 760) for v in views], [True, False, False, True])  # near ones fill the picture, 3 is out of it
-    for (view, wait), (_, angle, away) in zip(views[1:3], (targets[1], targets[0]), strict=True):
+    for (view, wait), (_, angle, away, _) in zip(views[1:3], (targets[1], targets[0]), strict=True):
       x, y = 672 + DAY * math.tan(math.radians(angle - 3)), 380 + DAY * (math.tan(math.radians(2)) + 1.25 / away)
       self.assertTrue(view[0] + 60 < x < view[0] + view[2] - 60 and view[1] < y - 0.8 * DAY * 1.7 / away and y < view[1] + view[3] - 20)
       self.assertEqual(wait, 0)
@@ -138,8 +146,27 @@ class TestPicture(unittest.TestCase):
     self.assertEqual({wait for _, wait in more}, {vt.IDLE})
     self.assertEqual([v == (0, 0, 1344, 760) for v, _ in more[::2]], [True] * 3)
     self.assertFalse(all(v == (0, 0, 1344, 760) for v, _ in more[1::2]) or aim.wanted(targets))
-    self.assertTrue(aim.wanted([*targets, [5, 0.0, 30.0]]))
+    self.assertTrue(aim.wanted([*targets, [5, 0.0, 30.0, 0]]))
     self.assertEqual(aim([], *camera), ((0, 0, 1344, 760), vt.IDLE))
+
+  def test_riders(self):
+    person, scooter = ["person", 0.8, 100, 100, 140, 180], ["scooter", 0.4, 105, 140, 135, 200]
+    (kind, confidence, *place), = vt.riders([person, scooter])
+    self.assertEqual((kind, place), ("scooter", [100, 100, 140, 200]))
+    self.assertAlmostEqual(confidence, 1 - 0.6 * 0.52)
+    (kind, confidence, *_), = vt.riders([person])  # the net did not see the scooter
+    self.assertEqual((kind, round(confidence, 2)), ("scooter", 0.64))
+    car = ["car", 0.9, 80, 90, 260, 190]
+    self.assertEqual(vt.riders([person, car]), [car])  # the driver, or somebody beside it
+
+  def test_picture_to_look_at(self):
+    data = np.full((1, 3, vt.SIZE, vt.SIZE), 90, np.float32)
+    camera = (1344, 760, DAY, 0.0, 0.0, 1.22)
+    png = vt.draw(data, [["scooter", 0.8, 500, 300, 560, 420]], [[1, 0.0, 20.0, 0], [2, 89.0, 5.0, 0]], (400, 200, 400, 400), 1.04, camera)
+    self.assertEqual((png[:8], png[-8:-4]), (b"\x89PNG\r\n\x1a\n", b"IEND"))
+    from PIL import Image
+    seen = np.asarray(Image.open(io.BytesIO(png)))
+    self.assertEqual((seen.shape, tuple(seen[150, 104]), tuple(seen[5, 5])), ((vt.SIZE, vt.SIZE, 3), (40, 230, 90), (90, 90, 90)))
 
   def test_decode_one_box_for_one_thing(self):
     out = np.full((3549, 85), -9.0, np.float32)
@@ -241,7 +268,7 @@ class TestRecogniser(unittest.TestCase):
     self.assertEqual((self.r.process, child.returncode, self.r.show()), (None, 0, {"on": False, "status": ""}))
 
   def test_tells_where_to_look_and_never_waits(self):
-    self.r.command, self.watched = [sys.executable, "-c", "import sys,json;x=json.loads(sys.stdin.readline());" +
+    self.r.command, self.watched = [sys.executable, "-c", "import sys,json;x=json.loads(sys.stdin.readline())['targets'];" +
                                     "print(json.dumps(dict(t=2.0,ms=600,every=1.5,boxes=x)),flush=True);import time;time.sleep(60)"], True
     self.r.switch(True)
     self.r.tell([[1, 0.0, 20.0]], 99)  # not running yet

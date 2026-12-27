@@ -46,14 +46,16 @@ SPARE = 1024 ** 3        # bytes that stay free for the drives
 SIZE = 416               # pixels, the net's picture
 PERIOD, BUSY = 0.5, 0.4  # s between two pictures at least, and the share of one core's time that may go into them
 IDLE = 3.0               # s between two pictures while there is no vehicle to find out about
-SURE = 0.4               # confidence that counts
-# The sum over the pictures that settles a kind. In 128 photos no scooter was taken for something else, only cars and large ones for each other:
-# one clear picture is enough for a scooter, the others need two
+SURE = {"scooter": 0.25, "person": 0.35, "car": 0.4, "large": 0.4}  # confidence that counts
+# The sum over the pictures that settles a kind. In the photos of COCO val2017 1 % of 373 cars looked like a scooter or a person, and of 55 riders from
+# behind or in front the net saw the scooter for 69 %, the scooter or the person for 87 %. So one clear picture is enough for a scooter
 SETTLED = {"scooter": 0.6, "car": 1.0, "large": 1.0}
-NAMES = {1: "scooter", 2: "car", 3: "scooter", 5: "large", 7: "large"}  # of COCO: bicycle, car, motorcycle, bus, truck
+NAMES = {0: "person", 1: "scooter", 2: "car", 3: "scooter", 5: "large", 7: "large"}  # of COCO: person, bicycle, car, motorcycle, bus, truck
 CAMERA_BACK = 1.52       # m from the front bumper to the C4
 HEIGHT = 1.22            # m, of the camera when the calibration does not say
 WIDTHS = {"scooter": (0.3, 2.3), "car": (1.1, 6.0), "large": (1.7, 13.0)}  # m that a box can be wide, also seen from the side
+OFF = {"scooter": 0.45, "car": 0.3, "large": 0.45}  # (log) between the distance on the ground and that of the radar. A car behind a scooter is not it
+LOOK = Path("/dev/shm/ev6_look.png" if os.path.isdir("/dev/shm") else "/tmp/ev6_look.png")  # what it saw last, while somebody wants to see it
 SMALL_CORES = (0, 1, 2, 3)
 TOO_FULL = 88            # % of memory
 # From the angles of the car's own camera (stock_camera.py), m. Two nights: scooters 0.5 to 0.8, cars 1.5 to 2.1, one at 2.25. In between is undecided
@@ -90,6 +92,9 @@ class Target:
     self.scores = {k: 0.8 * s for k, s in self.scores.items()}
     self.scores[kind] = self.scores.get(kind, 0.0) + confidence
     best = max(self.scores, key=self.scores.get)
+    if self.scores.get("scooter", 0.0) > SETTLED["scooter"] and self.scores["scooter"] > 0.6 * self.scores[best]:
+      self.picture = "scooter"  # the box of a car can be that of its neighbour, one of a scooter hardly ever is
+      return
     others = sum(s for k, s in self.scores.items() if k != best)
     if self.scores[best] > SETTLED[best] and self.scores[best] > 1.5 * others:
       self.picture = best
@@ -138,9 +143,10 @@ class Kinds:
     return [x.kind for _, _, x in self.history[-1][1]] if self.history else []
 
   def unknown(self):
-    """[number, degrees to the right, m from the camera] of the vehicles ahead that have no kind yet"""
-    return [[x.number, round(math.degrees(math.atan2(-lat, d + CAMERA_BACK)), 1), round(math.hypot(d + CAMERA_BACK, lat), 1)]
-            for d, lat, x in (self.history[-1][1] if self.history else []) if x.kind is None and 1.0 < d < 90.0]
+    """[number, degrees to the right, m from the camera, taken for a car] of the vehicles ahead that have no kind yet, or seem to be cars: a scooter
+    beside a car can be taken for one at first"""
+    return [[x.number, round(math.degrees(math.atan2(-lat, d + CAMERA_BACK)), 1), round(math.hypot(d + CAMERA_BACK, lat), 1), int(x.kind == "car")]
+            for d, lat, x in (self.history[-1][1] if self.history else []) if x.picture in (None, "car") and x.measured is None and 0.0 < d < 90.0]
 
   def measure(self, widths):
     """The widths in m, or None, of the vehicles of the last update"""
@@ -161,17 +167,18 @@ class Kinds:
       return
     pairs = []
     for i, (d, lat, _) in enumerate(vehicles):
-      if d < 1.0:
+      if d < 0.0:
         continue
       away = math.hypot(d + CAMERA_BACK, lat)
       angle = math.degrees(math.atan2(-lat, d + CAMERA_BACK))
       for j, (kind, _confidence, left, right, ground) in enumerate(boxes):
-        if not left - 1.0 < angle < right + 1.0:
+        aside = max(1.0, math.degrees(math.atan2(0.5, away)))  # the radar may be off by 0.5 m
+        if not left - aside < angle < right + aside:
           continue
         width = 2 * away * math.tan(math.radians(right - left) / 2)
         off = abs(math.log(ground / away)) if ground else 0.3  # unknown when the box reaches the lower edge of the picture
-        if off < 0.45 and WIDTHS[kind][0] < width < WIDTHS[kind][1]:
-          pairs.append((2 * off + abs(angle - (left + right) / 2) / max(right - left, 1.0), i, j))
+        if off < OFF[kind] and WIDTHS[kind][0] < width < WIDTHS[kind][1]:
+          pairs.append(((0.0 if kind == "scooter" else 0.5) + 2 * off + abs(angle - (left + right) / 2) / max(right - left, 1.0), i, j))
     cars, seen = set(), set()
     for _, i, j in sorted(pairs):
       if i not in cars and j not in seen:
@@ -219,7 +226,8 @@ def picture(luma, chroma, view):
 class Aim:
   """Where to look: at the vehicle that has no kind yet and was looked at least, the nearest first, large enough for the net. When all have one or are
   hard to tell, now and then at the whole picture, which also puts mistakes right"""
-  TALL, PARTS, LEAST, ENOUGH = 1.7, 5, 300, 6  # m; a view is so many vehicles high; pixels; looks at one vehicle before it has to wait
+  TALL, PARTS, LEAST, ENOUGH = 1.7, 5, 200, 6  # m; a view is so many vehicles high; pixels; looks at one vehicle before it has to wait
+  CAR = 3  # looks fewer at one that seems to be a car
 
   def __init__(self):
     self.looks, self.camera, self.whole = {}, None, False
@@ -227,7 +235,8 @@ class Aim:
   def places(self, targets):
     """(looks, m, number, pixel) of those that the camera can see"""
     width, focal, yaw = self.camera
-    seen = ((self.looks.get(n, 0), away, n, width / 2 + focal * math.tan(math.radians(min(max(angle, -80), 80)) + yaw)) for n, angle, away in targets)
+    seen = ((self.looks.get(n, 0) + self.CAR * car, away, n, width / 2 + focal * math.tan(math.radians(min(max(angle, -80), 80)) + yaw))
+            for n, angle, away, car in targets)
     return [p for p in seen if 0.03 * width < p[3] < 0.97 * width]
 
   def wanted(self, targets):
@@ -235,7 +244,7 @@ class Aim:
     return any(looks < self.ENOUGH for looks, *_ in self.places(targets))
 
   def __call__(self, targets, width, height, focal, pitch, yaw, up):
-    """targets: [number, degrees to the right, m from the camera]. Returns the part of the picture (x, y, width, height) and how many s it may wait"""
+    """targets: as Kinds.unknown. Returns the part of the picture (x, y, width, height) and how many s it may wait"""
     self.looks = {n: self.looks.get(n, 0) for n, *_ in targets}
     self.camera = width, focal, yaw
     places = self.places(targets)
@@ -262,14 +271,22 @@ def decode(out, view, scale):
     grid.append(np.stack((x, y), 2).reshape(-1, 2))
     step.append(np.full((len(grid[-1]), 1), s))
   grid, step = np.concatenate(grid), np.concatenate(step)
-  scores = out[:, 4:5] * out[:, 5:]
-  best, value = scores.argmax(1), scores.max(1)
-  keep = (value > SURE) & np.isin(best, list(NAMES))
+  kinds = np.array(list(NAMES))
+  scores = out[:, 4:5] * out[:, 5 + kinds]
+  best, value = kinds[scores.argmax(1)], scores.max(1)
+  both = scores[:, list(NAMES).index(3)] > SURE["scooter"]  # a rider and the scooter are one shape: both count
+  keep = value > np.array([SURE[NAMES[k]] for k in NAMES])[scores.argmax(1)]
+  out, grid, step = (np.concatenate((a, a[both & (best == 0)])) for a in (out, grid, step))
+  more = np.flatnonzero(both & (best == 0))
+  best, value = np.concatenate((best, np.full(len(more), 3))), np.concatenate((value, scores[more, list(NAMES).index(3)]))
+  keep = np.concatenate((keep, np.full(len(more), True)))
   middle, size = (out[keep, :2] + grid[keep]) * step[keep], np.exp(np.minimum(out[keep, 2:4], 8)) * step[keep]
   low, high = middle - size / 2, middle + size / 2
   found, best, value = [], best[keep], value[keep]
   for i in np.argsort(-value):
     for f in found:
+      if (best[i] == 0) != (best[f] == 0):  # a person on it is no other vehicle
+        continue
       shared = np.prod(np.clip(np.minimum(high[i], high[f]) - np.maximum(low[i], low[f]), 0, None))
       if shared > 0.5 * (np.prod(high[i] - low[i]) + np.prod(high[f] - low[f]) - shared):
         break
@@ -278,6 +295,27 @@ def decode(out, view, scale):
   x, y, w, h = view
   return [[NAMES[int(best[i])], float(value[i]), *(float(min(max(p / scale, 0), m)) + o for p, m, o in
            ((low[i][0], w, x), (low[i][1], h, y), (high[i][0], w, x), (high[i][1], h, y)))] for i in found]
+
+
+def riders(boxes):
+  """The boxes without persons: one on a scooter makes it surer, one alone at the place of a vehicle of the radar is taken for a rider whose scooter the
+  net did not see, and one in or in front of a car says nothing"""
+  persons, out = [b for b in boxes if b[0] == "person"], [list(b) for b in boxes if b[0] != "person"]
+  for _, confidence, x0, y0, x1, y1 in persons:
+    wide, near = x1 - x0, None
+    for b in out:
+      across = min(x1, b[4]) - max(x0, b[2])
+      if b[0] == "scooter" and across > 0.4 * min(wide, b[4] - b[2]) and y0 - 0.3 * (y1 - y0) < b[3] < y1 + 0.3 * (y1 - y0):
+        near = b
+        break
+      if b[0] != "scooter" and across > 0.6 * wide and b[3] < y1 and y1 < b[5] + 0.1 * (b[5] - b[3]):
+        near = False
+    if near:
+      near[1] = 1 - (1 - near[1]) * (1 - 0.6 * confidence)
+      near[2:] = min(near[2], x0), min(near[3], y0), max(near[4], x1), max(near[5], y1)
+    elif near is None:
+      out.append(["scooter", 0.8 * confidence, x0, y0, x1, y1 + 0.12 * (y1 - y0)])  # the feet are not on the road
+  return out
 
 
 def to_road(boxes, view, width, height, focal, pitch, yaw, up=HEIGHT):
@@ -311,8 +349,40 @@ class Net:
     self.name = self.session.get_inputs()[0].name
 
   def look(self, luma, chroma, view):
+    """The boxes, persons too, and what the net got with its scale"""
     data, scale = picture(luma, chroma, view)
-    return decode(self.session.run(None, {self.name: data})[0][0], view, scale)
+    return decode(self.session.run(None, {self.name: data})[0][0], view, scale), data, scale
+
+
+def draw(data, boxes, targets, view, scale, camera):
+  """What the net got, as PNG: boxes of scooters green, cars white, large ones orange, persons blue. The yellow lines are where the radar has a vehicle,
+  they end where it stands on the road"""
+  import struct
+  import zlib
+
+  import numpy as np
+  width, height, focal, pitch, yaw, up = camera
+  image = np.ascontiguousarray(np.clip(data[0, ::-1], 0, 255).astype(np.uint8).transpose(1, 2, 0))
+
+  def frame(x0, y0, x1, y1, colour):
+    x0, y0, x1, y1 = (int(min(max(p, 0), SIZE - 2)) for p in (x0, y0, x1, y1))
+    image[y0:y1 + 2, (x0, x0 + 1, x1, x1 + 1)] = colour
+    image[(y0, y0 + 1, y1, y1 + 1), x0:x1 + 2] = colour
+  colours = {"scooter": (40, 230, 90), "car": (255, 255, 255), "large": (255, 150, 30), "person": (70, 150, 255)}
+  for kind, _, *b in boxes:
+    frame(*((p - view[i % 2]) * scale for i, p in enumerate(b)), colours[kind])
+  for _, angle, away, *_ in targets:
+    x = (width / 2 + focal * math.tan(math.radians(min(max(angle, -80), 80)) + yaw) - view[0]) * scale
+    y = (height / 2 - focal * math.tan(pitch) + focal * up / away - view[1]) * scale
+    if 0 < x < SIZE and y > 0:
+      tall = focal * 1.7 / away * scale
+      frame(x, y - tall, x, y, (255, 220, 0))
+      frame(x - 6, y, x + 6, y, (255, 220, 0))
+  rows = np.concatenate((np.zeros((SIZE, 1), np.uint8), image.reshape(SIZE, -1)), 1).tobytes()
+
+  def part(name, body):
+    return struct.pack(">I", len(body)) + name + body + struct.pack(">I", zlib.crc32(name + body))
+  return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", SIZE, SIZE, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows, 1)) + part(b"IEND", b"")
 
 
 def step_back():
@@ -336,13 +406,14 @@ def planes(buf):
 
 def main():
   step_back()
-  targets = []
+  targets, show = [], [False]
 
   def listen():
     for line in sys.stdin.buffer:
       try:
-        targets[:] = json.loads(line)
-      except ValueError:  # the server left out a part of it
+        message = json.loads(line)
+        targets[:], show[0] = message["targets"], message["show"]
+      except (ValueError, KeyError, TypeError):  # the server left out a part of it
         pass
     os._exit(0)  # the server is gone
   threading.Thread(target=listen, daemon=True).start()
@@ -375,8 +446,17 @@ def main():
     _, pitch, yaw = calibration.rpyCalib
     up = calibration.height[0] if len(calibration.height) and 0.8 < calibration.height[0] < 2.0 else HEIGHT
     focal = focal_length(width)
-    view, wait = aim(list(targets), width, height, focal, pitch, yaw, up)
-    boxes = to_road(net.look(luma, chroma, view), view, width, height, focal, pitch, yaw, up)
+    asked = list(targets)
+    view, wait = aim(asked, width, height, focal, pitch, yaw, up)
+    found, data, scale = net.look(luma, chroma, view)
+    boxes = to_road(riders(found), view, width, height, focal, pitch, yaw, up)
+    if show[0]:
+      try:
+        new = LOOK.with_suffix(".new")
+        new.write_bytes(draw(data, found, asked, view, scale, (width, height, focal, pitch, yaw, up)))
+        os.replace(new, LOOK)
+      except OSError:
+        pass
     took = time.monotonic() - t
     used = time.thread_time() - cpu
     say(t=t, ms=round(1000 * took), cpu=round(1000 * used), every=None if before is None or wait else round(t - before, 1), boxes=boxes)
@@ -460,7 +540,7 @@ class Recogniser:
     self.command = command or [sys.executable, "-m", "openpilot.system.mapweb.vehicle_types"]
     self.on, self.status = SWITCH.exists(), ""
     self.results, self.process, self.started, self.seen = deque(maxlen=10), None, 0, -1e9
-    self.told, self.every = -1e9, None
+    self.told, self.every, self.shown = -1e9, None, -1e9
     threading.Thread(target=self._run, daemon=True).start()
 
   def switch(self, on):
@@ -477,9 +557,18 @@ class Recogniser:
       return
     self.told = now
     try:
-      os.write(process.stdin.fileno(), json.dumps(targets[:20]).encode() + b"\n")
+      show = time.monotonic() - self.shown < 5.0
+      os.write(process.stdin.fileno(), json.dumps({"targets": targets[:20], "show": show}).encode() + b"\n")
     except (OSError, ValueError):  # it is gone, or does not read
       pass
+
+  def look(self):
+    """The picture that was looked at last. The process makes one only while somebody asks"""
+    self.shown = time.monotonic()
+    try:
+      return LOOK.read_bytes() if self.process is not None and time.time() - LOOK.stat().st_mtime < 15.0 else None  # noqa: TID251
+    except OSError:
+      return None
 
   def show(self):
     return {"on": self.on, "status": self.status if self.on else ""}
