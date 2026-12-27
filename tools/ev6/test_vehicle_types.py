@@ -41,6 +41,14 @@ class TestKinds(unittest.TestCase):
     kinds.result(1.0, [box("large", 20, 0, 2.5, 0.99)])
     self.assertEqual(kinds.update([(20, 0)], 1.05), [None])
 
+  def test_one_clear_picture_is_enough_for_a_scooter(self):
+    for confidence, kind in ((0.7, "scooter"), (0.5, None)):
+      kinds = vt.Kinds()
+      kinds.update([(20, 0), (30, 3)], 1.0)
+      self.assertEqual([x[1:] for x in kinds.unknown()], [[0.0, 21.5], [-5.4, 31.7]])
+      kinds.result(1.0, [box("scooter", 20, 0, 0.8, confidence)])
+      self.assertEqual((kinds.update([(20, 0), (30, 3), (-9, 3)], 1.05), len(kinds.unknown())), ([kind, None, None], 1 if kind else 2))
+
   def test_kinds_and_a_late_answer(self):
     # an oncoming bus passes a scooter while the picture is looked at
     def vehicles(t):
@@ -106,12 +114,32 @@ class TestPicture(unittest.TestCase):
   def test_colours_and_place(self):
     luma, chroma = np.full((760, 1344), 80, np.uint8), np.full((380, 672, 2), 128, np.uint8)
     luma[400:500, 600:700], chroma[200:250, 300:350] = 76, (85, 255)  # red
-    for view in vt.views(1344, 760, 400):
+    for view in ((0, 0, 1344, 760), (450, 250, 400, 400), (300, 0, 760, 760)):
       data, scale = vt.picture(luma, chroma, view)
       self.assertEqual((data.shape, data.dtype), ((1, 3, vt.SIZE, vt.SIZE), np.float32))
       x, y = round((650 - view[0]) * scale), round((450 - view[1]) * scale)
       self.assertTrue(np.allclose(data[0, :, y, x], (0, 0, 254), atol=3), data[0, :, y, x])
       self.assertTrue(np.allclose(data[0, :, 5, 5], 80, atol=1))
+
+  def test_where_it_looks(self):
+    aim, camera = vt.Aim(), (1344, 760, DAY, math.radians(-2), math.radians(-3), 1.25)
+    targets = [[1, 5.0, 41.5], [2, -2.0, 25.0], [3, 60.0, 9.0], [4, -4.0, 6.0]]
+    views = [aim(targets, *camera) for _ in range(4)]
+    self.assertEqual([v[0] == (0, 0, 1344, 760) for v in views], [True, False, False, True])  # near ones fill the picture, 3 is out of it
+    for (view, wait), (_, angle, away) in zip(views[1:3], (targets[1], targets[0]), strict=True):
+      x, y = 672 + DAY * math.tan(math.radians(angle - 3)), 380 + DAY * (math.tan(math.radians(2)) + 1.25 / away)
+      self.assertTrue(view[0] + 60 < x < view[0] + view[2] - 60 and view[1] < y - 0.8 * DAY * 1.7 / away and y < view[1] + view[3] - 20)
+      self.assertEqual(wait, 0)
+    for _ in range(14):
+      self.assertTrue(aim.wanted(targets))
+      aim(targets, *camera)
+    self.assertFalse(aim.wanted(targets))  # all were looked at enough
+    more = [aim(targets, *camera) for _ in range(6)]  # now and then all the same, in turn with the whole picture
+    self.assertEqual({wait for _, wait in more}, {vt.IDLE})
+    self.assertEqual([v == (0, 0, 1344, 760) for v, _ in more[::2]], [True] * 3)
+    self.assertFalse(all(v == (0, 0, 1344, 760) for v, _ in more[1::2]) or aim.wanted(targets))
+    self.assertTrue(aim.wanted([*targets, [5, 0.0, 30.0]]))
+    self.assertEqual(aim([], *camera), ((0, 0, 1344, 760), vt.IDLE))
 
   def test_decode_one_box_for_one_thing(self):
     out = np.full((3549, 85), -9.0, np.float32)
@@ -155,6 +183,20 @@ class TestLoading(unittest.TestCase):
     found = {str(p.relative_to(self.folder)) for p in self.folder.rglob("*") if p.is_file()}
     self.assertEqual(found, {f"{vt.RUNTIME}/{n}" for n in ("complete", "onnxruntime/__init__.py", "onnxruntime/capi/a.so")})
 
+  def test_only_the_net_is_new(self):
+    """The C4 has the runtime from before, without its wheel"""
+    source, runtime = self.folder / "source", self.folder / vt.RUNTIME
+    source.write_bytes(b"net")
+    runtime.mkdir()
+    (runtime / "complete").touch()
+    (self.folder / vt.OLD).touch()
+    with mock.patch.dict(vt.FILES, {vt.NET: (source.as_uri(), 3, hashlib.sha256(b"net").hexdigest())}), \
+         mock.patch.object(vt.platform, "machine", return_value="aarch64"), mock.patch.object(vt.sys, "version_info", (3, 12)):
+      self.assertFalse(vt.ready(self.folder))
+      vt.load(folder=self.folder)
+      self.assertTrue(vt.ready(self.folder))
+    self.assertFalse((self.folder / vt.OLD).exists())
+
   def test_wrong_machine(self):
     with mock.patch.object(vt.platform, "machine", return_value="x86_64"), self.assertRaises(OSError):
       vt.load(folder=self.folder)
@@ -197,6 +239,23 @@ class TestRecogniser(unittest.TestCase):
     self.r.switch(False)
     self.r.step(132)
     self.assertEqual((self.r.process, child.returncode, self.r.show()), (None, 0, {"on": False, "status": ""}))
+
+  def test_tells_where_to_look_and_never_waits(self):
+    self.r.command, self.watched = [sys.executable, "-c", "import sys,json;x=json.loads(sys.stdin.readline());" +
+                                    "print(json.dumps(dict(t=2.0,ms=600,every=1.5,boxes=x)),flush=True);import time;time.sleep(60)"], True
+    self.r.switch(True)
+    self.r.tell([[1, 0.0, 20.0]], 99)  # not running yet
+    self.r.step(100)
+    self.r.tell([[1, 0.0, 20.0]], 100)
+    deadline = time.monotonic() + 5
+    while not self.r.results and time.monotonic() < deadline:
+      time.sleep(0.02)
+    self.assertEqual((list(self.r.results), self.r.status), ([(2.0, [[1, 0.0, 20.0]])], "辨識中，每張 0.6 秒，每 1.5 秒看一次"))
+    start = time.monotonic()
+    for i in range(1000):  # it does not read any more
+      self.r.tell([[1, 0.0, 20.0]] * 20, 101 + i)
+    self.assertLess(time.monotonic() - start, 1)
+    self.r.process.kill()
 
   def test_gives_up_until_the_next_drive(self):
     self.r.command, self.watched = [sys.executable, "-c", "raise SystemExit(1)"], True

@@ -385,13 +385,15 @@ class TestServer(unittest.TestCase):
         t = start + k / 20
         if k % 20 == 19 and snapshot.recogniser is not None and snapshot.recogniser.on:
           snapshot.recogniser.results.append((t - 0.9, [["car", 0.9, -2.4, 2.4, 21.5], ["large", 0.9, -7.9, -3.0, 31.6]]))
-        snapshot.recognise(camera.kinds)
+        snapshot.recognise(camera.kinds, t)
         camera.boxes, camera.boxes_at = [(-0.9, 0.9, 2), (3.5, 4.6, 4)], t  # scooters at the first and the last
         scooters = camera.scooters(vehicles, t)
       return scooters, camera.large
     self.assertEqual(drive(1.0), ([0, 2], []))
-    snapshot.recogniser = Obj(on=True, results=deque())
+    told = []
+    snapshot.recogniser = Obj(on=True, results=deque(), tell=lambda targets, now: told.append(targets))
     self.assertEqual(drive(8.0), ([2], [1]))  # nothing in the picture for the last one: the car's own camera decides
+    self.assertEqual(told[-1], [])  # the car's own camera knows the last one
     snapshot.recogniser.on = False
     self.assertEqual(drive(15.0), ([0, 2], []))
 

@@ -5,16 +5,18 @@ Only for the picture on the phone. Nothing that drives the car reads it, no mess
 
 Three parts:
 - `Recogniser` lives in server.py. It loads the net once while the car is off, and starts the second part only while a phone shows the page.
-- `main` is that second part, a process of its own: YOLOX-tiny on one of the small cores, with the lowest priority there is, two pictures a
-  second at most and never busy more than 40 % of the time. It says on its standard output what it sees, and it ends with the server.
+- `main` is that second part, a process of its own: YOLOX-nano on one of the small cores, with the lowest priority there is, two pictures a
+  second at most and never busy more than 40 % of the time. The server tells it where the vehicles are that have no kind yet, and it looks at
+  those (Aim). It says on its standard output what it sees, and it ends with the server.
 - `Kinds` gives what was seen to the vehicles of the radar, and the widths that the car's own camera measures at night (stock_camera.py), which is
-  always on. A vehicle does not change its kind, so it is remembered: a few pictures are enough.
+  always on. A vehicle does not change its kind, so it is remembered: one or a few pictures are enough.
 
-The net: YOLOX-tiny 0.1.1rc0 (Megvii, Apache 2.0). It runs in onnxruntime (Microsoft, MIT). Neither is part of this repository: they come from
+The net: YOLOX-nano 0.1.1rc0 (Megvii, Apache 2.0). It runs in onnxruntime (Microsoft, MIT). Neither is part of this repository: they come from
 their own release pages, and are used only when their SHA-256 is right. Checked by hand:
   cd /data/openpilot && PYTHONPATH=. python3 openpilot/system/mapweb/vehicle_types.py check
 """
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -34,15 +36,20 @@ FOLDER = Path(os.environ.get("VEHICLE_TYPES_DIR", "/data/media/0/vehicle_types")
 RUNTIME = "onnxruntime-1.24.1"
 WHEEL = "https://files.pythonhosted.org/packages/21/60/004401cd86525101ad8aa9eec301327426555d7a77fac89fd991c3c7aae6/" + \
         "onnxruntime-1.24.1-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl"
+NET, OLD = "yolox_nano.onnx", "yolox_tiny.onnx"  # tiny took 1.8 s for a picture on the C4
 FILES = {
-  "yolox_tiny.onnx": ("https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_tiny.onnx", 20219662,
-                      "427cc366d34e27ff7a03e2899b5e3671425c262ea2291f88bb942bc1cc70b0f7"),
+  NET: ("https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx", 3659407,
+        "c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d"),
   RUNTIME + ".whl": (WHEEL, 15016224, "780add442ce2d4175fafb6f3102cdc94243acffa3ab16eacc03dd627cc7b1b54"),
 }
 SPARE = 1024 ** 3        # bytes that stay free for the drives
 SIZE = 416               # pixels, the net's picture
-PERIOD, BUSY = 0.5, 0.4  # s between two pictures at least, and the share of the time that may go into them
+PERIOD, BUSY = 0.5, 0.4  # s between two pictures at least, and the share of one core's time that may go into them
+IDLE = 3.0               # s between two pictures while there is no vehicle to find out about
 SURE = 0.4               # confidence that counts
+# The sum over the pictures that settles a kind. In 128 photos no scooter was taken for something else, only cars and large ones for each other:
+# one clear picture is enough for a scooter, the others need two
+SETTLED = {"scooter": 0.6, "car": 1.0, "large": 1.0}
 NAMES = {1: "scooter", 2: "car", 3: "scooter", 5: "large", 7: "large"}  # of COCO: bicycle, car, motorcycle, bus, truck
 CAMERA_BACK = 1.52       # m from the front bumper to the C4
 HEIGHT = 1.22            # m, of the camera when the calibration does not say
@@ -58,7 +65,10 @@ SIDEWAYS = 20.0, 0.06    # m and angle: nearer than this and beside our way, the
 
 # ---- Part 1: the vehicles of the radar and what was seen ----
 class Target:
+  numbers = itertools.count()
+
   def __init__(self, d, lat, t):
+    self.number = next(self.numbers)
     self.d, self.lat, self.speed, self.t = d, lat, 0.0, t
     self.scores, self.picture = {}, None
     self.widths, self.measured = deque(maxlen=REMEMBERED), None
@@ -81,7 +91,7 @@ class Target:
     self.scores[kind] = self.scores.get(kind, 0.0) + confidence
     best = max(self.scores, key=self.scores.get)
     others = sum(s for k, s in self.scores.items() if k != best)
-    if self.scores[best] > 1.0 and self.scores[best] > 1.5 * others:  # never after one picture alone
+    if self.scores[best] > SETTLED[best] and self.scores[best] > 1.5 * others:
       self.picture = best
 
 
@@ -126,6 +136,11 @@ class Kinds:
   def now(self):
     """The kinds of the vehicles of the last update"""
     return [x.kind for _, _, x in self.history[-1][1]] if self.history else []
+
+  def unknown(self):
+    """[number, degrees to the right, m from the camera] of the vehicles ahead that have no kind yet"""
+    return [[x.number, round(math.degrees(math.atan2(-lat, d + CAMERA_BACK)), 1), round(math.hypot(d + CAMERA_BACK, lat), 1)]
+            for d, lat, x in (self.history[-1][1] if self.history else []) if x.kind is None and 1.0 < d < 90.0]
 
   def measure(self, widths):
     """The widths in m, or None, of the vehicles of the last update"""
@@ -201,10 +216,41 @@ def picture(luma, chroma, view):
   return out, scale
 
 
-def views(width, height, horizon):
-  """The whole picture, and in turn with it the middle at the horizon, twice as large, for what is far away"""
-  side = width // 2
-  return (0, 0, width, height), (width // 4, int(min(max(horizon - side * 0.45, 0), height - min(side, height))), side, min(side, height))
+class Aim:
+  """Where to look: at the vehicle that has no kind yet and was looked at least, the nearest first, large enough for the net. When all have one or are
+  hard to tell, now and then at the whole picture, which also puts mistakes right"""
+  TALL, PARTS, LEAST, ENOUGH = 1.7, 5, 300, 6  # m; a view is so many vehicles high; pixels; looks at one vehicle before it has to wait
+
+  def __init__(self):
+    self.looks, self.camera, self.whole = {}, None, False
+
+  def places(self, targets):
+    """(looks, m, number, pixel) of those that the camera can see"""
+    width, focal, yaw = self.camera
+    seen = ((self.looks.get(n, 0), away, n, width / 2 + focal * math.tan(math.radians(min(max(angle, -80), 80)) + yaw)) for n, angle, away in targets)
+    return [p for p in seen if 0.03 * width < p[3] < 0.97 * width]
+
+  def wanted(self, targets):
+    """Is there one that was not looked at enough"""
+    return any(looks < self.ENOUGH for looks, *_ in self.places(targets))
+
+  def __call__(self, targets, width, height, focal, pitch, yaw, up):
+    """targets: [number, degrees to the right, m from the camera]. Returns the part of the picture (x, y, width, height) and how many s it may wait"""
+    self.looks = {n: self.looks.get(n, 0) for n, *_ in targets}
+    self.camera = width, focal, yaw
+    places = self.places(targets)
+    wait = 0.0 if self.wanted(targets) else IDLE
+    self.whole = bool(wait) and not self.whole
+    if not places or self.whole:  # then in turn with the one that was looked at least
+      return (0, 0, width, height), wait
+    _, away, n, x = min(places)
+    self.looks[n] += 1
+    tall = focal * self.TALL / away
+    side = round(max(self.PARTS * tall, self.LEAST))
+    if side >= height:
+      return (0, 0, width, height), wait
+    y = height / 2 - focal * math.tan(pitch) + focal * up / away - tall / 2
+    return (round(min(max(x - side / 2, 0), width - side)), round(min(max(y - side / 2, 0), height - side)), side, side), wait
 
 
 def decode(out, view, scale):
@@ -261,7 +307,7 @@ class Net:
     options.intra_op_num_threads = options.inter_op_num_threads = 1
     options.enable_cpu_mem_arena = False
     options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-    self.session = onnxruntime.InferenceSession(str(folder / "yolox_tiny.onnx"), options, providers=["CPUExecutionProvider"])
+    self.session = onnxruntime.InferenceSession(str(folder / NET), options, providers=["CPUExecutionProvider"])
     self.name = self.session.get_inputs()[0].name
 
   def look(self, luma, chroma, view):
@@ -290,7 +336,16 @@ def planes(buf):
 
 def main():
   step_back()
-  threading.Thread(target=lambda: (sys.stdin.buffer.read(), os._exit(0)), daemon=True).start()  # the server is gone
+  targets = []
+
+  def listen():
+    for line in sys.stdin.buffer:
+      try:
+        targets[:] = json.loads(line)
+      except ValueError:  # the server left out a part of it
+        pass
+    os._exit(0)  # the server is gone
+  threading.Thread(target=listen, daemon=True).start()
 
   def say(**values):
     print(json.dumps(values), flush=True)
@@ -299,7 +354,7 @@ def main():
   from openpilot.cereal.visionipc import VisionStreamType
   sm = messaging.SubMaster(["deviceState", "extrinsicsCalibration"])
   camera = VisionIpcClient("camerad", VisionStreamType.VISION_STREAM_NARROW_ROAD, True)
-  net, turn = Net(), 0
+  net, aim, before = Net(), Aim(), None
   while True:
     sm.update(0)
     device, calibration = sm["deviceState"], sm["extrinsicsCalibration"]
@@ -320,18 +375,21 @@ def main():
     _, pitch, yaw = calibration.rpyCalib
     up = calibration.height[0] if len(calibration.height) and 0.8 < calibration.height[0] < 2.0 else HEIGHT
     focal = focal_length(width)
-    view = views(width, height, height / 2 - focal * math.tan(pitch))[turn]
-    turn = 1 - turn
+    view, wait = aim(list(targets), width, height, focal, pitch, yaw, up)
     boxes = to_road(net.look(luma, chroma, view), view, width, height, focal, pitch, yaw, up)
     took = time.monotonic() - t
-    say(t=t, ms=round(1000 * took), cpu=round(1000 * (time.thread_time() - cpu)), boxes=boxes)
-    time.sleep(max(PERIOD - took, took * (1 / BUSY - 1)))
+    used = time.thread_time() - cpu
+    say(t=t, ms=round(1000 * took), cpu=round(1000 * used), every=None if before is None or wait else round(t - before, 1), boxes=boxes)
+    before = None if wait else t
+    time.sleep(max(PERIOD - took, used / BUSY - took, 0.05))
+    while time.monotonic() - t < wait and not aim.wanted(list(targets)):
+      time.sleep(0.1)
 
 
 # ---- Part 3: in the server ----
 def ready(folder=FOLDER) -> bool:
   try:
-    return (folder / "yolox_tiny.onnx").stat().st_size == FILES["yolox_tiny.onnx"][1] and (folder / RUNTIME / "complete").exists()
+    return (folder / NET).stat().st_size == FILES[NET][1] and (folder / RUNTIME / "complete").exists()
   except OSError:
     return False
 
@@ -372,7 +430,9 @@ def load(show=lambda text: None, allowed=lambda: True, folder=FOLDER):
     if not (folder / name).exists() and not (name == RUNTIME + ".whl" and (folder / RUNTIME / "complete").exists()):
       fetch(folder, name, lambda have, before=before: show(f"下載中 {100 * (before + have) // total}%"), allowed)
     before += size
-  unpack(folder)
+  if not (folder / RUNTIME / "complete").exists():
+    unpack(folder)
+  (folder / OLD).unlink(missing_ok=True)
 
 
 def unpack(folder):
@@ -400,6 +460,7 @@ class Recogniser:
     self.command = command or [sys.executable, "-m", "openpilot.system.mapweb.vehicle_types"]
     self.on, self.status = SWITCH.exists(), ""
     self.results, self.process, self.started, self.seen = deque(maxlen=10), None, 0, -1e9
+    self.told, self.every = -1e9, None
     threading.Thread(target=self._run, daemon=True).start()
 
   def switch(self, on):
@@ -408,6 +469,17 @@ class Recogniser:
     else:
       SWITCH.unlink(missing_ok=True)
     self.on, self.started = on, 0
+
+  def tell(self, targets, now):
+    """The vehicles without a kind (Kinds.unknown), for the process"""
+    process = self.process
+    if process is None or 0 <= now - self.told < 0.25:
+      return
+    self.told = now
+    try:
+      os.write(process.stdin.fileno(), json.dumps(targets[:20]).encode() + b"\n")
+    except (OSError, ValueError):  # it is gone, or does not read
+      pass
 
   def show(self):
     return {"on": self.on, "status": self.status if self.on else ""}
@@ -443,7 +515,7 @@ class Recogniser:
       return 0.5
     if not ready():
       if driving or not self.online():
-        self.status = "等待熄火和 Wi-Fi 下載（35 MB）"
+        self.status = "等待熄火和 Wi-Fi 下載（最多 19 MB）"
         return 3.0
       load(lambda text: setattr(self, "status", text), lambda: self.on and not self.driving() and self.online())
       return 0.5
@@ -454,7 +526,9 @@ class Recogniser:
     else:
       self.started += 1
       self.status = "啟動中"
-      self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+      process = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+      os.set_blocking(process.stdin.fileno(), False)  # the map never waits for it
+      self.process = process
       threading.Thread(target=self._read, args=(self.process,), daemon=True).start()
     return 0.5
 
@@ -468,7 +542,9 @@ class Recogniser:
           self.status = "暫停：" + message["pause"]
         else:
           self.results.append((message["t"], message["boxes"]))
-          self.status = f"辨識中，每張 {message['ms'] / 1000:.1f} 秒"
+          if message.get("every"):
+            self.every = message["every"]
+          self.status = f"辨識中，每張 {message['ms'] / 1000:.1f} 秒" + (f"，每 {self.every:.1f} 秒看一次" if self.every else "")
       except (ValueError, KeyError, TypeError):
         pass
 
@@ -492,7 +568,7 @@ def check():
   luma, chroma = rng.integers(0, 255, (760, 1344), np.uint8), rng.integers(0, 255, (380, 672, 2), np.uint8)
   for i in range(12):
     t, cpu = time.monotonic(), time.thread_time()
-    net.look(luma, chroma, views(1344, 760, 380)[i % 2])
+    net.look(luma, chroma, (0, 0, 1344, 760) if i % 2 else (400, 200, 400, 400))
     times.append((time.monotonic() - t, time.thread_time() - cpu))
     time.sleep(0.5)
   wall, cpu = (sorted(1000 * x[k] for x in times[2:]) for k in (0, 1))

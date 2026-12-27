@@ -281,7 +281,7 @@ class Snapshot:
     clipped = scene.clip_curve(line.x, line.y, self.camera_to_bumper, 100.0)
     return None if clipped is None else [rounded(clipped[0], 1), rounded(clipped[1])]
 
-  def recognise(self, kinds):
+  def recognise(self, kinds, now):
     """What the picture shows goes before what the car's own camera measures, which is silent by day"""
     if self.recogniser is None:
       return
@@ -289,6 +289,7 @@ class Snapshot:
       kinds.forget_pictures()
     while self.recogniser.results:
       kinds.result(*self.recogniser.results.popleft())
+    self.recogniser.tell(kinds.unknown(), now)
 
   def navigation(self, sm, fresh):
     """The next maneuver, and the line of the route whenever it changes."""
@@ -388,7 +389,7 @@ class Snapshot:
     out["vehicles"] = [[round(v.d, 1), round(v.lat, 2), v.kind, int(v.oncoming), round(a, 3)] for v, a in zip(vehicles, angles, strict=True)]
     if self.camera is not None:
       try:
-        self.recognise(self.camera.kinds)
+        self.recognise(self.camera.kinds, now)
         out["camera"] = {"lines": self.camera.lines(now, cs.vEgo), "scooters": self.camera.scooters(vehicles, now), "large": self.camera.large}
       except Exception as e:
         if not self.camera_failed:
