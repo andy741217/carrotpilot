@@ -2,20 +2,33 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
 
+    <!-- 設定頁要顯示 Android Auto 的版本 -->
+    <queries><package android:name="com.google.android.projection.gearhead"/></queries>
+
     <!-- C4 的頁面是區網內的 http，所以要允許明文連線 -->
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_app"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="true">
 
-        <!-- 手機上的設定頁 -->
-        <activity android:name=".SettingsActivity" android:exported="true">
+        <!-- 手機圖示和車機圖示是同一個：在手機上是設定頁，在車機上是地圖 -->
+        <activity
+            android:name=".SettingsActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden"
+            android:exported="true"
+            android:resizeableActivity="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+
+        <!-- 給「在手機上看」用 -->
+        <activity
+            android:name=".ParkedActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden"
+            android:exported="false"/>
     </application>
 </manifest>
