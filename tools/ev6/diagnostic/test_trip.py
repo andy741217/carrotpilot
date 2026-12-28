@@ -98,9 +98,9 @@ class TestTrip(unittest.TestCase):
     trip = Trip()
     for i, frame in enumerate([1, 2, 3, 13, 14]):
       trip.feed(message("modelV2", 10 + 0.05 * i, frameId=frame, modelExecutionTime=0.04, big=True, parallaxNav=False, parallaxFallback=False,
-                        parallaxHead="V4.3.1", action=Obj(laneAssistOn=True, headCurvature=0.0), laneLineProbs=[]))
+                        parallaxHead="V4.4.0", action=Obj(laneAssistOn=True, headCurvature=0.0), laneLineProbs=[]))
     model = trip.report()["model"]
-    self.assertEqual((model["lost"], model["frames"], model["big"], model["heads"]), (9, 5, 100.0, {"V4.3.1": 5}))
+    self.assertEqual((model["lost"], model["frames"], model["big"], model["heads"]), (9, 5, 100.0, {"V4.4.0": 5}))
 
   def both(self, drive, seconds, head, big, **car):
     """The head and Big, 20 times a second"""
@@ -108,7 +108,7 @@ class TestTrip(unittest.TestCase):
       drive.go(0.05, **car)
       drive.frame = getattr(drive, "frame", 0) + 1
       drive.trip.feed(message("modelV2", drive.t, frameId=drive.frame, modelExecutionTime=0.04, big=True, parallaxNav=False, parallaxFallback=False,
-                              parallaxHead="V4.3.1", action=Obj(laneAssistOn=True, headCurvature=head), laneLineProbs=[]))
+                              parallaxHead="V4.4.0", action=Obj(laneAssistOn=True, headCurvature=head), laneLineProbs=[]))
       drive.trip.feed(message("modelDataV2SP", drive.t, modelCurvature=big))
 
   def test_the_head_and_big_go_apart(self):

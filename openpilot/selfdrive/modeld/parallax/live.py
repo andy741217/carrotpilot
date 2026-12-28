@@ -1,4 +1,4 @@
-"""The Parallax head in modeld: what commaai/openpilot parallax (305ed9cd) does in its modeld.py, for the V4 head on Big. Left out: the
+"""The Parallax head in modeld: what commaai/openpilot parallax (af2f1b65) does in its modeld.py, for the V4 head on Big. Left out: the
 fits to human driving, the view of the whole driver camera, and the second thread of modeld (Ahead). That one only saves time, and it is realtime on
 core 6 above every other process there: upstream has selfdrived on core 4, here it runs on core 6."""
 import math
