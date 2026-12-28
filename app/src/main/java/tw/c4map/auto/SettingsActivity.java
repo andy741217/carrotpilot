@@ -27,6 +27,9 @@ public final class SettingsActivity extends Activity {
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(gap, gap, gap, gap);
 
+        int version = android.os.Build.VERSION.SDK_INT;
+        label(list, "這支手機是 Android " + android.os.Build.VERSION.RELEASE
+            + (version >= 35 ? "，可以用停車版" : "，停車版需要 Android 15 以上") + "\n");
         label(list, "C4 位址（空白就自動找）");
         address = new EditText(this);
         address.setHint("例如 192.168.1.108");

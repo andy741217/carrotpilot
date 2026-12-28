@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-feature android:name="android.hardware.type.automotive" android:required="false"/>
+
+    <!-- Android Auto 的停車類目前只列出「遊戲」類的 App，不標就不會出現在車機上。只供自己側載。 -->
+    <application android:appCategory="game" android:isGame="true">
+        <!-- 停車版：Android 15 以上，整頁直接開在車機上 -->
+        <activity
+            android:name=".ParkedActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden"
+            android:exported="true"
+            android:label="@string/parked_name"
+            android:resizeableActivity="true"
+            android:taskAffinity="tw.c4map.auto.car">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.CAR_LAUNCHER"/>
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

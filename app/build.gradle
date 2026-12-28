@@ -19,11 +19,17 @@ android {
         release { signingConfig signingConfigs.own; minifyEnabled false }
         debug { signingConfig signingConfigs.own }
     }
+    // parked：側載用，停車時顯示。drive：經 Play 安裝，行車中也能顯示。兩個可以同時裝。
+    flavorDimensions "kind"
+    productFlavors {
+        parked { dimension "kind" }
+        drive { dimension "kind"; applicationIdSuffix ".drive" }
+    }
     compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
     lint { checkReleaseBuilds false }
 }
 
 dependencies {
-    implementation "androidx.car.app:app:1.4.0"
-    implementation "androidx.car.app:app-projected:1.4.0"
+    driveImplementation "androidx.car.app:app:1.4.0"
+    driveImplementation "androidx.car.app:app-projected:1.4.0"
 }

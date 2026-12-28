@@ -1,8 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
-    <uses-permission android:name="androidx.car.app.ACCESS_SURFACE"/>
-    <uses-permission android:name="androidx.car.app.NAVIGATION_TEMPLATES"/>
 
     <!-- C4 的頁面是區網內的 http，所以要允許明文連線 -->
     <application
@@ -11,30 +9,6 @@
         android:label="@string/app_name"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="true">
-
-        <meta-data android:name="com.google.android.gms.car.application" android:resource="@xml/automotive_app_desc"/>
-        <meta-data android:name="androidx.car.app.minCarApiLevel" android:value="2"/>
-
-        <!-- 行車中可用的版本 -->
-        <service android:name=".MapCarService" android:exported="true">
-            <intent-filter>
-                <action android:name="androidx.car.app.CarAppService"/>
-                <category android:name="androidx.car.app.category.NAVIGATION"/>
-            </intent-filter>
-        </service>
-
-        <!-- 停車版：Android 15 以上，整頁直接開在車機上 -->
-        <activity
-            android:name=".ParkedActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden"
-            android:exported="true"
-            android:label="@string/parked_name"
-            android:resizeableActivity="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN"/>
-                <category android:name="android.intent.category.CAR_LAUNCHER"/>
-            </intent-filter>
-        </activity>
 
         <!-- 手機上的設定頁 -->
         <activity android:name=".SettingsActivity" android:exported="true">
