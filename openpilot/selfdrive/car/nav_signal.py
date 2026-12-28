@@ -48,6 +48,19 @@ def supported(CP) -> bool:
               any(c.safetyParam & HyundaiSafetyFlags.CANFD_BLINKER_KICK for c in CP.safetyConfigs))
 
 
+def cluster_nav(sm, v_cruise: float, v_ego: float) -> tuple[bool, bool]:
+  """For the NAV lamp of the EV6 cluster: (a route or a speed limit is known, one of them holds the speed). v_cruise, v_ego: m/s"""
+  ready = sm.alive['navInstruction'] and sm.valid['navInstruction']
+  if not (sm.alive['longitudinalPlanSP'] and sm.valid['longitudinalPlanSP']):
+    return ready, False
+  plan = sm['longitudinalPlanSP']
+  source = plan.longitudinalPlanSource
+  # The planner puts the speed for a turn of the route or the destination in place of the set speed, the source stays cruise
+  slower = source in ('sccMap', 'speedLimitAssist') or (source == 'cruise' and ready and plan.vTarget < v_cruise - 0.5)
+  # Behind a slower car it is that car which holds the speed
+  return ready or plan.speedLimit.resolver.speedLimitValid, slower and v_ego > plan.vTarget - 1.0
+
+
 def spas_frame(address, side=None) -> CanData:
   """The panda replaces the counter of SPAS2"""
   data = bytearray(SIZES[address])

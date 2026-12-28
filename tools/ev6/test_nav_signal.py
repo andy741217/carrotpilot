@@ -8,6 +8,7 @@ from types import SimpleNamespace as Obj
 from opendbc.can import CANPacker
 from opendbc.car import structs
 from opendbc.car.hyundai.values import CAR, DBC, Bus
+from openpilot.cereal import custom
 from openpilot.selfdrive.car import nav_signal
 from openpilot.selfdrive.car.nav_signal import SPAS1, SPAS2, NavSignal, Settings, TurnWish, spas_frame, stalk_checksum
 
@@ -423,6 +424,24 @@ class TestNavSignal(unittest.TestCase):
     self.assertIsNone(wish.update(None, 0.0, 2.0))
     self.assertIsNone(wish.update((70.0, *turn[1:]), 0.0, 3.0))
     self.assertEqual(wish.update((95.0 + 30.0 - 26.0, "turn", "right", 1, 90.0), 0.0, 4.0), "right")
+
+  def test_cluster_nav(self):
+    def lamp(route=False, source="cruise", target=16.7, limit=False, v_ego=16.0, plan_alive=True):
+      plan = custom.LongitudinalPlanSP.new_message(longitudinalPlanSource=source, vTarget=target)
+      plan.speedLimit.resolver.speedLimitValid = limit
+      sm = {"navInstruction": None, "longitudinalPlanSP": plan.as_reader()}
+      alive = {"navInstruction": True, "longitudinalPlanSP": plan_alive}
+      sm = type("Sm", (dict,), {"alive": alive, "valid": {"navInstruction": route, "longitudinalPlanSP": True}})(sm)
+      return nav_signal.cluster_nav(sm, 60 / 3.6, v_ego)
+    self.assertEqual(lamp(), (False, False))
+    self.assertEqual(lamp(route=True), (True, False))
+    self.assertEqual(lamp(limit=True), (True, False))
+    self.assertEqual(lamp(limit=True, source="speedLimitAssist", target=13.9), (True, True))
+    self.assertEqual(lamp(route=True, target=8.0), (True, True))                # slows for a turn of the route
+    self.assertEqual(lamp(route=True, target=8.0, v_ego=5.0), (True, False))    # behind a slower car
+    self.assertEqual(lamp(route=True, source="sccVision", target=8.0), (True, False))
+    self.assertEqual(lamp(target=8.0), (False, False))                          # no route
+    self.assertEqual(lamp(route=True, limit=True, plan_alive=False), (True, False))
 
 
 if __name__ == "__main__":

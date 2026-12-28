@@ -8,6 +8,7 @@ import openpilot.cereal.messaging as messaging
 from openpilot.cereal import log, custom
 from opendbc.car.structs import car
 
+from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process, Priority, Ratekeeper
 from openpilot.common.swaglog import cloudlog, ForwardingHandler
@@ -22,7 +23,7 @@ from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
 from openpilot.selfdrive.car.helpers import convert_to_capnp
 from openpilot.selfdrive.car.radar_points import CutInHold, with_points
-from openpilot.selfdrive.car.nav_signal import NavSignal, Settings
+from openpilot.selfdrive.car.nav_signal import NavSignal, Settings, cluster_nav
 from openpilot.selfdrive.car.moving import MOVING, Movers, ground_speed, turn_rate
 
 from openpilot.sunnypilot.mads.helpers import set_alternative_experience, set_car_specific_params
@@ -31,6 +32,7 @@ from openpilot.system.manager.ev6_research.radar_interface import (
   nominal_cluster_points, parser_rear_cluster_points, read_rear_cluster,
 )
 from openpilot.sunnypilot.selfdrive.car import interfaces as sunnypilot_interfaces
+from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AutoLaneChangeMode
 
 REPLAY = "REPLAY" in os.environ
 
@@ -197,6 +199,7 @@ class Car:
 
     self.nav_signal = NavSignal(self.CP, cloudlog.warning)
     self.nav_signal_settings = Settings(self.nav_signal, self.params)
+    self.lane_change_enabled = True
 
     # card is driven by can recv, expected at 100Hz
     self.rk = Ratekeeper(100, print_delay_threshold=None)
@@ -488,6 +491,9 @@ class Car:
       now_nanos = self.can_log_mono_time if REPLAY else int(time.monotonic() * 1e9)
       if self.CP.carFingerprint == "KIA_EV6":
         self.CI.CS.modelV2 = self.sm['modelV2'] if self.sm.valid['modelV2'] and self.sm.alive['modelV2'] else None
+        if self.sm.frame % 5 == 0:
+          self.CI.CS.cluster_nav = cluster_nav(self.sm, CS.vCruise * CV.KPH_TO_MS, CS.vEgo)
+          self.CI.CS.lane_change_enabled = self.lane_change_enabled
       self.last_actuators_output, can_sends = self.CI.apply(CC, CC_SP, now_nanos)
       can_sends = [*can_sends, *self.nav_signal.update(CS, CC, self.sm, time.monotonic())]
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
@@ -516,6 +522,7 @@ class Car:
       # sunnypilot
       self.v_cruise_helper.read_custom_set_speed_params()
       self.nav_signal_settings.update()
+      self.lane_change_enabled = self.params.get("AutoLaneChangeTimer", return_default=True) != AutoLaneChangeMode.OFF
 
       time.sleep(0.1)
 
