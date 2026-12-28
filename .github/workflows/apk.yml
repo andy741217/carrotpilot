@@ -1,0 +1,23 @@
+name: APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: 8.11.1 }
+      - run: gradle --no-daemon :app:assembleRelease :app:bundleRelease
+      - name: 放到 Releases，手機可以直接下載
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cp app/build/outputs/apk/release/app-release.apk c4map-auto.apk
+          cp app/build/outputs/bundle/release/app-release.aab c4map-auto.aab
+          gh release create "c4map-auto-${{ github.run_number }}" c4map-auto.apk c4map-auto.aab \
+            --target "$GITHUB_SHA" --prerelease --title "C4 地圖 ${{ github.run_number }}" --notes "Android Auto 版的手機地圖"

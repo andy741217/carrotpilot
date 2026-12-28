@@ -1,0 +1,29 @@
+plugins { id "com.android.application" }
+
+android {
+    namespace "tw.c4map.auto"
+    compileSdk 36
+    defaultConfig {
+        applicationId "tw.c4map.auto"
+        minSdk 28
+        targetSdk 36
+        // Play 每次上傳都要比上一次大；在 GitHub 上會自動遞增
+        versionCode((System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger())
+        versionName "1.0"
+    }
+    // 固定的簽章，更新時才不用先解除安裝
+    signingConfigs {
+        own { storeFile file("own.keystore"); storePassword "c4mapauto"; keyAlias "own"; keyPassword "c4mapauto" }
+    }
+    buildTypes {
+        release { signingConfig signingConfigs.own; minifyEnabled false }
+        debug { signingConfig signingConfigs.own }
+    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    lint { checkReleaseBuilds false }
+}
+
+dependencies {
+    implementation "androidx.car.app:app:1.4.0"
+    implementation "androidx.car.app:app-projected:1.4.0"
+}

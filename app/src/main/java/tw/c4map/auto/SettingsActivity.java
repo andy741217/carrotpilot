@@ -1,0 +1,105 @@
+package tw.c4map.auto;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.os.Bundle;
+import android.text.InputType;
+import android.widget.ArrayAdapter;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Spinner;
+import android.widget.TextView;
+
+/** 手機上的設定：C4 位址、放大比例、先開哪一頁，還有連線測試。 */
+public final class SettingsActivity extends Activity {
+    private static final int[] ZOOMS = {75, 100, 125, 150, 175, 200};
+    private Settings settings;
+    private EditText address;
+    private Spinner zoom, page;
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        settings = new Settings(this);
+        int gap = Math.round(20 * getResources().getDisplayMetrics().density);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        list.setPadding(gap, gap, gap, gap);
+
+        label(list, "C4 位址（空白就自動找）");
+        address = new EditText(this);
+        address.setHint("例如 192.168.1.108");
+        address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        address.setSingleLine();
+        address.setText(settings.address());
+        list.addView(address);
+
+        label(list, "車機上的大小（下次打開時生效）");
+        String[] names = new String[ZOOMS.length];
+        int chosen = 2;
+        for (int i = 0; i < ZOOMS.length; i++) {
+            names[i] = ZOOMS[i] + "%";
+            if (ZOOMS[i] == settings.zoom()) chosen = i;
+        }
+        zoom = choices(list, names, chosen);
+
+        label(list, "先開哪一頁");
+        page = choices(list, new String[]{"地圖", "tesla view"}, "/tesla".equals(settings.page()) ? 1 : 0);
+
+        TextView result = new TextView(this);
+        Button test = new Button(this);
+        test.setText("測試連線");
+        test.setOnClickListener(v -> {
+            save();
+            test.setEnabled(false);
+            result.setText("正在找 C4…");
+            new Thread(() -> {
+                String found = Finder.find(settings);
+                runOnUiThread(() -> {
+                    test.setEnabled(true);
+                    result.setText(found == null ? "找不到 C4。請確認 C4 已開機，而且連上這支手機的熱點或同一個 Wi-Fi。"
+                        : "找到了：" + found);
+                });
+            }).start();
+        });
+        list.addView(test);
+        Button preview = new Button(this);
+        preview.setText("在手機上看");
+        preview.setOnClickListener(v -> { save(); startActivity(new Intent(this, ParkedActivity.class)); });
+        list.addView(preview);
+        result.setTextSize(16);
+        list.addView(result);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFitsSystemWindows(true);
+        scroll.addView(list);
+        setContentView(scroll);
+    }
+
+    /** 在車機或預覽裡換過畫面的話，這裡跟著改。 */
+    @Override protected void onResume() { super.onResume(); page.setSelection("/tesla".equals(settings.page()) ? 1 : 0); }
+
+    @Override protected void onPause() { save(); super.onPause(); }
+
+    private void save() {
+        settings.address(address.getText().toString().replaceFirst("^https?://", "").replaceFirst("[:/].*$", ""));
+        settings.zoom(ZOOMS[zoom.getSelectedItemPosition()]);
+        settings.page(page.getSelectedItemPosition() == 1 ? "/tesla" : "/");
+    }
+
+    private void label(LinearLayout list, String text) {
+        TextView view = new TextView(this);
+        view.setText(text);
+        view.setTextSize(16);
+        list.addView(view);
+    }
+
+    private Spinner choices(LinearLayout list, String[] names, int chosen) {
+        Spinner view = new Spinner(this);
+        view.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, names));
+        view.setSelection(chosen);
+        list.addView(view);
+        return view;
+    }
+}
