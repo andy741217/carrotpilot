@@ -5,7 +5,7 @@ android {
     compileSdk 36
     defaultConfig {
         applicationId "tw.c4map.auto"
-        minSdk 28
+        minSdk 26
         targetSdk 36
         // Play 每次上傳都要比上一次大；在 GitHub 上會自動遞增
         versionCode((System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger())
@@ -19,7 +19,7 @@ android {
         release { signingConfig signingConfigs.own; minifyEnabled false }
         debug { signingConfig signingConfigs.own }
     }
-    // parked：側載用，停車時顯示。drive：經 Play 安裝，行車中也能顯示。兩個可以同時裝。
+    // parked：通用 APK，手機、平板、盒子和 Android Auto（停車時）。drive：經 Play 安裝，行車中也能顯示。兩個可以同時裝。
     flavorDimensions "kind"
     productFlavors {
         parked { dimension "kind" }

@@ -14,42 +14,83 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/** C4 的網頁加上「找 C4 → 開頁面 → 斷線重試」。車機和停車版共用。 */
+import java.util.Locale;
+
+/** C4 的網頁加上「找 C4 → 開頁面 → 斷線重試」。所有裝置共用。 */
 @SuppressLint({"SetJavaScriptEnabled", "ViewConstructor"})
 final class MapPage extends FrameLayout {
     private static final long RETRY = 3000;
-    /** 頁面的邊距原本看手機的瀏海，改成看車機按鈕佔掉的範圍。 */
-    private static final String INSETS =
-        "(()=>{for(const s of document.querySelectorAll('style'))if(s.textContent.includes('env(safe-area'))" +
+    /**
+     * 調整 C4 的頁面：邊距避開瀏海和車機按鈕、照設定放大，
+     * 「全螢幕」鈕在 App 裡用不到，自己的螢幕上改成「設定」，車機上藏起來。
+     */
+    private static final String FIT =
+        "((l,t,r,b,w,z,car)=>{for(const s of document.querySelectorAll('style'))if(s.textContent.includes('env(safe-area'))" +
         "s.textContent=s.textContent.replace(/env\\(safe-area-inset-(\\w+)\\)/g,'var(--car-$1,0px)');" +
-        "const r=document.documentElement.style;r.setProperty('--car-left','%dpx');r.setProperty('--car-top','%dpx');" +
-        "r.setProperty('--car-right','%dpx');r.setProperty('--car-bottom','%dpx');" +
-        "let h=document.getElementById('car-css');if(!h){h=document.createElement('style');h.id='car-css';" +
-        "h.textContent='#full{display:none!important}';document.head.append(h)}dispatchEvent(new Event('resize'))})()";
+        "const d=document.documentElement.style;d.setProperty('--car-left',l+'px');d.setProperty('--car-top',t+'px');" +
+        "d.setProperty('--car-right',r+'px');d.setProperty('--car-bottom',b+'px');" +
+        "const m=document.querySelector('meta[name=viewport]');if(m)m.content='width='+w+',initial-scale='+z+',minimum-scale='+z+',maximum-scale='+z+',viewport-fit=cover';" +
+        "let h=document.getElementById('app-css');if(!h){h=document.createElement('style');h.id='app-css';document.head.append(h)}" +
+        "h.textContent=car?'#full{display:none!important}':'#full{width:auto!important;padding:0 12px!important;font-size:15px!important}#full::before{content:none!important}';" +
+        "const f=document.getElementById('full');if(f&&!car){f.hidden=false;f.textContent='設定';f.onclick=()=>{location.href='c4app://settings'}}" +
+        "dispatchEvent(new Event('resize'))})(%d,%d,%d,%d,%d,%s,%b)";
+
+    interface Host { void openSettings(); }
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Settings settings;
     private final TextView message;
+    private final LinearLayout cover;
+    private final Button setup;
+    private final Host owner;
+    private boolean car;
     private final Rect inset = new Rect();
     private WebView web;
     private String host;
     private boolean failed, closed;
     private int attempt;
 
-    MapPage(Context context) {
+    /** car：開在車機上；owner：誰負責打開設定（沒有就給 null）。 */
+    MapPage(Context context, boolean car, Host owner) {
         super(context);
+        this.car = car;
+        this.owner = owner;
         settings = new Settings(context);
         setBackgroundColor(Color.BLACK);
         message = new TextView(context);
         message.setTextColor(Color.WHITE);
-        message.setBackgroundColor(Color.BLACK);
         message.setTextSize(22);
         message.setGravity(Gravity.CENTER);
-        addView(message, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        setup = new Button(context);
+        setup.setText("設定");
+        setup.setOnClickListener(v -> { if (owner != null) owner.openSettings(); });
+        setup.setVisibility(car || owner == null ? GONE : VISIBLE);
+        cover = new LinearLayout(context);
+        cover.setOrientation(LinearLayout.VERTICAL);
+        cover.setGravity(Gravity.CENTER);
+        cover.setBackgroundColor(Color.BLACK);
+        cover.addView(message);
+        cover.addView(setup, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
+        addView(cover, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         connect();
+    }
+
+    /** 同一個畫面被搬到車機或搬回來。 */
+    void car(boolean now) {
+        if (car == now) return;
+        car = now;
+        setup.setVisibility(car || owner == null ? GONE : VISIBLE);
+        fit();
+    }
+
+    @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
+        super.onSizeChanged(w, h, oldW, oldH);
+        post(this::fit);
     }
 
     /** 從頭找一次 C4 再開頁面。 */
@@ -89,6 +130,7 @@ final class MapPage extends FrameLayout {
             options.setDomStorageEnabled(true);
             options.setAllowFileAccess(false);
             options.setTextZoom(100);
+            options.setUseWideViewPort(true);  // 放大比例要靠它才會生效
             web.setWebViewClient(new Client());
             addView(web, 0, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
         }
@@ -98,20 +140,21 @@ final class MapPage extends FrameLayout {
 
     private void say(String text) {
         message.setText(text);
-        message.setVisibility(VISIBLE);
+        cover.setVisibility(VISIBLE);
     }
 
     /** 四邊被車機按鈕蓋住的寬度（像素）。 */
     void inset(int left, int top, int right, int bottom) {
         inset.set(left, top, right, bottom);
-        applyInset();
+        fit();
     }
 
-    private void applyInset() {
-        if (web == null) return;
-        float d = getResources().getDisplayMetrics().density;
-        web.evaluateJavascript(String.format(java.util.Locale.ROOT, INSETS, Math.round(inset.left / d),
-            Math.round(inset.top / d), Math.round(inset.right / d), Math.round(inset.bottom / d)), null);
+    private void fit() {
+        if (web == null || getWidth() == 0 || cover.getVisibility() == VISIBLE) return;
+        float zoom = settings.zoom(car) / 100f, d = getResources().getDisplayMetrics().density * zoom;
+        web.evaluateJavascript(String.format(Locale.ROOT, FIT, Math.round(inset.left / d), Math.round(inset.top / d),
+            Math.round(inset.right / d), Math.round(inset.bottom / d), Math.round(getWidth() / d),
+            String.format(Locale.ROOT, "%.2f", zoom), car), null);
     }
 
     void close() {
@@ -130,6 +173,10 @@ final class MapPage extends FrameLayout {
     private final class Client extends WebViewClient {
         /** 只留在 C4 自己的頁面。 */
         @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+            if ("c4app".equals(request.getUrl().getScheme())) {
+                if (owner != null) owner.openSettings();
+                return true;
+            }
             return request.isForMainFrame() && !(host != null && host.equals(request.getUrl().getHost()));
         }
 
@@ -142,8 +189,8 @@ final class MapPage extends FrameLayout {
 
         @Override public void onPageFinished(WebView view, String url) {
             if (failed || closed) return;
-            applyInset();
-            message.setVisibility(GONE);
+            cover.setVisibility(GONE);
+            fit();
         }
 
         /** 網頁程序被系統收掉時重開，不然整個 App 會跟著關。 */

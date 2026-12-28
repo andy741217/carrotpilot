@@ -30,11 +30,11 @@ final class CarSurface implements SurfaceCallback {
         if (container.getSurface() == null || container.getWidth() <= 0 || container.getHeight() <= 0) return;
         width = container.getWidth();
         height = container.getHeight();
-        int dpi = Math.max(80, container.getDpi() * new Settings(context).zoom() / 100);
+        int dpi = Math.max(80, container.getDpi());
         display = context.getSystemService(DisplayManager.class)
             .createVirtualDisplay("c4map", width, height, dpi, container.getSurface(), 0);
         window = new Presentation(context, display.getDisplay(), android.R.style.Theme_Material_NoActionBar);
-        page = new MapPage(window.getContext());
+        page = new MapPage(window.getContext(), true, null);
         finger = new Finger(page);
         window.setContentView(page);
         window.show();

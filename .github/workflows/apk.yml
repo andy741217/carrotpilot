@@ -22,4 +22,4 @@ jobs:
           cp app/build/outputs/apk/parked/release/app-parked-release.apk c4map-auto.apk
           cp app/build/outputs/bundle/driveRelease/app-drive-release.aab c4map-auto.aab
           gh release create "c4map-auto-${{ github.run_number }}" c4map-auto.apk c4map-auto.aab \
-            --target "$GITHUB_SHA" --prerelease --title "C4 地圖 ${{ github.run_number }}" --notes "Android Auto 版的手機地圖"
+            --target "$GITHUB_SHA" --prerelease --title "C4 座艙 ${{ github.run_number }}" --notes "c4map-auto.apk：手機、平板、安卓盒子、Android Auto（停車時）通用。c4map-auto.aab：行車版，上傳 Play Console 用。"

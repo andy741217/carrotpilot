@@ -17,11 +17,14 @@ final class Settings {
     String last() { return store.getString("last", ""); }
     void last(String value) { store.edit().putString("last", value).apply(); }
 
-    /** 車機上的放大比例（百分比）。 */
-    int zoom() { return store.getInt("zoom", 125); }
-    void zoom(int value) { store.edit().putInt("zoom", value).apply(); }
+    /** 放大比例（百分比）；車機和這台裝置自己的螢幕分開記。 */
+    int zoom(boolean car) { return store.getInt(car ? "car_zoom" : "own_zoom", 100); }
+    void zoom(boolean car, int value) { store.edit().putInt(car ? "car_zoom" : "own_zoom", value).apply(); }
 
     /** "/" 是地圖，"/tesla" 是 tesla view。 */
     String page() { return store.getString("page", "/"); }
     void page(String value) { store.edit().putString("page", value).apply(); }
+
+    /** 有變就表示畫面要重開。 */
+    String stamp() { return address() + "|" + page() + "|" + zoom(false) + "|" + zoom(true); }
 }

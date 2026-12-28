@@ -3,12 +3,12 @@
     xmlns:tools="http://schemas.android.com/tools">
     <uses-feature android:name="android.hardware.type.automotive" android:required="false"/>
 
-    <!-- Android Auto 的停車類目前只列出「遊戲」類的 App，不標就不會出現在車機上。只供自己側載。 -->
+    <!-- Android Auto 的停車類目前只列出「遊戲」類的 App，不標就不會出現在車機上。只供側載。 -->
     <application android:appCategory="game" android:isGame="true">
-        <!-- Android 15 以上，停車時可以從車機打開。整個取代 main 裡的宣告，兩種類別才會在同一個 intent-filter -->
+        <!-- 整個取代 main 裡的宣告：CAR_LAUNCHER 要和 LAUNCHER 在同一個 intent-filter -->
         <activity
-            android:name=".SettingsActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden"
+            android:name=".CockpitActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation"
             android:exported="true"
             android:resizeableActivity="true"
             tools:node="replace">
@@ -16,6 +16,11 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
                 <category android:name="android.intent.category.CAR_LAUNCHER"/>
+            </intent-filter>
+            <!-- 電視型的安卓盒子 -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
             </intent-filter>
         </activity>
     </application>
