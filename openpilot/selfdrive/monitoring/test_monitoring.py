@@ -55,7 +55,7 @@ always_false = [False] * int(TEST_TIMESPAN / DT_DMON)
 
 class TestMonitoring(OpenpilotTestCase):
   def _run_seq(self, msgs, interaction, engaged, lowspeed):
-    DM = DriverMonitoring()
+    DM = DriverMonitoring(disable_alerts=False)
     alert_lvls = []
     self.sleep_alert_frames = []
     for idx in range(len(msgs)):
@@ -70,6 +70,23 @@ class TestMonitoring(OpenpilotTestCase):
     assert len(alert_lvls) == len(msgs), f"got {len(alert_lvls)} for {len(msgs)} driverState input msgs"
     return alert_lvls, DM
 
+
+  # default on ParalaxV3: alerts disabled, distracted/invisible never escalates or locks out
+  def test_alerts_disabled_by_default(self):
+    for msgs in (always_distracted, always_no_face):
+      DM = DriverMonitoring()
+      assert DM.disable_alerts
+      for msg in msgs:
+        DM._update_states(msg, [0, 0, 0], 0, True, False)
+        DM._update_events(False, True, False, False)
+        assert DM.alert_level == 0
+        assert not DM.always_on_sleep_filter.warning
+      packet = DM.get_state_packet().driverMonitoringState
+      assert packet.alertLevel == 0
+      assert not packet.lockout and not packet.alwaysOnLockout and not packet.noResponseForceDecel
+      assert packet.alert3Count == packet.noResponseCount == packet.sleepAlert1Count == 0
+      assert packet.visionPolicyState.uncertainOffroadAlertPercent == 0
+      assert packet.visionPolicyState.awarenessPercent == 100
 
   # engaged, driver is attentive all the time
   def test_fully_aware_driver(self):
@@ -269,7 +286,7 @@ class TestMonitoring(OpenpilotTestCase):
   def test_sleep_l1_lockout_until_restart(self):
     sleep = make_msg(True)
     sleep.leftDriverData.sleepProb = .9
-    dm = DriverMonitoring()
+    dm = DriverMonitoring(disable_alerts=False)
     for count in range(1, 16):
       for msg in [sleep] * 120 + [msg_ATTENTIVE] * 400:
         dm._update_states(msg, [0, 0, 0], 30, True, False)
@@ -290,7 +307,7 @@ class TestMonitoring(OpenpilotTestCase):
       assert packet.lockoutMinutesRemaining == 0
       assert dm.sleep_alert_1_cnt == 15
 
-    restarted = DriverMonitoring()
+    restarted = DriverMonitoring(disable_alerts=False)
     assert restarted.sleep_alert_1_cnt == 0
     assert restarted.get_state_packet().driverMonitoringState.sleepAlert1Count == 0
     assert not restarted.get_state_packet().driverMonitoringState.lockoutUntilRestart
