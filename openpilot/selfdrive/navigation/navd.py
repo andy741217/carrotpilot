@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Follows a route. The phone page (system/mapweb) puts the route that the driver chose into NavDestination, together with how much
-openpilot does with it. With only a destination, and after leaving the route, the way comes from Mapbox. Without either, the next maneuver
-can come from Google Maps on the phone, see google_guide.py."""
+openpilot does with it. With only a destination, and after leaving the route, the way comes from the map on the device where the driver has
+switched that on (offline_route.py), else from Mapbox. Without either, the next maneuver can come from Google Maps on the phone, see
+google_guide.py."""
 import time
 
 import numpy as np
@@ -12,7 +13,7 @@ from openpilot.common.api import API_HOST, Api
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.navigation import google_guide
+from openpilot.selfdrive.navigation import google_guide, offline_route
 from openpilot.selfdrive.navigation.course import CarCourse
 from openpilot.selfdrive.navigation.helpers import latest_gps_source, mapbox_token
 from openpilot.selfdrive.navigation.route import ASSIST, along_path, corner_angle, goes_along, local_meters
@@ -30,6 +31,7 @@ UTURN_DISTANCE = 50  # meters from the end of a step: a car that drives back her
 ROUTE_RESEND_PERIOD = 10  # updates (seconds); a restarted mapsd gets the route within this
 REROUTE_MOVED = 50  # meters from the place of the last route request: a car parked off the road does not ask for the same route again and again
 RECOMPUTE_HOLD = 10  # updates (seconds) between route requests
+OFFLINE_HOLD = 3  # the same for the map on the device, which answers at once
 
 
 def set_banner(instruction, banners, distance_to_maneuver):
@@ -70,6 +72,7 @@ class RouteEngine:
     self.chosen = None  # the NavDestination whose own route is in use
     self.assist = 0
     self.google = google_guide.GoogleGuide()
+    self.offline = offline_route.OfflineRouter()
     self.mapbox_token = mapbox_token()
     self.api = Api(self.params.get("DongleId")) if self.mapbox_token is None else None
     self.mapbox_host = "https://api.mapbox.com" if self.mapbox_token is not None else API_HOST.rstrip('/') + '/v1/nav'
@@ -127,6 +130,8 @@ class RouteEngine:
     assert self.last_position is not None
     cloudlog.warning(f"Calculating route {self.last_position} -> {destination}")
     self.nav_destination = destination
+    if self.offline_route(destination):
+      return
 
     lang = self.params.get('LanguageSetting')
     if lang is not None:
@@ -167,6 +172,19 @@ class RouteEngine:
     except requests.exceptions.RequestException:
       cloudlog.exception("failed to get route")
       self.clear_route()
+
+  def offline_route(self, destination) -> bool:
+    if not offline_route.enabled(self.params):
+      return False
+    try:
+      steps = self.offline.routes(self.last_position, destination, self.course.degrees)[0]['legs'][0]['steps']
+      self.set_route(steps)
+    except Exception:  # no way there, or something is wrong with the map: Mapbox may still know
+      cloudlog.exception("navd.offline_route_failed")
+      return False
+    self.requested_at = self.last_position
+    self.recompute_hold = OFFLINE_HOLD
+    return True
 
   def set_route(self, steps):
     self.route = steps

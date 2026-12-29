@@ -308,6 +308,10 @@ sections:
       label: 打燈＋減速
     - value: 3
       label: ＋轉彎
+  - key: Ev6OfflineRoute
+    widget: toggle
+    title: C4 地圖用離線路線 (Valhalla)
+    description: 選路線和走錯路重新規劃都由 C4 自己算，不用上網，也沒有塞車資訊。要先在 C4 下載過台灣地圖才有作用，算不出來時改用 Mapbox。地圖資料來自 OpenStreetMap，禁止左轉等規則可能不完整，請以現場標誌為準。
   - key: Ev6NavSignalTest
     widget: multiple_button
     title: P 檔測試

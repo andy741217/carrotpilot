@@ -598,9 +598,13 @@ async function choosePlace(name,lon,lat,keep){
   try{
     const heading=Math.round((geo[2]/RAD%360+360)%360);
     const q=new URLSearchParams({geometries:"geojson",overview:"full",steps:"true",banner_instructions:"true",alternatives:"true",language:"zh-TW",access_token:TOKEN,...(geo[3]>2?{bearings:heading+",90;"}:{})});
-    const r=await fetch(API+`directions/v5/mapbox/driving-traffic/${from.join()};${lon},${lat}?`+q),answer=await r.json();
+    // The device's own map goes first where the driver has switched it on
+    let answer=null,ok=true;
+    try{if((await(await fetch("/config")).json()).offline)answer=await post("/plan",{from,to:[lon,lat],heading:geo[3]>2?heading%360:null})}catch(e){}
     if(plan!==mine)return;
-    if(!r.ok||!answer.routes||!answer.routes.length){say("找不到開得到的路線。",true);return}
+    if(answer&&answer.routes.length)plan.offline=true;
+    else{const r=await fetch(API+`directions/v5/mapbox/driving-traffic/${from.join()};${lon},${lat}?`+q);ok=r.ok;answer=await r.json();if(plan!==mine)return}
+    if(!ok||!answer.routes||!answer.routes.length){say("找不到開得到的路線。",true);return}
     plan.routes=answer.routes.slice(0,3);plan.on=0;showRoutes();
   }catch(e){if(plan===mine)say("連不上網路，請再試一次。",true)}
 }
@@ -608,7 +612,7 @@ function showRoutes(){
   const{routes,on,name}=plan,start=el("button",{className:"start",textContent:"開始導航",onclick:begin});
   const ways=el("div",{className:"ways"},...routes.map((r,i)=>el("button",{className:i===on?"on":"",onclick:()=>{plan.on=i;showRoutes()}},el("b",{textContent:long(r.duration)}),el("small",{textContent:far(r.distance)}),el("small",{textContent:r.legs[0].summary||""}))));
   const seg=el("div",{className:"seg"},...MODES.map((m,i)=>el("button",{className:i===mode?"on":"",textContent:m,onclick:()=>{mode=i;try{localStorage.setItem("mode",i)}catch(e){}showRoutes()}})));
-  $("sheet").replaceChildren(head(name,openPlan),ways,seg,el("div",{id:"say",textContent:EXPLAIN[mode]}),start);
+  $("sheet").replaceChildren(head(name,openPlan),ways,seg,el("div",{id:"say",textContent:(plan.offline?"離線路線，沒有塞車資訊。© OpenStreetMap　":"")+EXPLAIN[mode]}),start);
   const{lon,lat,keep}=plan,own=places.some(p=>p.name===name&&p.lon===lon&&p.lat===lat);
   if(!own)$("sheet").append(el("button",{className:"link",textContent:"☆ 加入常去地點",onclick:()=>keepPlace(name==="地圖上的點"||name==="貼上的位置"?"":name.slice(0,20),keep&&{lon,lat},"",{lon,lat})}));
   showPlan();lookAt(routes.flatMap(r=>r.geometry.coordinates));

@@ -116,8 +116,8 @@ STOP_NEAR, STOP_SPEED = 60.0, 8.6  # m, m/s: where the right blinker means "stop
 IN_TURN, IN_TURN_NEAR = 25.0, 60.0  # steering wheel deg, m from the turn: too late to brake for it, only keep the speed
 
 
-def corner_angle(before, after) -> float:
-  """Degrees between the way into a maneuver and the way out of it, both lines of [longitude, latitude]."""
+def signed_corner(before, after) -> float:
+  """Degrees between the way into a maneuver and the way out of it, left positive. Both are lines of [longitude, latitude]."""
   corner = after[0]
   ways = []
   for line in (before[::-1], after):
@@ -125,7 +125,11 @@ def corner_angle(before, after) -> float:
     far = np.linalg.norm(points, axis=1) >= CORNER
     ways.append(points[np.argmax(far)] if far.any() else points[-1])
   into, out = -ways[0], ways[1]
-  return float(np.degrees(np.abs(np.arctan2(into[0] * out[1] - into[1] * out[0], into @ out))))
+  return float(np.degrees(np.arctan2(into[0] * out[1] - into[1] * out[0], into @ out)))
+
+
+def corner_angle(before, after) -> float:
+  return abs(signed_corner(before, after))
 
 
 def next_turn(sm, now: float):

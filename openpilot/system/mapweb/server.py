@@ -31,7 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from openpilot.selfdrive.car.moving import STEER_TO_CURVE, turn_rate
-from openpilot.selfdrive.navigation import google_guide
+from openpilot.selfdrive.navigation import google_guide, offline_route
 from openpilot.system.mapweb.stock_camera import StockCamera
 from openpilot.system.mapweb.vehicle_types import Recogniser
 
@@ -568,6 +568,7 @@ class Trip:
     self.params = params
     self.places = Places()
     self.signal = PhoneSignal(params)
+    self.router = offline_route.OfflineRouter()
 
   def show(self) -> dict | None:
     trip = self.params.get("NavDestination")
@@ -578,6 +579,20 @@ class Trip:
       return int(self.params.get(google_guide.PARAM) or 0)
     except Exception:  # params library from before the setting existed
       return google_guide.OFF
+
+  def offline(self) -> bool:
+    return offline_route.enabled(self.params)
+
+  def plan(self, data) -> dict:
+    """Ways that the device finds itself, like the answer of Mapbox. None found: an empty list, then the page asks Mapbox"""
+    ends = [[number(p[0], -180, 180), number(p[1], -90, 90)] for p in (data["from"], data["to"])]
+    heading = None if data.get("heading") is None else number(data["heading"], 0, 360)
+    if not self.offline():
+      return {"routes": []}
+    try:
+      return {"routes": self.router.routes(*ends, heading, others=2)}
+    except Exception:
+      return {"routes": []}
 
   def handle(self, path, data) -> dict | None:
     if path == "/route":
@@ -599,6 +614,8 @@ class Trip:
       return {"places": self.places.keep(data)}
     elif path == "/forget":
       return {"places": self.places.forget(data)}
+    elif path == "/plan":
+      return self.plan(data)
     elif path == "/link":
       return {"url": follow_link(data["url"])}
     else:
@@ -686,7 +703,7 @@ def make_handler(feed, trip, recogniser=None, guide=None):
       elif self.path == "/three.js":
         self._reply(200, "text/javascript; charset=utf-8", THREE_FILE.read_bytes())
       elif self.path == "/config":
-        self._reply(200, "application/json", dumps({"mapbox": mapbox_token(), "trip": trip.show(), "places": trip.places.show(),
+        self._reply(200, "application/json", dumps({"mapbox": mapbox_token(), "trip": trip.show(), "offline": trip.offline(), "places": trip.places.show(),
                                                      "recognise": recogniser and recogniser.show()}))
       elif self.path.split("?")[0] == "/look" and recogniser is not None:
         seen = recogniser.look()
