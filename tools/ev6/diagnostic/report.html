@@ -21,6 +21,7 @@
 <canvas id="speeds"></canvas><input id="when" type="range" min="0" value="0" aria-label="行程時間"><div id="now"></div>
 <h2>發生了什麼</h2><div id="kinds"></div><div id="happened"></div>
 <h2>大彎</h2><small>方向盤超過 40 度、而且主要由 OP 在轉的彎。只看有完整紀錄的部分。</small><div id="bends"></div>
+<h2>緊跟模式</h2><small>「市區轉向緊跟模型」：時速 70 以下完全緊跟，80 以上不作用。落後幾秒、差幾度只算彎道；晃動只算直路。你有出力、打方向燈時不列入，只看有完整紀錄的部分。</small><div id="closelyset"></div><div id="closely" style="overflow-x:auto"></div>
 <h2>跟車</h2><div id="follow"></div>
 <h2>Parallax 模型</h2><div id="model"></div>
 <h2>Parallax 和 Big 比對</h2><small>兩個模型同時在算。這裡只比較方向，Big 沒有介入駕駛。打方向燈和變換車道時不列入。</small><div id="two"></div>
@@ -93,7 +94,7 @@ function brief(report){
     'DRV 左前':report.counts.drv_left||0,'DRV 右前':report.counts.drv_right||0,
     'C4 左前':report.counts.tx_left||0,'C4 右前':report.counts.tx_right||0,
     '拒絕筆數':report.counts.rejected||0,
-    '里程 km':report.trip?.km,'OP 退出':report.trip?.counts['退出'],'方向盤修正':report.trip?.counts['修正'],'急煞':report.trip?.counts['急煞'],'少掉的畫面':report.trip?.model.lost,'C4 最高溫':report.trip?.device.temp,'韌體紀錄':report.firmware?.length||'未知'
+    '里程 km':report.trip?.km,'OP 退出':report.trip?.counts['退出'],'方向盤修正':report.trip?.counts['修正'],'急煞':report.trip?.counts['急煞'],'少掉的畫面':report.trip?.model.lost,'C4 最高溫':report.trip?.device.temp,...Object.fromEntries([1,2,3].flatMap(i=>{const b=report.trip?.closely?.bands[i],n=['','43～70','70～80','80 以上'][i];return[[n+' 落後秒',b?.lag],[n+' 差度',b?.gap],[n+' 晃動度',b?.wobble]]})),'韌體紀錄':report.firmware?.length||'未知'
   }};
 }
 const current=brief(d);
@@ -222,6 +223,13 @@ function events(){
 }
 events();
 if(t.turns.length)list('bends',t.turns.map(b=>[`${b.clock||clock(b.second)} 往${b.side} ${b.angle}° · ${b.kmh} km/h`,(b.good?'✓ ':'')+b.verdict]));else el('bends').textContent='沒有由 OP 轉的大彎。';
+const k=t.closely;
+if(k){
+  el('closelyset').textContent=(k.on==null?'開關：沒有紀錄':k.on?'開關：開':'開關：關')+(k.learned==null?'':' · 自動學到的延遲 '+k.learned+' 秒');
+  const table=make('table');
+  for(const line of [['時速','分鐘','落後','差','晃動'],...k.bands.map(b=>[b.to>=200?b.from+' 以上':b.from+'～'+b.to,b.minutes,b.lag==null?'不夠':b.lag+' 秒',b.gap==null?'不夠':b.gap+'°',b.wobble==null?'不夠':b.wobble+'°（要求 '+b.asked+'°）'])]){const r=table.insertRow();for(const x of line)r.insertCell().textContent=x}
+  el('closely').replaceChildren(table);
+}
 const f=t.follow,m=t.model,v=t.device;
 list('follow',[['跟車時間（超過 29 km/h）',say(f.minutes,' 分')],['平均車距',say(f.average,' 秒')],['最近車距',say(f.least,' 秒')],['車距不到 0.8 秒',say(f.close,'%')],['很快接近前車',n['跟車']+' 次']]);
 const heads=Object.entries(m.heads).map(([k,x])=>k+(m.frames&&Object.keys(m.heads).length>1?` ${(100*x/m.frames).toFixed(0)}%`:'')).join('、');

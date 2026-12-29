@@ -9,6 +9,7 @@ from collections import Counter, deque
 from pathlib import Path
 
 from camera import StockCamera
+from follow import Follow
 
 ROUTINE = ("preLaneChange", "laneChange", "gasPressedOverride", "steerOverride", "lkasEnable", "lkasDisable", "buttonEnable", "buttonCancel",
            "pcmEnable", "pcmDisable", "pedalPressed", "startup", "reverseGear", "resumeRequired", "brakeHold", "wrongGear", "doorOpen", "seatbeltNotLatched",
@@ -57,6 +58,7 @@ class Trip:
     self.start = self.clock = None
     self.t = 0.0
     self.events, self.rows, self.turns = [], {}, []
+    self.follow = Follow()
     self.time = Counter()     # seconds
     self.count = Counter()
     self.peak = {}
@@ -145,6 +147,12 @@ class Trip:
     version = f"{d.gitBranch} {d.gitCommit[:8]}"
     if version not in self.versions:
       self.versions.append(version)
+    for entry in getattr(getattr(d, "params", None), "entries", ()):
+      if entry.key == "Ev6CityDelay":
+        self.follow.setting = bytes(entry.value) == b"1"
+
+  def on_lateralDelay(self, t, d):
+    self.follow.delay(d.lateralDelay)
 
   def on_clocks(self, t, c):
     if c.wallTimeNanos > 1.6e18:
@@ -348,6 +356,7 @@ class Trip:
     import numpy as np
     from turn_check import judge, turns
     rows = np.array(reader.rows, dtype=float)
+    self.follow.add(rows)
     for a, b in turns(rows):
       r = rows[max(0, np.searchsorted(rows[:, 0], rows[a, 0] - 1)):np.searchsorted(rows[:, 0], rows[b, 0] + 1)]
       if (r[:, 6] > 0).mean() < 0.5:
@@ -429,7 +438,7 @@ class Trip:
                  "chestnutPower": number(self.peak.get("egpu_w"))},
       "pair": {"samples": self.pair["n"], "average": number(self.mean("apart"), 2), "lean": number(self.mean("lean"), 2),
                "far": share(self.pair["far"], self.pair["n"]), "same": self.pair["same"], "other": self.pair["other"], "none": self.pair["none"]},
-      "camera": self.camera.report(),
+      "camera": self.camera.report(), "closely": self.follow.report(),
       "limits": [{"second": self.second(t), "clock": self.stamp(t), "limit": v, "school": school} for t, v, school in self.camera.limits][:200],
       "highlights": self.highlights(), "events": kept, "eventsLeftOut": len(events) - len(kept),
       "turns": [x | {"second": self.second(x["t"]), "clock": self.stamp(x["t"])} for x in self.turns], "timeline": timeline}
