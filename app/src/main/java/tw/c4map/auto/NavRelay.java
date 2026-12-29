@@ -36,6 +36,7 @@ final class NavRelay {
     private final ExecutorService workers = Executors.newFixedThreadPool(4);
     private final ScheduledExecutorService poller = Executors.newSingleThreadScheduledExecutor();
     private ServerSocket server;
+    private volatile boolean yielding;
     private volatile byte[] lines;  // 上一個答案
     private volatile long heard, guided;  // C4 上次回答、上次說在導航的 nanoTime
     // 只在 poller 裡用
@@ -92,7 +93,10 @@ final class NavRelay {
                 long now = System.nanoTime();
                 if (asked != 0 && now - asked > 5 * SECOND) note("車機隔了 " + (now - asked) / SECOND + " 秒才來問");
                 asked = now;
-                body = google.getAsBoolean() ? NOTHING : lines != null && now - heard < HOLD ? lines : null;
+                boolean other = google.getAsBoolean();
+                if (other != yielding) note(other ? "Google Maps 在導航，儀表讓給它" : "Google Maps 導航結束");
+                yielding = other;
+                body = other ? NOTHING : lines != null && now - heard < HOLD ? lines : null;
                 code = body == null ? 503 : 200;
             }
             if (body == null) body = new byte[0];

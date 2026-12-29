@@ -127,8 +127,8 @@ public final class GuideService extends NotificationListenerService {
         if (posted == null || !MAPS.equals(posted.getPackageName())) return;
         Notification note = posted.getNotification();
         if (!guiding(note)) return;
-        guiding = true;
-        if (sender != null) sender.say(text(note.extras, Notification.EXTRA_TITLE).trim());
+        guiding = routed(note);
+        if (sender != null) sender.say(guiding ? text(note.extras, Notification.EXTRA_TITLE).trim() : "");
         try {
             keep(note);
         } catch (JSONException | RuntimeException e) {
@@ -146,11 +146,18 @@ public final class GuideService extends NotificationListenerService {
         }
     }
 
+    /** 有目的地才算在導航。地圖只是開在 Android Auto 上時，也會一直掛著一則通知，只寫目前的路名，沒有路程也沒有距離。 */
+    private static boolean routed(Notification note) {
+        return note.extras != null && (note.extras.getInt(Notification.EXTRA_PROGRESS_MAX, 0) > 0
+            || text(note.extras, Notification.EXTRA_TITLE).contains(" · "));
+    }
+
     private boolean stillGuiding(String except) {
         try {
             StatusBarNotification[] now = getActiveNotifications();
             if (now != null) for (StatusBarNotification one : now)
-                if (MAPS.equals(one.getPackageName()) && !one.getKey().equals(except) && guiding(one.getNotification())) return true;
+                if (MAPS.equals(one.getPackageName()) && !one.getKey().equals(except) && guiding(one.getNotification())
+                    && routed(one.getNotification())) return true;
         } catch (RuntimeException e) {
             // 問不到就當作結束了
         }
