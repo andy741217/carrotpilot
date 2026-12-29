@@ -123,7 +123,7 @@ class TestNavSignal(unittest.TestCase):
       self.assertEqual(set(drive.seen), {OFF})  # carState: never a go-ahead for a lane change or a turn
       self.assertEqual(len(drive.log), 2)
 
-  def test_what_the_parallax_head_gets_to_know(self):
+  def test_the_signal_that_is_told(self):
     drive = Drive()
     drive.maneuver = [90.0, "turn", "right"]
     drive.speed = 1.0

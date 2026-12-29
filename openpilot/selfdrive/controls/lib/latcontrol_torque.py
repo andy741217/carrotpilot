@@ -168,13 +168,13 @@ class LatControlTorque(LatControl):
                         self.lateral_accel_from_torque(-self.steer_max, self.torque_params))
 
   def update(self, active, CS, VM, params, steer_limited_by_safety, desired_curvature, calibrated_pose, curvature_limited, lat_delay, *,
-             freeze_integrator_for_shaping=False, undamped_curvature=0.0):
+             freeze_integrator_for_shaping=False):
     # Override torque params from extension
     if self.extension.update_override_torque_params(self.torque_params):
       self.update_limits()
 
     if self.highway_damping is not None:
-      desired_curvature = self.highway_damping.update(desired_curvature, CS.vEgo, active, undamped_curvature)
+      desired_curvature = self.highway_damping.update(desired_curvature, CS.vEgo, active)
 
     pid_log = log.ControlsState.LateralTorqueState.new_message()
     pid_log.version = VERSION

@@ -54,7 +54,6 @@ _services: dict[str, tuple] = {
   "gpsLocation": (True, 1., 1),
   "navInstruction": (True, 1., 10),
   "navRoute": (True, 0., None, QueueSize.MEDIUM),  # a long route is more than a small queue takes
-  "navModelInput": (True, 5.),
   "ubloxGnss": (True, 10.),
   "qcomGnss": (True, 2.),
   "clocks": (True, 0.1, 1),
@@ -109,7 +108,7 @@ _services: dict[str, tuple] = {
   "livestreamNarrowRoadEncodeData": (False, 20., None, QueueSize.MEDIUM),
   "livestreamCabinEncodeData": (False, 20., None, QueueSize.MEDIUM),
   "customReservedRawData0": (True, 0.),
-  "customReservedRawData1": (True, 0.),  # card: our own turn signal, for the Parallax head
+  "customReservedRawData1": (True, 0.),  # card: our own turn signal
   "customReservedRawData2": (True, 0.),  # card: who uses the turn signals, for the phone page
 }
 SERVICE_LIST = {name: Service(*vals) for

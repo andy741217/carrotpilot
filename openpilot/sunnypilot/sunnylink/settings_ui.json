@@ -2318,64 +2318,6 @@
           ]
         },
         {
-          "id": "parallax",
-          "title": "Parallax",
-          "description": "commaai Parallax V4.4.4, needs a Chestnut",
-          "items": [
-            {
-              "key": "ParallaxModel",
-              "widget": "toggle",
-              "title": "\u4f7f\u7528 Parallax \u6a21\u578b",
-              "description": "\u7184\u706b\u624d\u80fd\u6539\uff0c\u4e0b\u6b21\u767c\u52d5\u751f\u6548\u3002\u9700\u8981 Chestnut\uff0c\u6a21\u578b\uff08767 MB\uff09\u6703\u5728\u505c\u8eca\u9023 Wi-Fi \u6642\u81ea\u52d5\u4e0b\u8f09\uff0c\u4e0b\u8f09\u5b8c\u6210\u524d\u4ecd\u7528\u539f\u672c\u7684\u6a21\u578b\u3002\u5728\u6a21\u578b\u6e05\u55ae\u9078\u5225\u7684 Chestnut \u6a21\u578b\u6703\u81ea\u52d5\u95dc\u6389\u3002\u5be6\u9a57\u6a21\u578b\uff1a\u53ef\u80fd\u7a81\u7136\u8f49\u5f4e\u3001\u504f\u96e2\u8eca\u9053\uff0c\u6216\u770b\u5230\u884c\u4eba\u4e0d\u505c\u3002\u8acb\u96a8\u6642\u6e96\u5099\u63a5\u624b\u3002",
-              "enablement": [
-                {
-                  "type": "offroad_only"
-                }
-              ]
-            },
-            {
-              "key": "ParallaxLongOnly",
-              "widget": "toggle",
-              "title": "Parallax \u53ea\u7ba1\u52a0\u6e1b\u901f",
-              "description": "\u7184\u706b\u624d\u80fd\u6539\uff0c\u4e0b\u6b21\u767c\u52d5\u751f\u6548\u3002\u958b\uff1aParallax \u53ea\u63a7\u5236\u52a0\u6e1b\u901f\u548c\u505c\u8eca\uff0c\u65b9\u5411\u7531\u5b83\u5e95\u4e0b\u7684 Springbock \u5927\u6a21\u578b\u6c7a\u5b9a\uff0c\u4e0d\u6703\u7167\u5c0e\u822a\u8def\u7dda\u6253\u65b9\u5411\u76e4\u3002\u95dc\uff1a\u65b9\u5411\u4e5f\u7531 Parallax \u63a7\u5236\u3002\u7b2c\u4e00\u6b21\u7528\u5efa\u8b70\u6253\u958b\u3002",
-              "enablement": [
-                {
-                  "type": "offroad_only"
-                }
-              ]
-            },
-            {
-              "key": "ParallaxLaneAssist",
-              "widget": "toggle",
-              "title": "Parallax \u9ad8\u901f\u8eca\u9053\u7f6e\u4e2d",
-              "description": "\u6642\u901f 72 \u516c\u91cc\u4ee5\u4e0a\uff0c\u7528\u8eca\u9053\u7dda\u628a Parallax \u8f15\u8f15\u62c9\u56de\u8eca\u9053\u4e2d\u592e\u3002\u6253\u65b9\u5411\u71c8\u6216\u8b8a\u63db\u8eca\u9053\u6642\u4e0d\u4f5c\u7528\u3002"
-            },
-            {
-              "key": "ParallaxAssistUndamped",
-              "widget": "toggle",
-              "title": "\u8eca\u9053\u7f6e\u4e2d\u4e0d\u7d93\u904e\u9ad8\u901f\u6291\u5236",
-              "description": "\u958b\uff1aParallax \u8eca\u9053\u7f6e\u4e2d\u7684\u4fee\u6b63\u76f4\u63a5\u9001\u51fa\uff0c\u6e1b\u5c11\u6642\u901f 90 \u516c\u91cc\u4ee5\u4e0a\u6162\u6162\u5de6\u53f3\u98c4\u7684\u53ef\u80fd\u3002\u95dc\uff1a\u8ddf\u65b9\u5411\u76e4\u76ee\u6a19\u4e00\u8d77\u88ab\u9ad8\u901f\u6291\u5236\u6e1b\u5f31\u3002\u53ea\u5728 Parallax \u9ad8\u901f\u8eca\u9053\u7f6e\u4e2d\u958b\u8457\u6642\u6709\u4f5c\u7528\u3002"
-            },
-            {
-              "key": "ParallaxAccelBoost",
-              "widget": "toggle",
-              "title": "Parallax \u52a0\u901f\u52a0\u6210",
-              "description": "\u95dc\uff1a\u7167 Parallax \u8981\u6c42\u7684\u52a0\u901f\u5ea6\u958b\u3002\u958b\uff1a\u4f9d\u99d5\u99db\u98a8\u683c\u518d\u591a\u52a0\u4e00\u9ede\u6cb9\u9580\uff08\u6a19\u6e96\u7d04 0.15 m/s\u00b2 \u52a0 10%\uff09\u3002\u4e0d\u5f71\u97ff\u539f\u672c\u7684\u6a21\u578b\u3002"
-            },
-            {
-              "key": "RealityView",
-              "widget": "toggle",
-              "title": "C4 \u87a2\u5e55\u986f\u793a\u8857\u666f\uff08\u6e2c\u8a66\uff09",
-              "description": "\u7184\u706b\u624d\u80fd\u6539\uff0c\u4e0b\u6b21\u767c\u52d5\u751f\u6548\u3002\u5f9e\u8eca\u5b50\u5f8c\u4e0a\u65b9\u770b\u7684\u8857\u666f\uff0c\u7531\u5c0f\u6a21\u578b\u4f9d Parallax \u770b\u5230\u7684\u756b\u9762\u756b\u51fa\u4f86\uff0c\u6bcf\u79d2\u4e00\u5230\u4e09\u5f35\uff0c\u624b\u6307\u6ed1\u52d5\u53ef\u4ee5\u8f49\u3002\u53ea\u662f\u756b\u9762\uff0c\u4e0d\u5f71\u97ff\u65b9\u5411\u548c\u715e\u8eca\uff0c\u4f46\u6703\u591a\u7528 C4 \u7684\u7e6a\u5716\u6676\u7247\u3002\u53ea\u5728 Parallax \u6a21\u578b\u958b\u8457\u6642\u6709\u4f5c\u7528\uff0c\u6a94\u6848\uff0852 MB\uff09\u6703\u5728\u505c\u8eca\u9023 Wi-Fi \u6642\u81ea\u52d5\u4e0b\u8f09\u3002",
-              "enablement": [
-                {
-                  "type": "offroad_only"
-                }
-              ]
-            }
-          ]
-        },
-        {
           "id": "camera",
           "title": "Camera",
           "description": "Camera position and calibration",

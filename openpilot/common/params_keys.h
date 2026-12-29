@@ -145,13 +145,6 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"Offroad_Pairing", {CLEAR_ON_MANAGER_START, JSON}},
     {"Offroad_UploadsIgnored", {CLEAR_ON_MANAGER_START, JSON}},
     {"PairingEmail", {PERSISTENT, STRING}},
-    {"ParallaxAccelBoost", {PERSISTENT | BACKUP, BOOL, "0"}},
-    {"ParallaxAssistUndamped", {PERSISTENT | BACKUP, BOOL, "1"}},
-    {"ParallaxDownload", {CLEAR_ON_MANAGER_START, STRING}},
-    {"ParallaxLaneAssist", {PERSISTENT | BACKUP, BOOL, "1"}},
-    {"ParallaxLongOnly", {PERSISTENT | BACKUP, BOOL, "0"}},
-    {"ParallaxModel", {PERSISTENT | BACKUP, BOOL, "1"}},
-    {"RealityView", {PERSISTENT | BACKUP, BOOL, "0"}},
     {"PairingProvider", {PERSISTENT, STRING}},
     {"Version", {PERSISTENT, STRING}},
 

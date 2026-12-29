@@ -19,7 +19,7 @@ from openpilot.selfdrive.navigation.helpers import latest_gps_source, mapbox_tok
 from openpilot.selfdrive.navigation.route import ASSIST, along_path, corner_angle, goes_along, local_meters
 
 REROUTE_DISTANCE = 25
-LEFT_DISTANCE = 15  # model_map.OFF_ROUTE_M: from here on the model has no route
+LEFT_DISTANCE = 15  # m: from here on the car is off the route
 LEFT_GROWS = 3  # meters farther off than at the update before
 LEFT_COUNTER = 2  # updates (seconds) in a row
 MANEUVER_TRANSITION_THRESHOLD = 10
@@ -56,7 +56,7 @@ class RouteEngine:
 
     self.last_position = None  # (longitude, latitude)
     self.last_speed = 0.
-    self.course = CarCourse()
+    self.course = CarCourse(save=True)
 
     self.nav_destination = None
     self.step_idx = None
@@ -279,11 +279,6 @@ class RouteEngine:
     coords = np.concatenate(self.route_geometry) if self.route_geometry is not None else np.empty((0, 2))
     msg = messaging.new_message('navRoute', valid=True)
     msg.navRoute.coordinates = [{'longitude': lon, 'latitude': lat} for lon, lat in coords.tolist()]
-    if self.route is not None and self.route_geometry is not None:  # where the road changes, for the map input of the Parallax head
-      starts = np.cumsum([0] + [len(path) for path in self.route_geometry[:-1]]).tolist()
-      maneuvers = [step.get('maneuver') or {} for step in self.route]
-      msg.navRoute.maneuvers = [{'index': start, 'type': m.get('type') or '', 'modifier': m.get('modifier') or ''}
-                                for start, m in zip(starts, maneuvers, strict=True)]
     self.pm.send('navRoute', msg)
 
   def clear_route(self):

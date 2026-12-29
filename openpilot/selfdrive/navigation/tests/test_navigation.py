@@ -20,7 +20,6 @@ import openpilot.cereal.messaging as messaging
 from openpilot.common.prefix import OpenpilotPrefix
 from openpilot.selfdrive.navigation import course
 from openpilot.selfdrive.navigation.mapsd import MapsD
-from openpilot.selfdrive.navigation.model_map import OFF_ROUTE_M
 from openpilot.selfdrive.navigation.navd import LEFT_DISTANCE, REROUTE_COUNTER_MIN, ROUTE_RESEND_PERIOD, RouteEngine, set_banner
 from openpilot.selfdrive.navigation.pmtiles import PMTiles, decode_directory, tile_id
 from openpilot.selfdrive.navigation.renderer import MAJOR, MEDIUM, MINOR, SIZE, STREET, TRACK, MapRenderer, draw_segments, mercator, project, stroke_widths
@@ -502,7 +501,7 @@ class TestDirection(unittest.TestCase):
     return asked[1] - asked[0] - 300 / speed
 
   def test_missed_fork(self):
-    self.assertEqual(LEFT_DISTANCE, OFF_ROUTE_M)
+    self.assertEqual(LEFT_DISTANCE, 15)
     for speed, most in ((6, 6), (12, 4), (25, 3)):
       with self.subTest(speed=speed):
         seconds = self.missed_fork(speed)

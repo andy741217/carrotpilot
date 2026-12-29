@@ -223,14 +223,6 @@ class ModelRenderer(BaseModelRenderer, ModelRendererSP):
     # braking disengages without making openpilot unavailable
     return leads, ss.enabled or ss.engageable or cs.brakePressed
 
-  def update_has_lead(self):
-    """for the longitudinal indicator while this is not drawn, as in the Reality View"""
-    sm = ui_state.sm
-    self.has_lead = False
-    if ui_state.has_longitudinal_control and sm.valid['radarState'] and ui_state.received_since_started('modelV2'):
-      leads, available = self._get_leads(sm)
-      self.has_lead = available and (leads[0][0] or leads[1][0])
-
   def _update_lead_bars(self, sm):
     leads, available = self._get_leads(sm)
     self.has_lead = available and (leads[0][0] or leads[1][0])

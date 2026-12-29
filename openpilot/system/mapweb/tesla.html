@@ -372,9 +372,9 @@ function guide(m){
   const[d,type,side,words]=n,[b,s,em]=$("nav").lastElementChild.children,round=/roundabout|rotary/.test(type);
   $("nav").querySelector("path").setAttribute("d",type==="arrive"?ARROWS.arrive:round?ARROWS.round:ARROWS[side]||ARROWS.straight);b.textContent=far(d);s.textContent=words;
   const hand=/left/.test(side)?"左":/right/.test(side)?"右":"",turns=["turn","end of road","continue"].includes(type)&&hand&&!/slight/.test(side);
-  const near=trip.assist>0&&type==="arrive"&&d<200&&d>-30,lost=trip.assist===2&&m.sees===0;
-  em.hidden=!(lost||trip.assist===2&&turns&&d<200||near);
-  em.textContent=lost?"模型現在看不到路線，請自己開":near?"要停請打右方向燈，自己靠邊":turns&&m.signal&&side.includes(m.signal)?`已自動打${hand}燈，請扶方向盤`:`要轉請打${hand}方向燈`;
+  const near=trip.assist>0&&type==="arrive"&&d<200&&d>-30;
+  em.hidden=!(trip.assist===2&&turns&&d<200||near);
+  em.textContent=near?"要停請打右方向燈，自己靠邊":turns&&m.signal&&side.includes(m.signal)?`已自動打${hand}燈，請扶方向盤`:`要轉請打${hand}方向燈`;
 }
 // The kinds of the vehicles from the picture of the C4: an experiment, off until switched on here
 let recognise=null;
@@ -413,7 +413,7 @@ function draw(now){
   load=mix(load,dt,.02);if(load>.055&&ratio>1){ratio=max(1,ratio*.75);load=.033;gl.setPixelRatio(ratio);resize()}  // too slow for this many pixels
   const stale=performance.now()-received>1500,on=state&&state.live&&!stale,cover=$("cover");cover.hidden=!!on;
   if(performance.now()-asked>5000)config();
-  if(!on){cover.textContent=!state||stale?"連線中斷，重新連線中…":"等待車輛啟動"+(state.model?`\nParallax：${state.model}`:"");$("alert").hidden=$("go").hidden=$("trip").hidden=true;if(!state||stale)$("nav").hidden=true;pathNow=railNow[0]=railNow[1]=place=pose=null;moveMap(k);return}
+  if(!on){cover.textContent=!state||stale?"連線中斷，重新連線中…":"等待車輛啟動";$("alert").hidden=$("go").hidden=$("trip").hidden=true;if(!state||stale)$("nav").hidden=true;pathNow=railNow[0]=railNow[1]=place=pose=null;moveMap(k);return}
   place=glide(place,geo&&local(geo),dt,k);pose=glide(pose,state.pose,dt,k);
   const m=state,v=m.speed/(m.metric?3.6:2.237),blink=floor(now/380)%2;
   nose=mix(nose,m.nose||0,k);ego.rotation.z=nose;ego.position.x=MIDDLE;

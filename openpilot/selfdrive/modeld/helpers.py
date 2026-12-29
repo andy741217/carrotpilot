@@ -38,19 +38,5 @@ def wait_for_chestnut(timeout: float = 10.) -> None:
       raise TimeoutError("chestnut did not enumerate")
     time.sleep(0.1)
 
-def parallax_selected(params=None) -> bool:
-  """Parallax drives instead of the model of the model manager: it is switched on and its file is there."""
-  from openpilot.common.params import Params
-  from openpilot.selfdrive.modeld.parallax import download
-  try:
-    return (params or Params()).get_bool("ParallaxModel") and download.ready()
-  except Exception:  # params library from before the setting existed
-    return False
-
-def choose_parallax(on: bool, params=None) -> None:
-  """The model list: Parallax instead of the chosen Chestnut model, or that model again. Takes effect with the next start of the car"""
-  from openpilot.common.params import Params
-  (params or Params()).put_bool("ParallaxModel", on)
-
 def chestnut_compiled() -> bool:
-  return parallax_selected()
+  return False

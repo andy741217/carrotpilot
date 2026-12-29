@@ -1087,10 +1087,9 @@ struct ModelDataV2 {
   # e2e lateral planner
   action @26: Action;
 
-  # Parallax head's own plan of the driver's path: the UI draws it, the planner slows down for the curves in it (curve_speed.py)
-  parallaxPlan @28 :ParallaxPlan;
+  headPlanDEPRECATED @28 :HeadPlanDEPRECATED;
 
-  struct ParallaxPlan {
+  struct HeadPlanDEPRECATED {
     # seconds from the frame, then x forward (m), y right (m), speed (m/s), accel (m/s^2), heading right (deg)
     t @0 :List(Float32);
     x @1 :List(Float32);
@@ -1118,20 +1117,15 @@ struct ModelDataV2 {
     reverseProbs @3 :List(Float32);
   }
 
-  # name of the Parallax head modeld runs (heads NAME, e.g. "V4.0"), empty with the stock model
-  parallaxHead @30 :Text;
+  headNameDEPRECATED @30 :Text;
 
-  # an own-vision head (N0) has no command for this frame: the action is the neutral one (the measured curvature, no accel) and
-  # selfdrived asks the driver to take control. No other model's action is used
-  parallaxFallback @32 :Bool;
+  headFallbackDEPRECATED @32 :Bool;
 
-  # the Parallax head read the map (navModelInput) for this frame
-  parallaxNav @33 :Bool;
+  headNavDEPRECATED @33 :Bool;
 
-  # the Parallax head's lane lines, road edges and leads (trained on the driving model's), for the UI only: no other process reads them
-  parallaxScene @31 :ParallaxScene;
+  headSceneDEPRECATED @31 :HeadSceneDEPRECATED;
 
-  struct ParallaxScene {
+  struct HeadSceneDEPRECATED {
     x @0 :List(Float32);  # metres ahead of each point
     # 4 lines (far left, left, right, far right) x len(x) points, flattened by line: y right (m) and its std
     laneLinesY @1 :List(Float32);
@@ -1232,8 +1226,8 @@ struct ModelDataV2 {
     desiredAcceleration @1 :Float32;
     shouldStop @2 :Bool;
     actionAcceleration @3 :Float32;  # the model's action accel, not smoothed, before using the plan
-    headCurvature @4 :Float32;  # the Parallax head's own curvature, before the lane centering assist
-    laneAssistOn @5 :Bool;  # the lane centering assist switch (param ParallaxLaneAssist) for this frame
+    headCurvatureDEPRECATED @4 :Float32;
+    laneAssistOnDEPRECATED @5 :Bool;
   }
 
   deprecated :group {

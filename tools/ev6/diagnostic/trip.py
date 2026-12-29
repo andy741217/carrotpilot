@@ -5,7 +5,7 @@ Reads saved logs only. Prints no position. The thresholds below pick what is wor
 """
 import sys
 import time
-from collections import Counter, deque
+from collections import Counter
 from pathlib import Path
 
 from camera import StockCamera
@@ -23,10 +23,6 @@ TTC = 2.5            # s to the car ahead
 CLOSE = 0.8          # s behind the car ahead
 BLINK = 3.0          # s after the blinker that still belong to it
 LONG_FRAME = 0.050   # s, the model runs 20 times a second
-APART = 0.8          # m/s^2 between the steering of the Parallax head and that of Big
-APART_FOR = 0.5      # s
-MIN_APART_SPEED = 5  # m/s, slower both of them swing a lot
-SIDE = 0.2           # m/s^2, from which on Big wanted to go to one side of the head
 MAX_EVENTS = 300
 TAIWAN = 8 * 3600
 
@@ -63,7 +59,7 @@ class Trip:
     self.count = Counter()
     self.peak = {}
     self.total = Counter()    # name -> (sum) and name + "_n"
-    self.heads, self.versions = Counter(), []
+    self.versions = []
     self.meters = 0.0
     self.speed = self.top = 0.0
     self.car_t = self.model_t = self.frame = self.lead_t = None
@@ -85,10 +81,7 @@ class Trip:
     self.can = Stretch(0.2, lambda t, s, _: self.event(t, "系統", f"車輛 CAN 資料異常 {s:.1f} 秒"))
     self.brake_by = Counter()
     self.camera = StockCamera()
-    self.curvature, self.head, self.straight = 0.0, None, False
-    self.apart = deque(maxlen=400)  # (t, m/s^2 that the head goes farther to the right than Big), 20 s
-    self.two = Stretch(APART_FOR, self.disagreed)
-    self.pair = Counter()
+    self.curvature = 0.0
 
   # ---- collecting ----
   def event(self, t, kind, text, level=1):
@@ -117,15 +110,6 @@ class Trip:
     side = "左" if torque > 0 else "右"
     self.count["往" + side] += 1
     self.event(t, "修正", f"OP 轉向時，你往{side}出力 {seconds:.1f} 秒")
-    # where Big wanted to go before the hand took over
-    before = [d for when, d in self.apart if t - 1.0 <= when <= t + 0.3]
-    if len(before) >= 10:
-      mean = sum(before) / len(before)
-      big = "左" if mean > SIDE else "右" if mean < -SIDE else ""
-      self.pair["same" if big == side else "none" if not big else "other"] += 1
-
-  def disagreed(self, t, seconds, worst):
-    self.event(t, "模型不同調", f"Parallax 比 Big 偏{'右' if worst > 0 else '左'}，最多差 {abs(worst):.1f} m/s²，{seconds:.1f} 秒", 2)
 
   def braked(self, t, seconds, worst):
     who = self.brake_by.most_common(1)[0][0] if self.brake_by else "其他"
@@ -206,23 +190,6 @@ class Trip:
   def on_can(self, t, frames):
     self.camera.can(t, frames)
 
-  def on_modelDataV2SP(self, t, m):
-    """Big's own steering, written since the version with this report. It comes right after the modelV2 of the same frame"""
-    if self.head is None or not m.modelCurvature:
-      return
-    head, self.head = self.head, None
-    apart = (head - m.modelCurvature) * self.speed ** 2
-    use = self.lat and self.speed > MIN_APART_SPEED and self.lane_change == "off" and t - self.blink_t > BLINK
-    self.two.feed(t, use and abs(apart) > APART, apart)
-    if not use:
-      return
-    self.apart.append((t, apart))
-    self.pair["n"] += 1
-    self.pair["far"] += abs(apart) > APART
-    self.mean_of("apart", abs(apart))
-    if abs(self.curvature) < 0.001:
-      self.mean_of("lean", apart)
-
   def on_onroadEvents(self, t, events):
     reasons = [str(x.name) for x in events if x.userDisable or x.softDisable or x.immediateDisable]
     if reasons:
@@ -290,13 +257,8 @@ class Trip:
     self.count["frames"] += 1
     self.count["slow"] += m.modelExecutionTime > LONG_FRAME
     self.count["big"] += m.big
-    self.count["nav"] += m.parallaxNav
-    self.count["fallback"] += m.parallaxFallback
-    self.count["assist"] += m.action.laneAssistOn
     self.mean_of("model", m.modelExecutionTime * 1000)
     self.top_of("model", m.modelExecutionTime * 1000)
-    self.heads[m.parallaxHead or "不是 Parallax"] += 1
-    self.head = m.action.headCurvature if m.parallaxHead and m.big else None
     self.camera.model(t, m, self.speed, self.curvature)
 
   def on_deviceState(self, t, d):
@@ -394,16 +356,12 @@ class Trip:
       add(2, f"急煞 {c['急煞']} 次（你踩的 {c['急煞 你踩的']}、OP {c['急煞 OP ']}）")
     if c["跟車"]:
       add(2, f"很快接近前車 {c['跟車']} 次")
-    if c["模型不同調"]:
-      add(1, f"Parallax 和 Big 方向差很多 {c['模型不同調']} 次")
-    if self.pair["same"] + self.pair["other"] >= 3:
-      add(1, f"你修正時，Big 有 {self.pair['same']} 次和你同一邊、{self.pair['other']} 次相反")
     if self.peak.get("free", 100) < 10:
       add(2, f"C4 剩餘空間只有 {self.peak['free']:.0f}%")
     return out
 
   def report(self):
-    for stretch in (self.two, self.correction, self.push, self.braking, self.closing, self.can):
+    for stretch in (self.correction, self.push, self.braking, self.closing, self.can):
       stretch.end()
     def number(value, digits=1):
       return None if value is None else round(value, digits)
@@ -426,18 +384,15 @@ class Trip:
       "minutes": number(self.time["all"] / 60), "movingMinutes": number(moving / 60), "km": number(self.meters / 1000),
       "average": number(self.meters / moving * 3.6 if moving else None), "top": number(self.top * 3.6),
       "lateral": share(self.time["lat"], moving), "longitudinal": share(self.time["long"], moving), "both": share(self.time["both"], moving),
-      "counts": {k: c[k] for k in ("啟動", "退出", "接手", "修正", "往左", "往右", "急煞", "跟車", "變換車道", "警告", "系統", "模型不同調")},
+      "counts": {k: c[k] for k in ("啟動", "退出", "接手", "修正", "往左", "往右", "急煞", "跟車", "變換車道", "警告", "系統")},
       "follow": {"minutes": number(self.time["follow"] / 60), "average": number(self.mean("gap"), 2), "least": number(self.peak.get("gap"), 2),
                  "close": share(self.time["close"], self.time["follow"])},
-      "model": {"heads": dict(self.heads), "big": share(c["big"], frames), "nav": share(c["nav"], frames), "fallback": c["fallback"],
-                "assist": share(c["assist"], frames), "average": number(self.mean("model")), "longest": number(self.peak.get("model")),
+      "model": {"big": share(c["big"], frames), "average": number(self.mean("model")), "longest": number(self.peak.get("model")),
                 "slow": share(c["slow"], frames), "lost": c["frames_lost"], "frames": frames},
       "device": {"temp": number(self.peak.get("temp")), "tempAverage": number(self.mean("temp")), "cpu": number(self.mean("cpu")),
                  "core": number(self.peak.get("core")), "memory": number(self.peak.get("memory")), "power": number(self.mean("power")),
                  "free": number(self.peak.get("free")), "chestnut": share(c["chestnut"], c["device"]), "chestnutTemp": number(self.peak.get("egpu")),
                  "chestnutPower": number(self.peak.get("egpu_w"))},
-      "pair": {"samples": self.pair["n"], "average": number(self.mean("apart"), 2), "lean": number(self.mean("lean"), 2),
-               "far": share(self.pair["far"], self.pair["n"]), "same": self.pair["same"], "other": self.pair["other"], "none": self.pair["none"]},
       "camera": self.camera.report(), "closely": self.follow.report(),
       "limits": [{"second": self.second(t), "clock": self.stamp(t), "limit": v, "school": school} for t, v, school in self.camera.limits][:200],
       "highlights": self.highlights(), "events": kept, "eventsLeftOut": len(events) - len(kept),

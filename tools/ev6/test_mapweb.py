@@ -34,25 +34,15 @@ def car_state():
 
 
 class TestSnapshot(unittest.TestCase):
-  def snapshot(self, sm, long_only=False):
+  def snapshot(self, sm):
     with tempfile.TemporaryDirectory() as root:
-      snapshot = server.Snapshot(root, 1.52, True, long_only=lambda: long_only)
+      snapshot = server.Snapshot(root, 1.52, True)
       for t in (9.0 + i / 20 for i in range(20)):  # radar targets have to be seen driving first
         snapshot.filter.update(sm["radarTracks"].displayPoints if "radarTracks" in sm else [], [], 10.0, 0.0, t)
       return json.loads(snapshot.update(sm, 10.0))
 
   def test_nothing_running(self):
     self.assertFalse(self.snapshot(Sm())["live"])
-
-  def test_whether_the_model_sees_the_route(self):
-    model = Obj(laneLines=[], laneLineProbs=[], roadEdges=[], roadEdgeStds=[], position=Obj(x=[], y=[]), parallaxHead="V4.4.4", parallaxNav=True)
-    out = self.snapshot(Sm(carState=car_state(), modelV2=model))
-    self.assertEqual((out["sees"], out["notes"][0]), (1, "PARALLAX V4.4.4"))
-    out = self.snapshot(Sm(carState=car_state(), modelV2=model), long_only=True)  # Big steers, it does not see the route
-    self.assertNotIn("sees", out)
-    self.assertEqual(out["notes"][0], "PARALLAX V4.4.4 只管加減速")
-    model.parallaxHead = ""
-    self.assertNotIn("sees", self.snapshot(Sm(carState=car_state(), modelV2=model)))
 
   def test_our_own_turn_signal(self):
     sm = Sm(carState=car_state(), customReservedRawData1=b"left")

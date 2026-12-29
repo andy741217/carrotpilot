@@ -7,8 +7,8 @@ With a Mapbox public token in TOKEN_FILE the page draws the car on a Mapbox map 
 internet connection. Only then, and only for a page showing that map, the position is sent to the phone.
 
 The page can also choose a route. It asks Mapbox for one itself, and this server writes it to NavDestination: the route
-and how much openpilot does with it. selfdrive/navigation/navd.py follows it. In the mode that also turns, the Parallax model sees the route and
-follows it by itself. Other models turn only where the driver also uses the blinker.
+and how much openpilot does with it. selfdrive/navigation/navd.py follows it. In the mode that also turns, the model turns where
+the driver, or openpilot by itself, uses the blinker.
 
 /tesla is another picture of the same drive, "視覺": the road in 3D at the left, the Mapbox map from above at the right. It takes the lines of our lane
 from the car's own camera (stock_camera.py), which is read only while a phone shows that page.
@@ -254,15 +254,13 @@ class Steering:
 
 class Snapshot:
   """Turns the latest messages into what the page draws."""
-  def __init__(self, map_root, camera_to_bumper, metric, log=lambda message: None, model_status=lambda: "", long_only=lambda: False, steering=None):
+  def __init__(self, map_root, camera_to_bumper, metric, log=lambda message: None, steering=None):
     self.steering = steering
     self.log = log
     self.steering_failed = False
     self.camera = None  # the car's own camera, while a phone shows what it sees
     self.camera_failed = False
     self.recogniser = None  # what the picture of the C4 shows, see vehicle_types.py
-    self.model_status = model_status
-    self.long_only = long_only
     self.loader = tiles.RoadLoader(Path(map_root) / "offline", log)
     self.placer = scene.RoadPlacer()
     self.filter = scene.VehicleFilter()
@@ -322,19 +320,11 @@ class Snapshot:
     cs, model, radar = fresh("carState"), fresh("modelV2"), fresh("radarTracks")
     out["live"] = cs is not None
     if cs is None:
-      out["model"] = self.model_status()
       return dumps(out)
 
     out["nav"] = self.navigation(sm, fresh)
     own = fresh("customReservedRawData1")  # the side that openpilot signals by itself for the route
     out["signal"] = bytes(own).decode() if own and age("customReservedRawData1") < 1.0 else ""
-    head = getattr(model, "parallaxHead", "") if model is not None else ""
-    if head and self.long_only():
-      out["notes"].append(f"PARALLAX {head} 只管加減速")  # the model that steers does not see the route
-    elif head:
-      # what the driver has to know: whether the model itself sees the route now
-      out["sees"] = int(model.parallaxNav)
-      out["notes"].append(f"PARALLAX {head}")
 
     scale = 3.6 if self.metric else 2.2369363
     out["speed"] = round(max(0.0, cs.vEgoCluster or cs.vEgo) * scale)
@@ -865,21 +855,8 @@ def main():
 
   def make_source():
     sm = messaging.SubMaster(SERVICES)
-    params, status = Params(), ["", -10.0]
-    try:  # like modeld, which reads it once at the start of the drive: it can be changed only while the car is off
-      params.check_key("ParallaxLongOnly")
-      has_long_only = True
-    except Exception:  # params library from before the setting existed
-      has_long_only = False
-
-    def model_status():
-      if time.monotonic() - status[1] > 2.0:
-        status[:] = [(params.get("ParallaxDownload") or "") if params.get_bool("ParallaxModel") else "", time.monotonic()]
-      return status[0]
-
-    def long_only():
-      return has_long_only and params.get_bool("ParallaxLongOnly")
-    snapshot = Snapshot(Paths.mapd_root(), 1.52, params.get_bool("IsMetric"), cloudlog.warning, model_status, long_only, Steering(params))
+    params = Params()
+    snapshot = Snapshot(Paths.mapd_root(), 1.52, params.get_bool("IsMetric"), cloudlog.warning, Steering(params))
 
     snapshot.recogniser = recogniser
     camera, can = StockCamera(1.52), []

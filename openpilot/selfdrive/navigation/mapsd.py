@@ -6,14 +6,12 @@ import numpy as np
 import openpilot.cereal.messaging as messaging
 from msgq.visionipc import VisionIpcServer
 from openpilot.cereal.visionipc import VisionStreamType
-from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.modeld.parallax.heads.v4 import weights
 from openpilot.selfdrive.navigation.helpers import latest_gps_source
-from openpilot.selfdrive.navigation.model_map import PERIOD, ModelMap, TileLoader
 from openpilot.selfdrive.navigation.renderer import SIZE, MapRenderer
 from openpilot.selfdrive.navigation.route import RouteTracker
+from openpilot.selfdrive.navigation.tile_loader import TileLoader
 from openpilot.selfdrive.navigation.tiles import open_archive
 
 RETRY_SECONDS = 10
@@ -73,12 +71,6 @@ class MapsD:
       self.retry_at = now + RETRY_SECONDS
     return np.zeros((SIZE, SIZE), dtype=np.uint8), 0
 
-  def find_tiles(self):
-    """What update does without the frame for the screen: the renderer when the tiles of the route are loaded around the car."""
-    if self.loader is not None:
-      progress = self.tracker.progress if self.tracker is not None else -np.inf
-      self.renderer = self.loader.renderer_at(progress) if np.isfinite(progress) else None
-
   def close(self):
     if self.loader is not None:
       self.loader.restart()
@@ -89,34 +81,18 @@ class MapsD:
 
 
 def main():
-  rk = Ratekeeper(20.0)
-  params = weights()
-  # a head without map weights: no map input, and the car's sockets and the tile loader are not made either
-  model_map = ModelMap(params) if 'nav.out.weight' in params else None
-  loader = TileLoader().start() if model_map is not None else None
-  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'navRoute'] + (['carState', 'deviceMotion'] if model_map is not None else []))
-  pm = messaging.PubMaster(['navModelInput']) if model_map is not None else None
-  screen = Params().get_bool("NavigationEnabled")  # the grey map on the C4's own screen, drawn only when that is switched on
+  """The grey map on the C4's own screen"""
+  rk = Ratekeeper(5.0)
+  sm = messaging.SubMaster(['gpsLocation', 'gpsLocationExternal', 'navRoute'])
   server = VisionIpcServer('mapsd')
   server.create_buffers_with_sizes(VisionStreamType.VISION_STREAM_MAP, 4, SIZE, SIZE, SIZE * SIZE, SIZE, SIZE * SIZE)
   server.start_listener()
-  mapsd = MapsD(loader)
+  mapsd = MapsD(TileLoader().start())
   try:
     while True:
       sm.update(0)
-      mapsd.update_route(sm)
-      # with a model map the grey frame is for the screen only: 5 Hz, between two model maps
-      if screen and (model_map is None or rk.frame % PERIOD == PERIOD // 2):
-        image, timestamp = mapsd.update(sm)
-        server.send(VisionStreamType.VISION_STREAM_MAP, image.tobytes(), rk.frame, timestamp, time.monotonic_ns())
-      elif not screen:
-        mapsd.find_tiles()
-      if model_map is not None and pm is not None:
-        model_map.look(sm)
-        if model_map.tracker is not mapsd.tracker:
-          model_map.set_route(sm['navRoute'], mapsd.tracker)
-        if rk.frame % PERIOD == 0:
-          pm.send('navModelInput', model_map.update(sm, mapsd.renderer, loader))
+      image, timestamp = mapsd.update(sm)
+      server.send(VisionStreamType.VISION_STREAM_MAP, image.tobytes(), rk.frame, timestamp, time.monotonic_ns())
       rk.keep_time()
   finally:
     mapsd.close()
