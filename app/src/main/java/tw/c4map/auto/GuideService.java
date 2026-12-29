@@ -1,0 +1,211 @@
+package tw.c4map.auto;
+
+import android.annotation.SuppressLint;
+import android.app.Notification;
+import android.content.ComponentName;
+import android.content.ContentResolver;
+import android.content.ContentValues;
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.Icon;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.MediaStore;
+import android.service.notification.NotificationListenerService;
+import android.service.notification.StatusBarNotification;
+import android.util.Base64;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.RemoteViews;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * 測試版：看 Google Maps 導航通知裡有什麼，之後才知道怎麼變成「左轉、200 公尺」給 C4。
+ * 只看 Google Maps，其他 App 的通知不讀內容也不存。紀錄只放在記憶體，按「存成檔案」才會寫到下載資料夾，不會自動傳出去。
+ */
+public final class GuideService extends NotificationListenerService {
+    static final String MAPS = "com.google.android.apps.maps";
+    private static final int MOST = 200, MOST_ICONS = 60, ICON = 96;
+    private static final Object LOCK = new Object();
+    private static final JSONArray seen = new JSONArray();
+    private static final Map<String, Integer> pictures = new HashMap<>();
+    private static final JSONArray icons = new JSONArray();
+    private static String last = "";
+    private static volatile boolean connected;
+
+    static boolean allowed(Context context) {
+        String all = android.provider.Settings.Secure.getString(context.getContentResolver(), "enabled_notification_listeners");
+        return all != null && all.contains(new ComponentName(context, GuideService.class).flattenToString());
+    }
+
+    /** 給設定頁看的一行。 */
+    static String status(Context context) {
+        if (!allowed(context)) return "還沒有權限";
+        synchronized (LOCK) {
+            return (connected ? "正在等 Google Maps 導航" : "有權限，還沒啟動；沒反應就重開手機") + "\n收到 " + seen.length() + " 筆，圖示 " + icons.length() + " 種"
+                + (last.isEmpty() ? "" : "\n最後一筆：" + last);
+        }
+    }
+
+    @Override public void onListenerConnected() {
+        connected = true;
+        try {
+            StatusBarNotification[] now = getActiveNotifications();
+            if (now != null) for (StatusBarNotification one : now) onNotificationPosted(one);
+        } catch (RuntimeException e) {
+            // 等下一則
+        }
+    }
+
+    @Override public void onListenerDisconnected() { connected = false; }
+
+    @Override public void onNotificationPosted(StatusBarNotification posted) {
+        if (posted == null || !MAPS.equals(posted.getPackageName())) return;
+        try {
+            keep(posted.getNotification());
+        } catch (JSONException | RuntimeException e) {
+            synchronized (LOCK) { last = "讀不懂：" + e; }
+        }
+    }
+
+    @Override public void onNotificationRemoved(StatusBarNotification gone) {
+        if (gone == null || !MAPS.equals(gone.getPackageName())) return;
+        synchronized (LOCK) {
+            try { add(new JSONObject().put("removed", true)); } catch (JSONException e) { /* 不會發生 */ }
+        }
+    }
+
+    private void keep(Notification note) throws JSONException {
+        JSONObject out = new JSONObject();
+        out.put("category", note.category).put("ongoing", (note.flags & Notification.FLAG_ONGOING_EVENT) != 0);
+        if (Build.VERSION.SDK_INT >= 26) out.put("channel", note.getChannelId());
+        Bundle extras = note.extras;
+        JSONObject texts = new JSONObject();
+        if (extras != null) for (String key : extras.keySet()) {
+            Object value = extras.get(key);
+            if (value instanceof CharSequence || value instanceof Number || value instanceof Boolean) texts.put(key, value.toString());
+            else if (value != null) texts.put(key, "<" + value.getClass().getSimpleName() + ">");
+        }
+        out.put("extras", texts);
+        JSONObject pics = new JSONObject();
+        picture(pics, "large", note.getLargeIcon());
+        picture(pics, "small", note.getSmallIcon());
+        if (extras != null) for (String key : extras.keySet()) {
+            Object value = extras.get(key);
+            if (value instanceof Icon) picture(pics, key, (Icon) value);
+            else if (value instanceof Bitmap) picture(pics, key, Icon.createWithBitmap((Bitmap) value));
+        }
+        out.put("icons", pics);
+        views(out, "view", note.contentView);
+        views(out, "bigView", note.bigContentView);
+        String title = text(extras, Notification.EXTRA_TITLE), body = text(extras, Notification.EXTRA_TEXT);
+        synchronized (LOCK) {
+            last = title + "｜" + body;
+            add(out);
+        }
+    }
+
+    private static String text(Bundle extras, String key) {
+        CharSequence value = extras == null ? null : extras.getCharSequence(key);
+        return value == null ? "" : value.toString();
+    }
+
+    /** 一樣的內容只留一次。要拿著 LOCK 才能呼叫。 */
+    private static void add(JSONObject one) throws JSONException {
+        String now = one.toString();
+        JSONObject before = seen.length() == 0 ? null : seen.getJSONObject(seen.length() - 1);
+        if (before != null && now.equals(before.optString("same"))) return;
+        one.put("same", now).put("t", System.currentTimeMillis());
+        if (seen.length() >= MOST) seen.remove(0);
+        seen.put(one);
+    }
+
+    /** 圖示縮成 96 點的 PNG，同一張只存一次，紀錄裡放編號。 */
+    private void picture(JSONObject out, String name, Icon icon) throws JSONException {
+        if (icon == null) return;
+        Drawable drawable = icon.loadDrawable(this);
+        if (drawable == null) return;
+        Bitmap bitmap = Bitmap.createBitmap(ICON, ICON, Bitmap.Config.ARGB_8888);
+        drawable.setBounds(0, 0, ICON, ICON);
+        drawable.draw(new Canvas(bitmap));
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes);
+        bitmap.recycle();
+        String png = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
+        synchronized (LOCK) {
+            Integer number = pictures.get(png);
+            if (number == null && icons.length() < MOST_ICONS) {
+                number = icons.length();
+                pictures.put(png, number);
+                icons.put(png);
+            }
+            out.put(name, number == null ? -1 : number);
+        }
+    }
+
+    /** 舊式通知把字放在自訂畫面裡。 */
+    @SuppressLint("ResourceType")
+    private void views(JSONObject out, String name, RemoteViews views) throws JSONException {
+        if (views == null) return;
+        JSONArray found = new JSONArray();
+        try {
+            Context maps = createPackageContext(MAPS, Context.CONTEXT_RESTRICTED);
+            collect(views.apply(maps, new FrameLayout(this)), found);
+        } catch (Exception e) {
+            found.put("讀不到：" + e.getClass().getSimpleName());
+        }
+        out.put(name, found);
+    }
+
+    private static void collect(View view, JSONArray found) {
+        if (view instanceof TextView && ((TextView) view).length() > 0) {
+            String id = "";
+            try { id = view.getResources().getResourceEntryName(view.getId()); } catch (RuntimeException e) { /* 沒有名字 */ }
+            found.put(id + "=" + ((TextView) view).getText());
+        }
+        if (view instanceof ViewGroup) for (int i = 0; i < ((ViewGroup) view).getChildCount(); i++) collect(((ViewGroup) view).getChildAt(i), found);
+    }
+
+    /** 寫到「下載」，傳回檔名，沒有紀錄就是 null。會擋住執行緒。 */
+    static String save(Context context) throws IOException, JSONException {
+        if (Build.VERSION.SDK_INT < 29) throw new IOException("需要 Android 10 以上");
+        byte[] data;
+        synchronized (LOCK) {
+            if (seen.length() == 0) return null;
+            JSONArray clean = new JSONArray();
+            for (int i = 0; i < seen.length(); i++) {
+                JSONObject one = new JSONObject(seen.getJSONObject(i).toString());
+                one.remove("same");
+                clean.put(one);
+            }
+            data = new JSONObject().put("version", 1).put("notifications", clean).put("icons", icons).toString().getBytes(StandardCharsets.UTF_8);
+        }
+        String name = "c4-gmaps-" + System.currentTimeMillis() / 1000 + ".txt";
+        ContentValues about = new ContentValues();
+        about.put(MediaStore.MediaColumns.DISPLAY_NAME, name);
+        about.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+        ContentResolver store = context.getContentResolver();
+        Uri uri = store.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, about);
+        if (uri == null) throw new IOException("不能寫到下載資料夾");
+        try (OutputStream out = store.openOutputStream(uri)) {
+            if (out == null) throw new IOException("不能寫到下載資料夾");
+            out.write(data);
+        }
+        return name;
+    }
+}

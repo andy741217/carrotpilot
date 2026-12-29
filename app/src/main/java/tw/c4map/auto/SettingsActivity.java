@@ -31,6 +31,7 @@ public final class SettingsActivity extends Activity {
     private Settings settings;
     private LinearLayout list;
     private EditText address;
+    private TextView guide;
     private Spinner own, car, page;
 
     @Override protected void onCreate(Bundle state) {
@@ -66,6 +67,7 @@ public final class SettingsActivity extends Activity {
         label("先開哪一頁");
         page = choices(new String[]{"地圖", "tesla view"}, "/tesla".equals(settings.page()) ? 1 : 0);
 
+        if (!getPackageName().endsWith(".drive")) guide();
         button("回到座艙", v -> finish());
         String info = info();
         label("\n" + info);
@@ -85,12 +87,54 @@ public final class SettingsActivity extends Activity {
     }
 
     @Override protected void onPause() {
+        if (guide != null) guide.removeCallbacks(refresh);
         settings.address(address.getText().toString().trim().replaceFirst("^https?://", "").replaceFirst("[:/].*$", ""));
         settings.zoom(false, ZOOMS[own.getSelectedItemPosition()]);
         settings.zoom(true, ZOOMS[car.getSelectedItemPosition()]);
         settings.page(page.getSelectedItemPosition() == 1 ? "/tesla" : "/");
         super.onPause();
     }
+
+    /** 讀 Google Maps 導航通知的測試。 */
+    private void guide() {
+        label("\nGoogle Maps 導航（測試）：只讀 Google Maps 的通知，不會自動傳出去");
+        guide = new TextView(this);
+        guide.setTextSize(16);
+        list.addView(guide);
+        button("開啟讀取通知的權限", v -> open(new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
+        button("權限是灰色的？到這裡按右上角 ⋮，允許受限制的設定", v -> open(new Intent(
+            android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))));
+        Button save = button("把測試紀錄存成檔案（下載資料夾）", null);
+        save.setOnClickListener(v -> {
+            save.setEnabled(false);
+            new Thread(() -> {
+                String said;
+                try {
+                    String name = GuideService.save(this);
+                    said = name == null ? "還沒有紀錄，先用 Google Maps 導航一下" : "已存到下載：" + name;
+                } catch (IOException | org.json.JSONException | RuntimeException e) {
+                    said = "存不了：" + e.getMessage();
+                }
+                String text = said;
+                runOnUiThread(() -> {
+                    save.setEnabled(true);
+                    Toast.makeText(this, text, Toast.LENGTH_LONG).show();
+                });
+            }).start();
+        });
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (guide != null) guide.post(refresh);
+    }
+
+    private final Runnable refresh = new Runnable() {
+        @Override public void run() {
+            guide.setText(GuideService.status(SettingsActivity.this));
+            guide.postDelayed(this, 1000);
+        }
+    };
 
     private void test(Button test, TextView result) {
         settings.address(address.getText().toString().trim().replaceFirst("^https?://", "").replaceFirst("[:/].*$", ""));

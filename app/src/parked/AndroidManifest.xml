@@ -23,5 +23,14 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
             </intent-filter>
         </activity>
+
+        <!-- 只在使用者自己到系統設定打開權限後才會執行 -->
+        <service
+            android:name=".GuideService"
+            android:exported="true"
+            android:label="C4 座艙：讀 Google Maps 導航"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter><action android:name="android.service.notification.NotificationListenerService"/></intent-filter>
+        </service>
     </application>
 </manifest>
