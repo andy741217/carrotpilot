@@ -166,12 +166,7 @@ def face_orientation_from_model(orient_model, pos_model, rpy_calib):
 
 
 class DriverMonitoring:
-  # Owner decision (ParalaxV3): driver monitoring alerts are disabled by default.
-  # The model/policy code stays intact and still publishes driver state for display;
-  # only alert escalation, lockout and no-response deceleration are gated off.
-  # Re-enable by constructing with disable_alerts=False.
-  def __init__(self, rhd_saved=False, settings=None, always_on=False, disable_alerts=True):
-    self.disable_alerts = disable_alerts
+  def __init__(self, rhd_saved=False, settings=None, always_on=False):
     # init policy settings
     self.settings = settings if settings is not None else DRIVER_MONITOR_SETTINGS()
     self.always_on_sleep_filter = AlwaysOnSleepFilter(self.settings)
@@ -199,8 +194,8 @@ class DriverMonitoring:
     self.cnt_since_alert_3 = 0
     self.no_response_timeout = int(self.settings._NO_RESPONSE_TIMEOUT / DT_DMON)
     self.no_response_cnt = 0
-    self.lockout_active = Params().get_bool("DriverTooDistracted") and not self.disable_alerts
-    self.lockout_count = (Params().get("DriverLockoutCount") or 0) if not self.disable_alerts else 0
+    self.lockout_active = Params().get_bool("DriverTooDistracted")
+    self.lockout_count = Params().get("DriverLockoutCount") or 0
     self.lockout_duration = self.settings._LOCKOUT_TIMES[min(max(self.lockout_count - 1, 0), len(self.settings._LOCKOUT_TIMES) - 1)]
     self.lockout_time_elapsed = 0
     self.step_change = 0.
@@ -372,20 +367,6 @@ class DriverMonitoring:
       self.always_on_sleep_filter.reset()
 
   def _update_events(self, driver_engaged, op_engaged, lowspeed, wrong_gear):
-    if self.disable_alerts:
-      # Attentive forever: no alert levels, lockout, sleep warning or uncertainty alert.
-      self.alert_level = AlertLevel.none
-      self.driver_interacting = driver_engaged
-      self.lockout_active = False
-      self.alert_3_cnt = 0
-      self.cnt_since_alert_3 = 0
-      self.no_response_cnt = 0
-      self.sleep_alert_1_cnt = 0
-      self.dcam_uncertain_cnt = 0
-      self.always_on_sleep_filter.reset()
-      self.always_on_sleep_filter.warning = False
-      self._reset_awareness()
-      return
     self.always_on_sleep_filter.update_warning(self.active_policy == MonitoringPolicy.vision)
     self.sleep_alert_1_cnt_cooldown = max(self.sleep_alert_1_cnt_cooldown - 1, 0)
     alert_level_prev = self.alert_level
