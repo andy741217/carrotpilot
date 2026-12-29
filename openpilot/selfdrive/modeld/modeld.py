@@ -42,7 +42,7 @@ from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.controls.lib import ev6_angle_servo
-from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper, TurnDirection
 from openpilot.selfdrive.navigation.route import next_turn, requested_turn
 from openpilot.selfdrive.navigation.route_signal import RouteSignal
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, should_stop, smooth_value, get_curvature_from_plan
@@ -514,6 +514,7 @@ def main(demo=False):
   else:
     CP = messaging.log_from_bytes(params.get("CarParams", block=True), car.CarParams)
   ev6_city_delay = ev6_angle_servo.read_city_delay(CP, params)
+  ev6_turn_ahead = ev6_angle_servo.TurnAhead(CP, DT_MDL, params)
   cloudlog.info("modeld got CarParams: %s", CP.brand)
 
   # TODO this needs more thought, use .2s extra for now to estimate other delays
@@ -594,6 +595,7 @@ def main(demo=False):
     lat_delay = sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS
     if ev6_city_delay:  # as in controlsd
       lat_delay = ev6_angle_servo.city_delay(lat_delay, v_ego)
+      lat_delay += ev6_turn_ahead.update(DH.lane_turn_direction != TurnDirection.none, v_ego)  # not in controlsd
     if sm.updated["extrinsicsCalibration"] and sm.seen['narrowRoadCameraState'] and sm.seen['deviceState']:
       device_from_calib_euler = np.array(sm["extrinsicsCalibration"].rpyCalib, dtype=np.float32)
       dc = DEVICE_CAMERAS[(str(sm['deviceState'].deviceType), str(sm['narrowRoadCameraState'].sensor))]

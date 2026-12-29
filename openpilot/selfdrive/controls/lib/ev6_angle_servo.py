@@ -42,6 +42,12 @@ CITY_PARAM = "Ev6CityDelay"
 CITY_DELAY, CITY_SOONER, CITY_LEAST = 0.3, 10, 20   # s, frames, frames
 CITY_SPEEDS = [12.0, 18.0]                          # m/s
 
+# Turning sooner: while a turn is asked for (blinker below 40 km/h, or the route), the model looks this much farther ahead, but the servo does
+# not wait for it. So the car turns in and straightens that much sooner. Only in the model, the controller keeps its delay.
+# Needs Ev6CityDelay. Off by default, the param Ev6TurnAhead turns it on from the next start
+AHEAD_PARAM = "Ev6TurnAhead"
+TURN_AHEAD, AHEAD_RATE = 0.2, 0.4   # s, s per s: there within half a second, without a jump of the wheel
+
 # The original controller takes over from 125 to 130 km/h. Below 4 m/s the values of 4 m/s fit as well
 BLEND_SPEEDS, BLEND_SPEEDS_85, BLEND = [34.7, 36.1], [23.5, 25.0], [1.0, 0.0]
 
@@ -89,6 +95,25 @@ def read_city_delay(CP, params=None) -> bool:
 def city_delay(learned, speed):
   """How far ahead the model is asked, in seconds."""
   return learned + interp(speed, CITY_SPEEDS, [1.0, 0.0]) * (min(learned, CITY_DELAY) - learned)
+
+
+class TurnAhead:
+  """Seconds to add to the time that the model looks ahead. For the model processes only."""
+  def __init__(self, CP, dt, params=None):
+    self.step, self.extra, self.enabled = AHEAD_RATE * dt, 0.0, False
+    try:
+      if read_city_delay(CP, params):
+        if params is None:
+          from openpilot.common.params import Params
+          params = Params()
+        self.enabled = bool(params.get_bool(AHEAD_PARAM))
+    except Exception:  # params library from before the param existed
+      pass
+
+  def update(self, turning, speed):
+    goal = TURN_AHEAD * interp(speed, CITY_SPEEDS, [1.0, 0.0]) if self.enabled and turning else 0.0
+    self.extra += clip(goal - self.extra, -self.step, self.step)
+    return self.extra
 
 
 def city_follow(delay_frames, speed):
