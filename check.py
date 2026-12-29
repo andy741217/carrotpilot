@@ -13,8 +13,11 @@ for a, b in (("台南車站", "安平古堡"), ("安平古堡", "台南車站"),
        "banner_instructions": True, "language": "zh-CN"}
   route = json.loads(actor.route(json.dumps(q)))["routes"][0]
   steps = route["legs"][0]["steps"]
+  sides = {s["driving_side"] for s in steps}
+  if sides != {"right"}:
+    raise SystemExit(f"driving side {sides}")
   print(f"{a} -> {b}: {route['distance'] / 1000:.1f} km, {route['duration'] / 60:.0f} min, {len(steps)} steps, {1000 * (time.time() - start):.0f} ms")
   if route["distance"] < 15000:
     for s in steps:
-      print("   ", round(s["distance"]), "m", s["maneuver"]["type"], s["maneuver"].get("modifier", ""), s["name"], s.get("driving_side"))
+      print("   ", round(s["distance"]), "m", s["maneuver"]["type"], s["maneuver"].get("modifier", ""), s["name"])
 print("memory", resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024, "MB")
