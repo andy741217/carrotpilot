@@ -15,6 +15,7 @@ import android.view.View;
 import android.webkit.WebView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
@@ -95,12 +96,18 @@ public final class SettingsActivity extends Activity {
         super.onPause();
     }
 
-    /** 讀 Google Maps 導航通知的測試。 */
+    /** 讀 Google Maps 導航通知，傳給 C4。 */
     private void guide() {
-        label("\nGoogle Maps 導航（測試）：只讀 Google Maps 的通知，不會自動傳出去");
+        label("\nGoogle Maps 導航：只讀 Google Maps 導航中的通知");
         guide = new TextView(this);
         guide.setTextSize(16);
         list.addView(guide);
+        CheckBox give = new CheckBox(this);
+        give.setText("傳給 C4（只在同一個 Wi-Fi 或熱點裡傳，不經過網際網路）");
+        give.setTextSize(16);
+        give.setChecked(settings.guide());
+        give.setOnCheckedChangeListener((v, on) -> settings.guide(on));
+        list.addView(give);
         button("開啟讀取通知的權限", v -> open(new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
         button("權限是灰色的？到這裡按右上角 ⋮，允許受限制的設定", v -> open(new Intent(
             android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))));

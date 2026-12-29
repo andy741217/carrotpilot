@@ -25,6 +25,10 @@ final class Settings {
     String page() { return store.getString("page", "/"); }
     void page(String value) { store.edit().putString("page", value).apply(); }
 
+    /** 把 Google Maps 的導航傳給 C4。 */
+    boolean guide() { return store.getBoolean("guide", false); }
+    void guide(boolean value) { store.edit().putBoolean("guide", value).apply(); }
+
     /** 有變就表示畫面要重開。 */
     String stamp() { return address() + "|" + page() + "|" + zoom(false) + "|" + zoom(true); }
 }

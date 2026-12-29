@@ -35,8 +35,8 @@ import java.util.HashMap;
 import java.util.Map;
 
 /**
- * 測試版：看 Google Maps 導航通知裡有什麼，之後才知道怎麼變成「左轉、200 公尺」給 C4。
- * 只看 Google Maps 導航中的通知，其他的不讀內容也不存。紀錄只放在記憶體，按「存成檔案」才會寫到下載資料夾，不會自動傳出去。
+ * 讀 Google Maps 導航通知的那一行字，例如「50 公尺 · 向左轉進入某某路」，使用者打開「傳給 C4」時交給 GuideSender。
+ * 只看 Google Maps 導航中的通知，其他的不讀內容也不存。完整紀錄只放在記憶體，按「存成檔案」才會寫到下載資料夾，不會自動傳出去。
  */
 public final class GuideService extends NotificationListenerService {
     static final String MAPS = "com.google.android.apps.maps";
@@ -47,6 +47,7 @@ public final class GuideService extends NotificationListenerService {
     private static final JSONArray icons = new JSONArray();
     private static String last = "";
     private static volatile boolean connected;
+    private GuideSender sender;
 
     static boolean allowed(Context context) {
         String all = android.provider.Settings.Secure.getString(context.getContentResolver(), "enabled_notification_listeners");
@@ -58,12 +59,14 @@ public final class GuideService extends NotificationListenerService {
         if (!allowed(context)) return "還沒有權限";
         synchronized (LOCK) {
             return (connected ? "正在等 Google Maps 導航" : "有權限，還沒啟動；沒反應就重開手機") + "\n收到 " + seen.length() + " 筆，圖示 " + icons.length() + " 種"
-                + (last.isEmpty() ? "" : "\n最後一筆：" + last);
+                + (last.isEmpty() ? "" : "\n最後一筆：" + last)
+                + (GuideSender.status.isEmpty() ? "" : "\n" + GuideSender.status);
         }
     }
 
     @Override public void onListenerConnected() {
         connected = true;
+        if (sender == null) sender = new GuideSender(new Settings(this));
         try {
             StatusBarNotification[] now = getActiveNotifications();
             if (now != null) for (StatusBarNotification one : now) onNotificationPosted(one);
@@ -72,12 +75,27 @@ public final class GuideService extends NotificationListenerService {
         }
     }
 
-    @Override public void onListenerDisconnected() { connected = false; }
+    @Override public void onListenerDisconnected() {
+        connected = false;
+        stop();
+    }
+
+    @Override public void onDestroy() {
+        stop();
+        super.onDestroy();
+    }
+
+    /** C4 幾秒沒收到就當作沒有導航。 */
+    private void stop() {
+        if (sender != null) sender.close();
+        sender = null;
+    }
 
     @Override public void onNotificationPosted(StatusBarNotification posted) {
         if (posted == null || !MAPS.equals(posted.getPackageName())) return;
         Notification note = posted.getNotification();
         if (!guiding(note)) return;
+        if (sender != null) sender.say(text(note.extras, Notification.EXTRA_TITLE).trim());
         try {
             keep(note);
         } catch (JSONException | RuntimeException e) {
@@ -87,6 +105,7 @@ public final class GuideService extends NotificationListenerService {
 
     @Override public void onNotificationRemoved(StatusBarNotification gone) {
         if (gone == null || !MAPS.equals(gone.getPackageName()) || !guiding(gone.getNotification())) return;
+        if (sender != null) sender.say("");
         synchronized (LOCK) {
             try { add(new JSONObject().put("removed", true)); } catch (JSONException e) { /* 不會發生 */ }
         }
