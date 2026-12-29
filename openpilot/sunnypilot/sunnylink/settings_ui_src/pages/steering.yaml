@@ -254,6 +254,12 @@ sections:
     description: 時速 40 以上過彎，送出的扭矩到 330 時立刻輕輕減速（最多 -1 m/s²）。扭矩不變，照樣由角度伺服依方向盤的需求送出。op 控制油門煞車時才有效，踩油門會蓋過。熄火才能改，下次發動生效。
     enablement:
     - $ref: '#/macros/offroad'
+  - key: Ev6CityDelay
+    widget: toggle
+    title: 市區轉向緊跟模型
+    description: 時速約 43 以下，轉向延遲固定用 0.3 秒，方向盤再提早 0.1 秒，入彎和回正都更貼近模型。43 到 65 之間慢慢換回自動學習的延遲，高速不變。需要開啟角度伺服。熄火才能改，下次發動生效。
+    enablement:
+    - $ref: '#/macros/offroad'
   - key: Ev6ServoLearning
     widget: multiple_button
     title: 自動學習 (Self-Learning)

@@ -149,6 +149,7 @@ class LatControlTorque(LatControl):
     self.smooth_setpoint = is_ev6_harness(CP)
     servo_mode = ev6_angle_servo.read_mode() if is_ev6_harness(CP) else ev6_angle_servo.OFF
     self.angle_servo = ev6_angle_servo.AngleServo(dt) if servo_mode != ev6_angle_servo.OFF else None
+    self.city_delay = self.angle_servo is not None and ev6_angle_servo.read_city_delay(CP)
     self.live_stiffness = ev6_servo_learning.live_stiffness() if self.angle_servo is not None else None
     self.servo_blend_speeds = ev6_angle_servo.blend_speeds(servo_mode)
 
@@ -229,7 +230,8 @@ class LatControlTorque(LatControl):
 
       if self.angle_servo is not None:
         freeze_servo = steer_limited_by_safety or CS.steeringPressed or CS.vEgo < 4
-        servo_torque, _ = self.angle_servo.update(CS.steeringAngleDeg - params.angleOffsetDeg, CS.vEgo, params.roll, delay_frames, freeze_servo)
+        servo_delay = ev6_angle_servo.city_follow(delay_frames, CS.vEgo) if self.city_delay else delay_frames
+        servo_torque, _ = self.angle_servo.update(CS.steeringAngleDeg - params.angleOffsetDeg, CS.vEgo, params.roll, servo_delay, freeze_servo)
         servo_weight = ev6_angle_servo.weight(CS.vEgo, self.servo_blend_speeds)
         output_torque = (1.0 - servo_weight) * output_torque - servo_weight * servo_torque
 

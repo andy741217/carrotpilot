@@ -35,6 +35,13 @@ ACTUATOR_FRAMES = 12               # torque leads the angle by this much
 RATE_CUTOFF_HZ = 7.0
 INTEGRAL_LIMIT = 0.25
 
+# Closer to the model in town. The learned delay (0.6 s on this car) is only learned above 80 km/h. In town the model is asked for 0.3 s ahead
+# instead, and the servo aims 0.1 s sooner because the wheel comes that much later than aimed for in sharp turns: 0.09 s in seven of them.
+# Both fade out with speed, so highways keep the learned delay. Off by default, the param Ev6CityDelay turns it on from the next start
+CITY_PARAM = "Ev6CityDelay"
+CITY_DELAY, CITY_SOONER, CITY_LEAST = 0.3, 10, 20   # s, frames, frames
+CITY_SPEEDS = [12.0, 18.0]                          # m/s
+
 # The original controller takes over from 125 to 130 km/h. Below 4 m/s the values of 4 m/s fit as well
 BLEND_SPEEDS, BLEND_SPEEDS_85, BLEND = [34.7, 36.1], [23.5, 25.0], [1.0, 0.0]
 
@@ -64,6 +71,31 @@ def read_mode(params=None):
   return value if value in (TO_85, TO_125) else OFF
 
 
+def read_city_delay(CP, params=None) -> bool:
+  """Read once at the start, by the model and by the controller: both have to use the same delay."""
+  try:
+    from opendbc.car.hyundai.values import CAR, HyundaiFlags
+    harness = HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CANFD_LKA_STEER_MSG  # is_ev6_harness
+    if CP.carFingerprint != CAR.KIA_EV6 or CP.flags & harness != harness:
+      return False
+    if params is None:
+      from openpilot.common.params import Params
+      params = Params()
+    return bool(params.get_bool(CITY_PARAM)) and read_mode(params) != OFF
+  except Exception:  # params library from before the param existed
+    return False
+
+
+def city_delay(learned, speed):
+  """How far ahead the model is asked, in seconds."""
+  return learned + interp(speed, CITY_SPEEDS, [1.0, 0.0]) * (min(learned, CITY_DELAY) - learned)
+
+
+def city_follow(delay_frames, speed):
+  """How long after the request the servo aims for it, in frames."""
+  return min(delay_frames, max(CITY_LEAST, delay_frames - round(interp(speed, CITY_SPEEDS, [1.0, 0.0]) * CITY_SOONER)))
+
+
 def blend_speeds(mode):
   return BLEND_SPEEDS_85 if mode == TO_85 else BLEND_SPEEDS
 
@@ -86,7 +118,7 @@ def clip(x, low, high):
   return min(max(x, low), high)
 
 
-@functools.lru_cache(maxsize=8)
+@functools.lru_cache(maxsize=64)  # the delay may change with speed
 def history_weights(delay, dt):
   """Rows that turn the last BUFFER targets into: setpoint, its rate, lead, its rate."""
   def average(frames_ago):

@@ -13,14 +13,14 @@ servo = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(servo)
 
 
-def simulate(target, speed, seconds=12, delay=10, stiffness=1.0, viscous=2.0, friction=1.0, push=0.0):
+def simulate(target, speed, seconds=12, delay=10, stiffness=1.0, viscous=2.0, friction=1.0, push=0.0, follow=31):
   """The identified EPS with other parameters than the servo assumes. Returns target and angle, both as seen `lag` later."""
   s, angle, rate, torques, angles = servo.AngleServo(), 0.0, 0.0, [0.0] * delay, []
   k, c, f = (np.interp(speed, servo.SPEEDS, table) * scale for table, scale in
              ((servo.STIFFNESS, stiffness), (servo.VISCOUS, viscous), (servo.FRICTION, friction)))
   for i in range(int(seconds * 100)):
     s.feed(target(i / 100))
-    torque, _ = s.update(round(angle, 1), speed, 0.0, 31, False)
+    torque, _ = s.update(round(angle, 1), speed, 0.0, follow, False)
     step = 10 / 384 if speed < 11 else 2 / 330
     torques.append(float(np.clip(torque, torques[-1] - step, torques[-1] + step)))
     for _ in range(4):
@@ -125,6 +125,42 @@ class TestAngleServo(unittest.TestCase):
           self.assertLess(angles.max(), 2.0)
           self.assertLess(np.ptp(angles[-600:]), 0.25)
           self.assertLess(abs(torque).max(), 0.3)
+
+  def test_city_delay(self):
+    for learned in (0.15, 0.3, 0.45, 0.6, 0.65):
+      self.assertAlmostEqual(servo.city_delay(learned, 5), min(learned, 0.3))
+      for speed in (18, 25, 33):  # nothing changes on highways
+        self.assertEqual(servo.city_delay(learned, speed), learned)
+        self.assertEqual(servo.city_follow(61, speed), 61)
+      steps = np.diff([servo.city_delay(learned, v) for v in np.arange(0, 30, 0.05)])  # 5 m/s^2
+      self.assertLess(abs(steps).max(), 0.005)
+    self.assertEqual([servo.city_follow(f, 5) for f in (31, 25, 20, 12, 1)], [21, 20, 20, 12, 1])
+
+  def test_city_delay_follows_closer(self):
+    def turn(t):
+      return float(np.interp(t, [1, 3, 4, 6], [0, 170, 170, 0]))
+    for plant in ({"viscous": 1.75, "friction": 1.75}, {"viscous": 1.0}):
+      gaps, peaks = [], []
+      for follow in (60, 31, servo.city_follow(31, 5.8)):
+        angles, _ = simulate(turn, 5.8, 9, follow=follow, **plant)
+        gaps.append(np.mean(np.abs(angles - [turn(i / 100) for i in range(900)])))
+        peaks.append((angles.max(), angles.min()))
+      with self.subTest(plant=plant):
+        self.assertLess(gaps[2], 0.85 * gaps[1])
+        self.assertLess(gaps[2], 0.5 * gaps[0])
+        self.assertLess(peaks[2][0], 180)
+        self.assertGreater(peaks[2][1], peaks[0][1] - 3)
+
+  def test_city_delay_is_for_the_harness_only(self):
+    from opendbc.car.hyundai.values import CAR, HyundaiFlags
+    harness = int(HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CANFD_LKA_STEER_MSG)
+    params = mock.Mock()
+    for on, mode, car, flags, expected in ((True, 2, CAR.KIA_EV6, harness, True), (False, 2, CAR.KIA_EV6, harness, False), (True, 0, CAR.KIA_EV6, harness, False),
+                                           (True, 2, CAR.HYUNDAI_IONIQ_5, harness, False), (True, 2, CAR.KIA_EV6, 0, False)):
+      params.get_bool.return_value, params.get.return_value = on, mode
+      self.assertIs(servo.read_city_delay(mock.Mock(carFingerprint=car, flags=flags), params), expected)
+    params.get_bool.side_effect = KeyError
+    self.assertFalse(servo.read_city_delay(mock.Mock(carFingerprint=CAR.KIA_EV6, flags=harness), params))
 
 
 if __name__ == "__main__":
