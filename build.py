@@ -4,7 +4,8 @@ from pathlib import Path
 from valhalla.config import get_config
 here = Path.cwd()
 (here / "tiles").mkdir(exist_ok=True)
-config = get_config(tile_extract=str(here / "tiles.tar"), tile_dir=str(here / "tiles"), verbose=False)
+config = get_config(tile_extract="", tile_dir=str(here / "tiles"), verbose=False)
+config["mjolnir"]["tile_extract"] = str(here / "tiles.tar")
 config["mjolnir"]["admin"] = str(here / "admins.sqlite")  # which side of the road, and the names of the counties
 config["mjolnir"]["timezone"] = ""
 Path("config.json").write_text(json.dumps(config))
