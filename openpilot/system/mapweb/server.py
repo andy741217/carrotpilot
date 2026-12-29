@@ -37,7 +37,7 @@ from openpilot.system.mapweb.vehicle_types import Recogniser
 
 PORT = 8099
 RATE = 20.0
-MAX_CLIENTS = 4
+MAX_CLIENTS = 8
 SERVICES = ["carState", "modelV2", "radarTracks", "radarState", "gpsLocationSP", "selfdriveState", "navInstruction", "navRoute",
             "controlsState", "carOutput", "vehicleParameters", "customReservedRawData1", "customReservedRawData2"]
 WHEELBASE = 2.9

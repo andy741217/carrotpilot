@@ -36,6 +36,7 @@ button{font:inherit;font-size:15px;color:var(--ink);border:0;background:none;min
 #planner{position:fixed;inset:0;z-index:9;background:#12171d;padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}#planner iframe{display:block;width:100%;height:100%;border:0}
 #alert{position:fixed;left:50%;bottom:calc(120px + env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:88%;background:#b3261e;color:#fff;border-radius:12px;padding:10px 18px;text-align:center;font-weight:700;font-size:20px;z-index:4;pointer-events:none}#alert small{display:block;font-weight:500;font-size:15px}
 #cover{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;white-space:pre-line;background:var(--bg);font-size:21px;text-align:center;padding:24px;z-index:1}
+#cover.soft{background:none;align-items:flex-start;font-size:15px;color:#ffc14d;pointer-events:none}
 @media(orientation:portrait){#pane{border-radius:16px;box-shadow:0 1px 8px #0003}}
 #full svg{width:22px;height:22px;display:block;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
 @media(max-width:430px),(max-height:430px){#deck{gap:5px}#deck button{padding:0 8px}}@media(max-width:350px){#deck button{padding:0 5px}}
@@ -364,7 +365,7 @@ $("go").onclick=()=>{
   $("model").hidden=true;if(trip){$("trip").hidden=!$("trip").hidden;return}
   $("planner").replaceChildren(Object.assign(document.createElement("iframe"),{src:"/#plan",title:"選目的地"}));$("planner").hidden=false;source.close();
 };
-window.planned=t=>{$("planner").replaceChildren();$("planner").hidden=true;trip=t;connect();config()};
+window.planned=t=>{$("planner").replaceChildren();$("planner").hidden=true;trip=t;woke=performance.now();connect();config()};
 [...$("seg").children].forEach((b,i)=>{b.onclick=()=>change("/assist",{assist:i})});$("stop").onclick=()=>change("/stop",{});
 // As in index.html
 function guide(m){
@@ -396,8 +397,13 @@ $("eye").onclick=async()=>{
 };
 let asked=0;
 async function config(){asked=performance.now();try{const c=await(await fetch("/config")).json();token=c.mapbox;trip=c.trip;recognising(c.recognise);drawRoute()}catch(e){}}
+// A connection that died without a word gives no error for minutes: dial again by ourselves. c4age: for the app, which then looks for a C4 at another address
+let dialed=0,dials=0,woke=0;
+window.c4age=()=>document.hidden||!$("planner").hidden?0:performance.now()-Math.max(received,woke);
+setInterval(()=>{const now=performance.now();if(document.hidden||!$("planner").hidden)return;
+  if(now-received<2000)dials=0;else if(now-Math.max(received,dialed)>Math.min(4000+2000*dials,10000)){dials++;connect()}},1000);
 function connect(){
-  if(source)source.close();geo=null;source=new EventSource("/feed?geo=1&camera=1");
+  if(source)source.close();dialed=performance.now();geo=null;source=new EventSource("/feed?geo=1&camera=1");
   source.addEventListener("geo",e=>{geo=JSON.parse(e.data)});
   source.addEventListener("route",e=>{route=JSON.parse(e.data);config()});
   source.addEventListener("roads",e=>pave(JSON.parse(e.data)));
@@ -413,7 +419,7 @@ function draw(now){
   load=mix(load,dt,.02);if(load>.055&&ratio>1){ratio=max(1,ratio*.75);load=.033;gl.setPixelRatio(ratio);resize()}  // too slow for this many pixels
   const stale=performance.now()-received>1500,on=state&&state.live&&!stale,cover=$("cover");cover.hidden=!!on;
   if(performance.now()-asked>5000)config();
-  if(!on){cover.textContent=!state||stale?"連線中斷，重新連線中…":"等待車輛啟動";$("alert").hidden=$("go").hidden=$("trip").hidden=true;if(!state||stale)$("nav").hidden=true;pathNow=railNow[0]=railNow[1]=place=pose=null;moveMap(k);return}
+  if(!on){const weak=!!state&&state.live&&stale&&performance.now()-received<4000;cover.classList.toggle("soft",weak);cover.textContent=weak?"訊號不穩…":!state||stale?"連線中斷，重新連線中…":"等待車輛啟動";$("alert").hidden=$("go").hidden=$("trip").hidden=true;if(!state||stale)$("nav").hidden=true;pathNow=railNow[0]=railNow[1]=place=pose=null;moveMap(k);return}
   place=glide(place,geo&&local(geo),dt,k);pose=glide(pose,state.pose,dt,k);
   const m=state,v=m.speed/(m.metric?3.6:2.237),blink=floor(now/380)%2;
   nose=mix(nose,m.nose||0,k);ego.rotation.z=nose;ego.position.x=MIDDLE;
@@ -496,7 +502,7 @@ glass.addEventListener("pointermove",e=>{const p=fingers.get(e.pointerId);if(!p)
   if(was)hand.zoom=clamp(hand.zoom*was/max(spread(),1),.45,3);else if(fingers.size===1){const base=opt.top?76:17;hand.yaw-=dx*.007;hand.pitch=clamp(hand.pitch+dy*.25,8-base,86-base)}hand.at=performance.now()});
 for(const t of["pointerup","pointercancel"])glass.addEventListener(t,e=>{fingers.delete(e.pointerId);hand.at=performance.now()});
 addEventListener("resize",resize);
-document.addEventListener("visibilitychange",()=>{if(document.hidden)source.close();else if($("planner").hidden)connect()});
+document.addEventListener("visibilitychange",()=>{if(document.hidden)source.close();else if($("planner").hidden){woke=performance.now();connect()}});
 config().then(()=>{resize();paint();connect();if(token)openMap();requestAnimationFrame(draw)});
 }
 </script></body></html>
