@@ -65,7 +65,8 @@ public final class GuideService extends NotificationListenerService {
                 + (last.isEmpty() ? "" : "\n最後一筆：" + last)
                 + (GuideSender.status().isEmpty() ? "" : "\n" + GuideSender.status())
                 + (!new Settings(context).relay() ? "" : "\n車機儀表：" + (NavRelay.asked == 0 ? "車機還沒來問" : System.nanoTime() - NavRelay.asked > 10_000_000_000L
-                    ? "車機沒有再來問" : NavRelay.status) + (NavRelay.status.startsWith("開不起來") ? "，" + NavRelay.status : ""));
+                    ? "車機沒有再來問" : NavRelay.status) + (NavRelay.status.startsWith("開不起來") ? "，" + NavRelay.status : "")
+                    + (NavRelay.history().isEmpty() ? "" : "\n中斷紀錄：\n" + NavRelay.history()));
         }
     }
 
