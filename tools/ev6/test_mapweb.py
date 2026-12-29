@@ -349,8 +349,12 @@ class TestServer(unittest.TestCase):
     patcher.start()
     self.addCleanup(patcher.stop)
     self.feed = server.Feed(make)
+    self.nav = mock.MagicMock(seen={"navInstruction": False}, valid={"navInstruction": True}, logMonoTime={"navInstruction": 9.5e9})
+    self.turn = Obj(maneuverType="turn", maneuverModifier="left", maneuverDistance=99.6, maneuverPrimaryText="中正路\t二段\n", distanceRemaining=5200.0,
+                    timeRemaining=600.0)
+    self.nav.__getitem__.side_effect = lambda name: self.turn
     self.params = Params()
-    self.http = server.Server(("127.0.0.1", 0), server.make_handler(self.feed, server.Trip(self.params)))
+    self.http = server.Server(("127.0.0.1", 0), server.make_handler(self.feed, server.Trip(self.params), None, server.Guide(lambda: self.nav, lambda: 10.0)))
     threading.Thread(target=self.http.serve_forever, daemon=True).start()
     self.addCleanup(self.http.server_close)
     self.addCleanup(self.http.shutdown)
@@ -366,6 +370,28 @@ class TestServer(unittest.TestCase):
     self.assertEqual(self.get("/../server.py").status, 404)
     self.assertEqual(self.get("/", "example.com").status, 403)
     self.assertEqual(self.made, 0)  # looking at the page alone reads nothing from the car
+
+  def test_next_turn_for_the_head_unit(self):
+    self.assertEqual(self.get("/nav.txt").read(), b"S\t2\n")
+    self.nav.seen["navInstruction"] = True
+    self.assertEqual(self.get("/nav.txt").read().decode(), "S\t1\nT\t1\t4\t0\t0\t中正路 二段\nD\t100\t0\t100000\t1\n")
+    nav = json.loads(self.get("/nav").read())
+    self.assertEqual((nav["active"], nav["type"], nav["modifier"], nav["distance"], nav["remaining"]), (True, "turn", "left", 100, 5200))
+    self.nav.logMonoTime["navInstruction"] = 6.5e9
+    self.assertFalse(json.loads(self.get("/nav").read())["active"])
+    self.nav.logMonoTime["navInstruction"], self.turn.maneuverDistance = 9.5e9, float("nan")
+    self.assertFalse(json.loads(self.get("/nav").read())["active"])
+    self.assertEqual(self.get("/nav", "example.com").status, 403)
+    self.assertEqual(self.made, 0)
+
+  def test_kinds_of_turns(self):
+    for kind, modifier, expected in (("turn", "right", "2 4 0"), ("turn", "slight left", "1 3 0"), ("end of road", "sharp right", "2 5 0"),
+                                     ("continue", "uturn", "1 6 0"), ("continue", "straight", "3 14 0"), ("new name", "slight right", "3 14 0"),
+                                     ("off ramp", "slight right", "2 8 0"), ("fork", "left", "1 9 0"), ("merge", "slight left", "1 10 0"),
+                                     ("roundabout", "right", "2 13 90"), ("rotary", "straight", "2 13 180"), ("roundabout", "left", "2 13 270"),
+                                     ("arrive", "", "3 19 0"), ("", "", "3 14 0"), ("something new", "left", "1 4 0")):
+      line = server.tbt_lines(kind, modifier, 50.0, "")[1]
+      self.assertEqual(line.split("\t")[1:4], expected.split(), (kind, modifier))
 
   def test_vision_page(self):
     page = self.get("/tesla").read().decode()

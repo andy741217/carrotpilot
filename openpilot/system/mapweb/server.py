@@ -599,7 +599,59 @@ class Trip:
     return {"trip": self.show()}
 
 
-def make_handler(feed, trip, recogniser=None):
+# The next maneuver for the EV6's own cluster, as the text that addioCable's bridge in the head unit takes from Android Auto (aa_nav.sock):
+# S <1 guiding, 2 ended>, T <side: 1 left, 2 right, 3 none> <event> <roundabout angle> <exit> <road>, D <m> <s> <m * 1000> <unit: 1 m>
+TBT_SIDES = {"left": 1, "sharp left": 1, "slight left": 1, "uturn": 1, "right": 2, "sharp right": 2, "slight right": 2}  # a U-turn is to the left here
+TBT_EVENTS = {"depart": 1, "merge": 10, "on ramp": 7, "off ramp": 8, "fork": 9, "arrive": 19}
+TBT_ROUNDABOUTS = ("roundabout", "rotary")
+# clockwise degrees of the way out in the bridge's terms: 180 is straight on, 90 to the right
+TBT_ANGLES = {"sharp right": 45, "right": 90, "slight right": 135, "straight": 180, "slight left": 225, "left": 270, "sharp left": 315, "uturn": 0}
+TBT_AGE = 3.0  # s, navd sends one a second
+
+
+def tbt_lines(kind, modifier, distance, road) -> list[str]:
+  side = TBT_SIDES.get(modifier, 3)
+  angle = 0
+  if kind in TBT_ROUNDABOUTS:
+    event, side, angle = 13, 2, TBT_ANGLES.get(modifier, 180)
+  elif modifier == "uturn":
+    event = 6
+  elif kind in TBT_EVENTS:
+    event = TBT_EVENTS[kind]
+  elif side == 3 or kind == "new name":
+    event, side = 14, 3
+  else:
+    event = 3 if "slight" in modifier else 5 if "sharp" in modifier else 4
+  road = " ".join("".join(c if c.isprintable() else " " for c in road).split())[:60]
+  meters = min(max(round(distance), 0), 999_999)
+  return ["S\t1", f"T\t{side}\t{event}\t{angle}\t0\t{road}", f"D\t{meters}\t0\t{meters * 1000}\t1"]
+
+
+class Guide:
+  """GET /nav for others in the car: JSON, and with /nav.txt only the lines for the head unit. It listens only once somebody asked"""
+  def __init__(self, make_sm=None, clock=time.monotonic):
+    self.make_sm, self.clock = make_sm, clock
+    self.sm, self.lock = None, threading.Lock()
+
+  def show(self) -> dict:
+    with self.lock:
+      if self.sm is None:
+        if self.make_sm is None:
+          from openpilot.cereal import messaging
+          self.make_sm = lambda: messaging.SubMaster(["navInstruction"])
+        self.sm = self.make_sm()
+      self.sm.update(0)
+      nav = self.sm["navInstruction"]
+      fresh = self.sm.seen["navInstruction"] and self.sm.valid["navInstruction"] and \
+              self.clock() - self.sm.logMonoTime["navInstruction"] / 1e9 < TBT_AGE and math.isfinite(nav.maneuverDistance)
+      if not fresh:
+        return {"active": False, "lines": ["S\t2"]}
+      return {"active": True, "type": nav.maneuverType, "modifier": nav.maneuverModifier, "distance": round(nav.maneuverDistance),
+              "road": nav.maneuverPrimaryText, "remaining": round(nav.distanceRemaining), "seconds": round(nav.timeRemaining),
+              "lines": tbt_lines(nav.maneuverType, nav.maneuverModifier, nav.maneuverDistance, nav.maneuverPrimaryText)}
+
+
+def make_handler(feed, trip, recogniser=None, guide=None):
   class Handler(BaseHTTPRequestHandler):
     timeout = 10
 
@@ -637,6 +689,12 @@ def make_handler(feed, trip, recogniser=None):
           self._reply(200, "application/octet-stream", (CAR_FILE if self.path == "/car" else OTHER_CAR_FILE).read_bytes())
         except OSError:
           self._reply(404, "text/plain")
+      elif self.path in ("/nav", "/nav.txt") and guide is not None:
+        nav = guide.show()
+        if self.path == "/nav":
+          self._reply(200, "application/json", dumps(nav))
+        else:
+          self._reply(200, "text/plain; charset=utf-8", "".join(line + "\n" for line in nav["lines"]).encode())
       elif self.path == "/feed":
         self._feed(False)
       elif self.path == "/feed?geo=1":
@@ -790,7 +848,7 @@ def main():
                           cloudlog.warning)
   while True:
     try:
-      with Server(("0.0.0.0", PORT), make_handler(feed, trip, recogniser)) as server:
+      with Server(("0.0.0.0", PORT), make_handler(feed, trip, recogniser, Guide())) as server:
         server.serve_forever()
     except OSError:
       cloudlog.exception("mapweb: cannot listen")
