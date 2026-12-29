@@ -11,8 +11,11 @@ Three parts:
 - `Kinds` gives what was seen to the vehicles of the radar, and the widths that the car's own camera measures at night (stock_camera.py), which is
   always on. A vehicle does not change its kind, so it is remembered: one or a few pictures are enough.
 
-The net: YOLOX-nano 0.1.1rc0 (Megvii, Apache 2.0). It runs in onnxruntime (Microsoft, MIT). Neither is part of this repository: they come from
-their own release pages, and are used only when their SHA-256 is right. Checked by hand:
+The nets: YOLOX-nano 0.1.1rc0 (Megvii, Apache 2.0) for the enlarged part of the picture around one vehicle, and for the whole picture the same net as
+Tony Wu trained it further on 8,287 pictures of Taiwan's roads (TonyBinheWu/sunnypilot f88fca0f, Apache 2.0). Each is the better one at its own task.
+In his drives that one finds 357 of 703 scooters by day in the whole picture, the original 45. Enlarged (COCO val2017) it finds 78 % of the scooters
+and 53 % of the cars, the original 84 % and 65 %. They run in onnxruntime (Microsoft, MIT). None of them is part of this branch: they are loaded, and
+used only when their SHA-256 is right. Checked by hand:
   cd /data/openpilot && PYTHONPATH=. python3 openpilot/system/mapweb/vehicle_types.py check
 """
 import hashlib
@@ -37,16 +40,21 @@ RUNTIME = "onnxruntime-1.24.1"
 WHEEL = "https://files.pythonhosted.org/packages/21/60/004401cd86525101ad8aa9eec301327426555d7a77fac89fd991c3c7aae6/" + \
         "onnxruntime-1.24.1-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl"
 NET, OLD = "yolox_nano.onnx", "yolox_tiny.onnx"  # tiny took 1.8 s for a picture on the C4
+WHOLE = "yolox_nano_tw.onnx"  # for the whole picture
 FILES = {
   NET: ("https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx", 3659407,
         "c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d"),
+  WHOLE: ("https://raw.githubusercontent.com/andy741217/carrotpilot/6d1ea5a9e6029bf4209dffdfe9afc548ad84a49e/yolox_nano_tw.onnx", 3714863,
+          "31ca89dc28070fd313dba5ab26457db18e50c6a3fdcf5e2dc7dbee7c1a3834bd"),
   RUNTIME + ".whl": (WHEEL, 15016224, "780add442ce2d4175fafb6f3102cdc94243acffa3ab16eacc03dd627cc7b1b54"),
 }
 SPARE = 1024 ** 3        # bytes that stay free for the drives
 SIZE = 416               # pixels, the net's picture
+WHOLE_HEIGHT = 256       # of that one for the whole picture, as in its training: 60 % of the work
 PERIOD, BUSY = 0.5, 0.4  # s between two pictures at least, and the share of one core's time that may go into them
 IDLE = 3.0               # s between two pictures while there is no vehicle to find out about
 SURE = {"scooter": 0.2, "person": 0.3, "car": 0.4, "large": 0.4}  # confidence that counts
+SURE_WHOLE = {"scooter": 0.5, "person": 0.5, "car": 0.45, "large": 0.45}  # of the one for the whole picture, which is surer of itself. He uses 0.55
 # The sum over the pictures that settles a kind. In the photos of COCO val2017 1 % of 373 cars looked like a scooter or a person, and of 55 riders from
 # behind or in front the net saw the scooter for 69 %, the scooter or the person for 87 %. So one clear picture is enough for a scooter.
 # Five drives on a dull day, 43 scooters and 19 cars: above 0.35 no car was taken for a scooter
@@ -224,11 +232,11 @@ def sample(plane, x0, y0, width, height, out_w, out_h):
   return rows[:, x] * (1 - fx) + rows[:, x + 1] * fx
 
 
-def picture(luma, chroma, view):
-  """The net's picture [1, 3, SIZE, SIZE], blue first, of the part (x, y, width, height), and how many of its pixels are one of the camera"""
+def picture(luma, chroma, view, tall=SIZE, clearer=True):
+  """The net's picture [1, 3, tall, SIZE], blue first, of the part (x, y, width, height), and how many of its pixels are one of the camera"""
   import numpy as np
   x, y, w, h = view
-  scale = min(SIZE / w, SIZE / h)
+  scale = min(SIZE / w, tall / h)
   ow, oh = round(w * scale), round(h * scale)
   if scale < 0.5:  # the mean of 2 x 2 first, or thin things fall between the samples
     a = luma[:luma.shape[0] // 2 * 2, :luma.shape[1] // 2 * 2].astype(np.float32)
@@ -236,11 +244,12 @@ def picture(luma, chroma, view):
   else:
     grey = sample(luma, x, y, w, h, ow, oh)
   # Brighter and with more contrast: on a dull day the net found the scooters in 30 % of the pictures in place of 19 %
-  low, high = np.percentile(grey[::4, ::4], (1, 99))
-  grey = (grey - low) * (235 / max(high - low, 40))
+  if clearer:  # the net for the whole picture was trained without
+    low, high = np.percentile(grey[::4, ::4], (1, 99))
+    grey = (grey - low) * (235 / max(high - low, 40))
   uv = sample(chroma, x / 2, y / 2, w / 2, h / 2, ow, oh) - 128
   u, v = uv[..., 0], uv[..., 1]
-  out = np.full((1, 3, SIZE, SIZE), 114, np.float32)
+  out = np.full((1, 3, tall, SIZE), 114, np.float32)
   for i, c in enumerate((grey + 1.772 * u, grey - 0.344 * u - 0.714 * v, grey + 1.402 * v)):
     out[0, i, :oh, :ow] = np.clip(c, 0, 255)
   return out, scale
@@ -248,12 +257,14 @@ def picture(luma, chroma, view):
 
 class Aim:
   """Where to look: at the vehicle that has no kind yet and was looked at least, the nearest first, large enough for the net. When all have one or are
-  hard to tell, now and then at the whole picture, which also puts mistakes right"""
+  hard to tell, now and then at the whole picture, which also puts mistakes right. So does every EVERYth look while there are some to find out about:
+  the whole picture shows several at once"""
   TALL, PARTS, LEAST, ENOUGH = 1.7, 5, 200, 6  # m; a view is so many vehicles high; pixels; looks at one vehicle before it has to wait
+  EVERY = 3
   CAR = 3  # looks fewer at one that seems to be a car
 
   def __init__(self):
-    self.looks, self.camera, self.whole = {}, None, False
+    self.looks, self.camera, self.whole, self.turn = {}, None, False, 0
 
   def places(self, targets):
     """(looks, m, number, pixel) of those that the camera can see"""
@@ -272,7 +283,8 @@ class Aim:
     self.camera = width, focal, yaw
     places = self.places(targets)
     wait = 0.0 if self.wanted(targets) else IDLE
-    self.whole = bool(wait) and not self.whole
+    self.turn = 0 if wait else (self.turn + 1) % self.EVERY
+    self.whole = not self.whole if wait else self.turn == 0
     if not places or self.whole:  # then in turn with the one that was looked at least
       return (0, 0, width, height), wait
     _, away, n, x = min(places)
@@ -290,20 +302,20 @@ class Aim:
     return (round(min(max(x - side / 2, 0), width - side)), round(min(max(y - side / 2, 0), height - side)), side, side), wait
 
 
-def decode(out, view, scale):
+def decode(out, view, scale, tall=SIZE, sure=SURE):
   """The boxes [kind, confidence, x0, y0, x1, y1] in pixels of the camera. One box for one thing, whatever its kind"""
   import numpy as np
   grid, step = [], []
   for s in (8, 16, 32):
-    y, x = np.mgrid[:SIZE // s, :SIZE // s]
+    y, x = np.mgrid[:tall // s, :SIZE // s]
     grid.append(np.stack((x, y), 2).reshape(-1, 2))
     step.append(np.full((len(grid[-1]), 1), s))
   grid, step = np.concatenate(grid), np.concatenate(step)
   kinds = np.array(list(NAMES))
   scores = out[:, 4:5] * out[:, 5 + kinds]
   best, value = kinds[scores.argmax(1)], scores.max(1)
-  both = scores[:, list(NAMES).index(3)] > SURE["scooter"]  # a rider and the scooter are one shape: both count
-  keep = value > np.array([SURE[NAMES[k]] for k in NAMES])[scores.argmax(1)]
+  both = scores[:, list(NAMES).index(3)] > sure["scooter"]  # a rider and the scooter are one shape: both count
+  keep = value > np.array([sure[NAMES[k]] for k in NAMES])[scores.argmax(1)]
   out, grid, step = (np.concatenate((a, a[both & (best == 0)])) for a in (out, grid, step))
   more = np.flatnonzero(both & (best == 0))
   best, value = np.concatenate((best, np.full(len(more), 3))), np.concatenate((value, scores[more, list(NAMES).index(3)]))
@@ -373,11 +385,18 @@ class Net:
     options.intra_op_num_threads = options.inter_op_num_threads = 1
     options.enable_cpu_mem_arena = False
     options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-    self.session = onnxruntime.InferenceSession(str(folder / NET), options, providers=["CPUExecutionProvider"])
+    def session(name):
+      return onnxruntime.InferenceSession(str(folder / name), options, providers=["CPUExecutionProvider"])
+    self.session = session(NET)
+    self.whole = session(WHOLE) if there(folder, WHOLE) else None  # without it the other one does both
     self.name = self.session.get_inputs()[0].name
 
   def look(self, luma, chroma, view):
     """The boxes, persons too, and what the net got with its scale"""
+    if self.whole is not None and tuple(view) == (0, 0, luma.shape[1], luma.shape[0]):
+      data, scale = picture(luma, chroma, view, WHOLE_HEIGHT, clearer=False)
+      found = self.whole.run(None, {self.whole.get_inputs()[0].name: data})[0][0]
+      return decode(found, view, scale, WHOLE_HEIGHT, SURE_WHOLE), data, scale
     data, scale = picture(luma, chroma, view)
     return decode(self.session.run(None, {self.name: data})[0][0], view, scale), data, scale
 
@@ -391,9 +410,11 @@ def draw(data, boxes, targets, view, scale, camera):
   import numpy as np
   width, height, focal, pitch, yaw, up = camera
   image = np.ascontiguousarray(np.clip(data[0, ::-1], 0, 255).astype(np.uint8).transpose(1, 2, 0))
+  high = len(image)
 
   def frame(x0, y0, x1, y1, colour):
-    x0, y0, x1, y1 = (int(min(max(p, 0), SIZE - 2)) for p in (x0, y0, x1, y1))
+    x0, x1 = (int(min(max(p, 0), SIZE - 2)) for p in (x0, x1))
+    y0, y1 = (int(min(max(p, 0), high - 2)) for p in (y0, y1))
     image[y0:y1 + 2, (x0, x0 + 1, x1, x1 + 1)] = colour
     image[(y0, y0 + 1, y1, y1 + 1), x0:x1 + 2] = colour
   colours = {"scooter": (40, 230, 90), "car": (255, 255, 255), "large": (255, 150, 30), "person": (70, 150, 255)}
@@ -406,11 +427,11 @@ def draw(data, boxes, targets, view, scale, camera):
       tall = focal * 1.7 / away * scale
       frame(x, y - tall, x, y, (255, 220, 0))
       frame(x - 6, y, x + 6, y, (255, 220, 0))
-  rows = np.concatenate((np.zeros((SIZE, 1), np.uint8), image.reshape(SIZE, -1)), 1).tobytes()
+  rows = np.concatenate((np.zeros((high, 1), np.uint8), image.reshape(high, -1)), 1).tobytes()
 
   def part(name, body):
     return struct.pack(">I", len(body)) + name + body + struct.pack(">I", zlib.crc32(name + body))
-  return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", SIZE, SIZE, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows, 1)) + part(b"IEND", b"")
+  return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", SIZE, high, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows, 1)) + part(b"IEND", b"")
 
 
 def step_back():
@@ -495,11 +516,20 @@ def main():
 
 
 # ---- Part 3: in the server ----
-def ready(folder=FOLDER) -> bool:
+def there(folder, name) -> bool:
   try:
-    return (folder / NET).stat().st_size == FILES[NET][1] and (folder / RUNTIME / "complete").exists()
+    return (folder / name).stat().st_size == FILES[name][1]
   except OSError:
     return False
+
+
+def ready(folder=FOLDER) -> bool:
+  """Enough to work with, see Net"""
+  return there(folder, NET) and (folder / RUNTIME / "complete").exists()
+
+
+def complete(folder=FOLDER) -> bool:
+  return ready(folder) and there(folder, WHOLE)
 
 
 def fetch(folder, name, show, allowed):
@@ -526,7 +556,7 @@ def fetch(folder, name, show, allowed):
 
 def load(show=lambda text: None, allowed=lambda: True, folder=FOLDER):
   """Raises OSError when it did not work. Everything is on the disk before it gets the name under which it is used"""
-  if ready(folder):
+  if complete(folder):
     return
   if platform.machine() != "aarch64" or sys.version_info[:2] != (3, 12):
     raise OSError("這台裝置不支援")
@@ -632,12 +662,14 @@ class Recogniser:
       return 0.5
     if not ready():
       if driving or not self.online():
-        self.status = "等待熄火和 Wi-Fi 下載（最多 19 MB）"
+        self.status = "等待熄火和 Wi-Fi 下載（最多 23 MB）"
         return 3.0
-      load(lambda text: setattr(self, "status", text), lambda: self.on and not self.driving() and self.online())
+      self.load()
       return 0.5
+    if not driving and not complete() and self.online():  # from before the net for the whole picture
+      self.load()
     if not wanted:
-      self.status = "準備好了"
+      self.status = "準備好了" if complete() else "準備好了，整張畫面的模型等 Wi-Fi 下載"
     elif self.started >= self.TRIES:
       self.status = "辨識程式開不起來"
     else:
@@ -648,6 +680,9 @@ class Recogniser:
       self.process = process
       threading.Thread(target=self._read, args=(self.process,), daemon=True).start()
     return 0.5
+
+  def load(self):
+    load(lambda text: setattr(self, "status", text), lambda: self.on and not self.driving() and self.online())
 
   def _read(self, process):
     for line in process.stdout:

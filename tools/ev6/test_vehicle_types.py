@@ -9,6 +9,7 @@ import time
 import unittest
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace as Obj
 from unittest import mock
 
 import numpy as np
@@ -156,6 +157,7 @@ class TestPicture(unittest.TestCase):
 
   def test_where_it_looks(self):
     aim, camera = vt.Aim(), (1344, 760, DAY, math.radians(-2), math.radians(-3), 1.25)
+    aim.EVERY = 100  # the whole picture in between has its own test
     targets = [[1, 5.0, 41.5, 0], [2, -2.0, 25.0, 0], [3, 60.0, 9.0, 0], [4, -4.0, 6.0, 0]]
     views = [aim(targets, *camera) for _ in range(4)]
     self.assertEqual([v[0] == (0, 0, 1344, 760) for v in views[:3]], [True, False, False])  # near ones fill the picture, 3 is out of it
@@ -181,6 +183,31 @@ class TestPicture(unittest.TestCase):
     self.assertEqual(aim.looks, {1: 1, 2: 1, 3: 0})
     for angle in (-3.0, 6.0):
       self.assertTrue(x + 40 < 672 + DAY * math.tan(math.radians(angle)) < x + side - 40)
+
+  def test_the_whole_picture_in_between(self):
+    aim, camera = vt.Aim(), (1344, 760, DAY, 0.0, 0.0, 1.25)
+    whole = [aim([[i, 0.0, 30.0, 0]], *camera)[0] == (0, 0, 1344, 760) for i in range(9)]  # always a new one to find out about
+    self.assertEqual(whole, [False, False, True] * 3)
+
+  def test_each_net_gets_its_own_picture(self):
+    def session(shapes, rows):
+      def run(_, given):
+        (data,), out = given.values(), np.zeros((1, rows, 85), np.float32)
+        shapes.append(data.shape)
+        out[0, 0, 4], out[0, 0, 5 + 3] = 1.0, 0.4  # a scooter it is not sure of
+        return [out]
+      return Obj(run=run, get_inputs=lambda: [Obj(name="images")])
+    net, near, whole = vt.Net.__new__(vt.Net), [], []
+    net.session, net.whole, net.name = session(near, 3549), session(whole, 2184), "images"
+    luma, chroma = np.full((760, 1344), 80, np.uint8), np.full((380, 672, 2), 128, np.uint8)
+    self.assertEqual(len(net.look(luma, chroma, (400, 200, 400, 400))[0]), 1)
+    found, data, scale = net.look(luma, chroma, (0, 0, 1344, 760))
+    self.assertEqual((found, near, whole), ([], [(1, 3, 416, 416)], [(1, 3, 256, 416)]))
+    self.assertEqual(data[0, 0, 100, 100], 80)  # as it was trained: without more contrast
+    self.assertEqual(vt.draw(data, [["car", 0.8, 0, 0, 1344, 760]], [[1, 0.0, 20.0, 0]], (0, 0, 1344, 760), scale, (1344, 760, DAY, 0, 0, 1.2))[:4], b"\x89PNG")
+    net.whole = None  # not loaded yet
+    net.look(luma, chroma, (0, 0, 1344, 760))
+    self.assertEqual(near[-1], (1, 3, 416, 416))
 
   def test_riders(self):
     person, scooter = ["person", 0.8, 100, 100, 140, 180], ["scooter", 0.4, 105, 140, 135, 200]
@@ -250,11 +277,16 @@ class TestLoading(unittest.TestCase):
     runtime.mkdir()
     (runtime / "complete").touch()
     (self.folder / vt.OLD).touch()
-    with mock.patch.dict(vt.FILES, {vt.NET: (source.as_uri(), 3, hashlib.sha256(b"net").hexdigest())}), \
+    good = source.as_uri(), 3, hashlib.sha256(b"net").hexdigest()
+    with mock.patch.dict(vt.FILES, {vt.NET: good, vt.WHOLE: good}), \
          mock.patch.object(vt.platform, "machine", return_value="aarch64"), mock.patch.object(vt.sys, "version_info", (3, 12)):
       self.assertFalse(vt.ready(self.folder))
       vt.load(folder=self.folder)
-      self.assertTrue(vt.ready(self.folder))
+      self.assertTrue(vt.ready(self.folder) and vt.complete(self.folder))
+      (self.folder / vt.WHOLE).unlink()  # a C4 from before the net for the whole picture goes on with the other one
+      self.assertTrue(vt.ready(self.folder) and not vt.complete(self.folder))
+      vt.load(folder=self.folder)
+      self.assertTrue(vt.complete(self.folder))
     self.assertFalse((self.folder / vt.OLD).exists())
 
   def test_wrong_machine(self):
@@ -270,7 +302,7 @@ class TestRecogniser(unittest.TestCase):
     folder = tempfile.TemporaryDirectory()
     self.addCleanup(folder.cleanup)
     self.watched, self.driving, self.there = False, True, True
-    for name, value in (("SWITCH", Path(folder.name) / "on"), ("ready", lambda: self.there)):
+    for name, value in (("SWITCH", Path(folder.name) / "on"), ("ready", lambda folder=None: self.there), ("complete", lambda folder=None: self.there)):
       patcher = mock.patch.object(vt, name, value)
       patcher.start()
       self.addCleanup(patcher.stop)
