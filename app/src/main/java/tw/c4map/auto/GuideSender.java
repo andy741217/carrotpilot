@@ -2,14 +2,7 @@ package tw.c4map.auto;
 
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.Proxy;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -29,7 +22,8 @@ final class GuideSender {
     // 只在 worker 裡用
     private String host;
     private long searched;
-    static volatile String status = "";
+    private static volatile String status = "";
+    private static volatile long at;
 
     GuideSender(Settings settings) {
         this.settings = settings;
@@ -61,17 +55,17 @@ final class GuideSender {
                 start = since;
             }
             if (!settings.guide()) {
-                status = "";
+                tell("");
                 return;
             }
             if (host == null) {
                 long time = System.nanoTime();
                 if (searched != 0 && time - searched < SEARCH_AGAIN * 1_000_000L) return;
-                status = "正在找 C4…";
+                tell("正在找 C4…");
                 host = Finder.find(settings);
                 searched = System.nanoTime();
                 if (host == null) {
-                    status = "找不到 C4，20 秒後再找";
+                    tell("找不到 C4，20 秒後再找");
                     return;
                 }
                 // 找的時候可能已經換了一句，下面要傳新的
@@ -85,37 +79,28 @@ final class GuideSender {
                 .put("age", (System.nanoTime() - start) / 1e9);
             int mode = post(host, body.toString());
             synchronized (lock) { if (number == id) told = true; }
-            status = now.isEmpty() ? "導航結束" : "C4 有收到（" + (mode == 0 ? "但 C4 的設定還是「關」" : mode == 1 ? "只顯示" : mode == 2 ? "打燈＋減速" : "打燈＋減速＋轉彎") + "）";
+            tell(now.isEmpty() ? "導航結束" : "C4 有收到（" + (mode == 0 ? "但 C4 的設定還是「關」" : mode == 1 ? "只顯示" : mode == 2 ? "打燈＋減速" : "打燈＋減速＋轉彎") + "）");
         } catch (IOException e) {
-            status = "傳不過去：" + e.getMessage();
+            tell("傳不過去（" + host + "）：" + e.getMessage());
             host = null;
         } catch (Exception e) {  // 丟出去的話，之後就不會再重送
-            status = "傳不過去：" + e;
+            tell("傳不過去：" + e);
         }
     }
 
+    /** 斷掉就馬上再試一次。 */
     private static int post(String host, String text) throws IOException, org.json.JSONException {
-        HttpURLConnection connection = (HttpURLConnection) new URL("http://" + host + ":" + Finder.PORT + "/google").openConnection(Proxy.NO_PROXY);
-        try {
-            byte[] data = text.getBytes(StandardCharsets.UTF_8);
-            connection.setConnectTimeout(1500);
-            connection.setReadTimeout(2000);
-            connection.setInstanceFollowRedirects(false);
-            connection.setRequestMethod("POST");
-            connection.setRequestProperty("Content-Type", "application/json");
-            connection.setDoOutput(true);
-            connection.setFixedLengthStreamingMode(data.length);
-            try (OutputStream out = connection.getOutputStream()) { out.write(data); }
-            int code = connection.getResponseCode();
-            if (code != 200) throw new IOException(code == 403 ? "C4 還是舊版，要先更新" : "C4 回答 " + code);
-            ByteArrayOutputStream body = new ByteArrayOutputStream();
-            try (InputStream in = connection.getInputStream()) {
-                byte[] part = new byte[256];
-                for (int n; body.size() < 4096 && (n = in.read(part)) > 0; ) body.write(part, 0, n);
-            }
-            return new JSONObject(new String(body.toByteArray(), StandardCharsets.UTF_8)).getInt("mode");
-        } finally {
-            connection.disconnect();
-        }
+        String answer;
+        try { answer = Post.json(host, Finder.PORT, "/google", text); }
+        catch (IOException e) { answer = Post.json(host, Finder.PORT, "/google", text); }
+        return new JSONObject(answer).getInt("mode");
+    }
+
+    private static void tell(String text) { status = text; at = System.nanoTime(); }
+
+    /** 給設定頁看的一行，太久以前的會寫出來。 */
+    static String status() {
+        long old = (System.nanoTime() - at) / 1_000_000_000L;
+        return status.isEmpty() || old < 5 ? status : status + "（" + old + " 秒前）";
     }
 }

@@ -60,7 +60,7 @@ public final class GuideService extends NotificationListenerService {
         synchronized (LOCK) {
             return (connected ? "正在等 Google Maps 導航" : "有權限，還沒啟動；沒反應就重開手機") + "\n收到 " + seen.length() + " 筆，圖示 " + icons.length() + " 種"
                 + (last.isEmpty() ? "" : "\n最後一筆：" + last)
-                + (GuideSender.status.isEmpty() ? "" : "\n" + GuideSender.status);
+                + (GuideSender.status().isEmpty() ? "" : "\n" + GuideSender.status());
         }
     }
 
