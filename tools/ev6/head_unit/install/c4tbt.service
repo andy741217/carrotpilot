@@ -1,0 +1,16 @@
+[Unit]
+Description=c4tbt: the next turn of the comma four on the instrument cluster (through addioCable)
+RequiresMountsFor=/rw_data
+ConditionPathExists=/rw_data/c4tbt/c4tbt
+
+[Service]
+Type=simple
+ExecStart=/rw_data/c4tbt/c4tbt run
+Restart=on-failure
+RestartSec=10
+Nice=10
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target

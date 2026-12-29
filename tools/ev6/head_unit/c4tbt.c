@@ -2,7 +2,8 @@
  * bridge draws arrow, distance, road and bar. It asks the C4 (openpilot/system/mapweb, GET /nav.txt) once a second and hands the lines on as they are.
  *
  *   c4tbt test          parked: a left turn in 100 m for 10 s, without a C4
- *   c4tbt run [C4 ip]   without an address it looks for the C4 in the head unit's own Wi-Fi, 10.42.0.100 to .199
+ *   c4tbt run [C4 ip]   without an address it asks the devices on the head unit's own Wi-Fi, 10.42.0.x: the C4, or the phone whose
+ *                       app relays the C4 (android-gmaps, NavRelay)
  *
  * Do not navigate with Google Maps at the same time. The end is sent once, not again and again: that would end the guidance of others.
  * Build: gcc -static -Os -Wall -Wextra -s -o c4tbt c4tbt.c
@@ -22,7 +23,7 @@
 #include <unistd.h>
 
 #define PORT 8099
-#define LOST 5 /* s without an answer: the arrow goes, the bridge itself would keep it for 10 minutes */
+#define LOST 12 /* s without an answer: the arrow goes, the bridge itself would keep it for 10 minutes */
 
 static volatile sig_atomic_t stop;
 static void on_signal(int s) { (void)s; stop = 1; }
@@ -97,26 +98,22 @@ static int ask(uint32_t ip, char *out, size_t cap)
 	return 0;
 }
 
+/* Only the devices that are on the head unit's own Wi-Fi now, from the kernel's list. Trying all addresses again and again would
+ * fill the air that Android Auto needs */
 static uint32_t find(char *out, size_t cap)
 {
-	const char *net = getenv("C4TBT_NET");
-	int fd[100];
-	uint32_t ip[100], found = 0;
-	for (int i = 0; i < 100; i++) {
-		char s[32];
-		snprintf(s, sizeof s, "%s.%d", net ? net : "10.42.0", 100 + i);
-		ip[i] = inet_addr(s);
-		fd[i] = start(ip[i]);
+	const char *net = getenv("C4TBT_NET"), *list = getenv("C4TBT_ARP");
+	char line[256], ip[64], flags[32], want[32];
+	uint32_t found = 0;
+	FILE *f = fopen(list ? list : "/proc/net/arp", "r");
+	if (!f) return 0;
+	snprintf(want, sizeof want, "%s.", net ? net : "10.42.0");
+	while (!found && fgets(line, sizeof line, f)) {
+		if (sscanf(line, "%63s %*s %31s", ip, flags) != 2 || strncmp(ip, want, strlen(want)) || !strtol(flags, NULL, 16)) continue;
+		uint32_t a = inet_addr(ip);
+		if (a != INADDR_NONE && ask(a, out, cap) == 0) found = a;
 	}
-	usleep(400000);
-	for (int i = 0; i < 100; i++) {
-		int err = 1;
-		socklen_t n = sizeof err;
-		if (fd[i] < 0) continue;
-		int open = wait_fd(fd[i], POLLOUT, now_ms() + 1) && !getsockopt(fd[i], SOL_SOCKET, SO_ERROR, &err, &n) && !err;
-		close(fd[i]);
-		if (open && !found && ask(ip[i], out, cap) == 0) found = ip[i];
-	}
+	fclose(f);
 	return found;
 }
 
