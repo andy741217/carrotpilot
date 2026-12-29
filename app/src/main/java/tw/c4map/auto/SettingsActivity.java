@@ -108,6 +108,15 @@ public final class SettingsActivity extends Activity {
         give.setChecked(settings.guide());
         give.setOnCheckedChangeListener((v, on) -> settings.guide(on));
         list.addView(give);
+        CheckBox cluster = new CheckBox(this);
+        cluster.setText("C4 地圖導航顯示在儀表（車機要有 c4tbt）");
+        cluster.setTextSize(16);
+        cluster.setChecked(settings.relay());
+        cluster.setOnCheckedChangeListener((v, on) -> {
+            settings.relay(on);
+            GuideService.changed();
+        });
+        list.addView(cluster);
         button("開啟讀取通知的權限", v -> open(new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)));
         button("權限是灰色的？到這裡按右上角 ⋮，允許受限制的設定", v -> open(new Intent(
             android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))));

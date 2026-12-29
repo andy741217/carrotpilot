@@ -29,6 +29,10 @@ final class Settings {
     boolean guide() { return store.getBoolean("guide", false); }
     void guide(boolean value) { store.edit().putBoolean("guide", value).apply(); }
 
+    /** 把 C4 地圖的下一個彎轉給車機裡的 c4tbt。 */
+    boolean relay() { return store.getBoolean("relay", false); }
+    void relay(boolean value) { store.edit().putBoolean("relay", value).apply(); }
+
     /** 有變就表示畫面要重開。 */
     String stamp() { return address() + "|" + page() + "|" + zoom(false) + "|" + zoom(true); }
 }

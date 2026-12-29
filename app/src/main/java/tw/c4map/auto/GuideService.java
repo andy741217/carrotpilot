@@ -48,6 +48,9 @@ public final class GuideService extends NotificationListenerService {
     private static String last = "";
     private static volatile boolean connected;
     private GuideSender sender;
+    private NavRelay relay;
+    private volatile boolean guiding;  // Google Maps 正在導航
+    private static GuideService running;
 
     static boolean allowed(Context context) {
         String all = android.provider.Settings.Secure.getString(context.getContentResolver(), "enabled_notification_listeners");
@@ -60,13 +63,17 @@ public final class GuideService extends NotificationListenerService {
         synchronized (LOCK) {
             return (connected ? "正在等 Google Maps 導航" : "有權限，還沒啟動；沒反應就重開手機") + "\n收到 " + seen.length() + " 筆，圖示 " + icons.length() + " 種"
                 + (last.isEmpty() ? "" : "\n最後一筆：" + last)
-                + (GuideSender.status().isEmpty() ? "" : "\n" + GuideSender.status());
+                + (GuideSender.status().isEmpty() ? "" : "\n" + GuideSender.status())
+                + (!new Settings(context).relay() ? "" : "\n車機儀表：" + (NavRelay.asked == 0 ? "車機還沒來問" : System.nanoTime() - NavRelay.asked > 10_000_000_000L
+                    ? "車機沒有再來問" : NavRelay.status) + (NavRelay.status.startsWith("開不起來") ? "，" + NavRelay.status : ""));
         }
     }
 
     @Override public void onListenerConnected() {
         connected = true;
+        running = this;
         if (sender == null) sender = new GuideSender(new Settings(this));
+        relay();
         try {
             StatusBarNotification[] now = getActiveNotifications();
             if (now != null) for (StatusBarNotification one : now) onNotificationPosted(one);
@@ -85,8 +92,32 @@ public final class GuideService extends NotificationListenerService {
         super.onDestroy();
     }
 
+    /** 照設定打開或關掉給車機的轉送。 */
+    private void relay() {
+        Settings settings = new Settings(this);
+        if (!settings.relay()) {
+            if (relay != null) relay.close();
+            relay = null;
+        } else if (relay == null) {
+            relay = new NavRelay(Finder.PORT, () -> Finder.find(settings), () -> guiding);
+            try { relay.open(Finder.PORT); }
+            catch (java.io.IOException e) {
+                relay.close();
+                relay = null;
+                NavRelay.status = "開不起來：" + e.getMessage();
+            }
+        }
+    }
+
+    /** 設定頁改了開關。 */
+    static void changed() { if (running != null) running.relay(); }
+
     /** C4 幾秒沒收到就當作沒有導航。 */
     private void stop() {
+        if (running == this) running = null;
+        if (relay != null) relay.close();
+        relay = null;
+        guiding = false;
         if (sender != null) sender.close();
         sender = null;
     }
@@ -95,6 +126,7 @@ public final class GuideService extends NotificationListenerService {
         if (posted == null || !MAPS.equals(posted.getPackageName())) return;
         Notification note = posted.getNotification();
         if (!guiding(note)) return;
+        guiding = true;
         if (sender != null) sender.say(text(note.extras, Notification.EXTRA_TITLE).trim());
         try {
             keep(note);
@@ -105,10 +137,23 @@ public final class GuideService extends NotificationListenerService {
 
     @Override public void onNotificationRemoved(StatusBarNotification gone) {
         if (gone == null || !MAPS.equals(gone.getPackageName()) || !guiding(gone.getNotification())) return;
+        if (stillGuiding(gone.getKey())) return;  // 有時同時掛兩則，另一則還在
+        guiding = false;
         if (sender != null) sender.say("");
         synchronized (LOCK) {
             try { add(new JSONObject().put("removed", true)); } catch (JSONException e) { /* 不會發生 */ }
         }
+    }
+
+    private boolean stillGuiding(String except) {
+        try {
+            StatusBarNotification[] now = getActiveNotifications();
+            if (now != null) for (StatusBarNotification one : now)
+                if (MAPS.equals(one.getPackageName()) && !one.getKey().equals(except) && guiding(one.getNotification())) return true;
+        } catch (RuntimeException e) {
+            // 問不到就當作結束了
+        }
+        return false;
     }
 
     /** 導航中的通知一直掛著。旅程回顧、帳號之類的一般通知不看。 */
