@@ -257,7 +257,7 @@ sections:
   - key: Ev6CityDelay
     widget: toggle
     title: 市區轉向緊跟模型
-    description: 時速約 43 以下，轉向延遲固定用 0.3 秒，方向盤再提早 0.1 秒，入彎和回正都更貼近模型。43 到 65 之間慢慢換回自動學習的延遲，高速不變。需要開啟角度伺服。熄火才能改，下次發動生效。
+    description: 時速約 70 以下，轉向延遲固定用 0.3 秒，方向盤再提早 0.1 秒，入彎和回正都更貼近模型。70 到 80 之間慢慢換回自動學習的延遲，高速不變。需要開啟角度伺服。熄火才能改，下次發動生效。
     enablement:
     - $ref: '#/macros/offroad'
   - key: Ev6ServoLearning

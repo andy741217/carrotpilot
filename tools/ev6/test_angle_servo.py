@@ -129,11 +129,12 @@ class TestAngleServo(unittest.TestCase):
   def test_city_delay(self):
     for learned in (0.15, 0.3, 0.45, 0.6, 0.65):
       self.assertAlmostEqual(servo.city_delay(learned, 5), min(learned, 0.3))
-      for speed in (18, 25, 33):  # nothing changes on highways
+      self.assertAlmostEqual(servo.city_delay(learned, 70 / 3.6), min(learned, 0.3))
+      for speed in (80 / 3.6, 25, 33):  # nothing changes on highways
         self.assertEqual(servo.city_delay(learned, speed), learned)
         self.assertEqual(servo.city_follow(61, speed), 61)
       steps = np.diff([servo.city_delay(learned, v) for v in np.arange(0, 30, 0.05)])  # 5 m/s^2
-      self.assertLess(abs(steps).max(), 0.005)
+      self.assertLess(abs(steps).max(), 0.007)
     self.assertEqual([servo.city_follow(f, 5) for f in (31, 25, 20, 12, 1)], [21, 20, 20, 12, 1])
 
   def test_city_delay_follows_closer(self):

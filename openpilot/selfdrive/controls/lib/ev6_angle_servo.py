@@ -40,7 +40,7 @@ INTEGRAL_LIMIT = 0.25
 # Both fade out with speed, so highways keep the learned delay. Off by default, the param Ev6CityDelay turns it on from the next start
 CITY_PARAM = "Ev6CityDelay"
 CITY_DELAY, CITY_SOONER, CITY_LEAST = 0.3, 10, 20   # s, frames, frames
-CITY_SPEEDS = [12.0, 18.0]                          # m/s
+CITY_SPEEDS = [19.5, 22.2]                          # m/s, 70 to 80 km/h: gone where the delay is learned
 
 # The original controller takes over from 125 to 130 km/h. Below 4 m/s the values of 4 m/s fit as well
 BLEND_SPEEDS, BLEND_SPEEDS_85, BLEND = [34.7, 36.1], [23.5, 25.0], [1.0, 0.0]
