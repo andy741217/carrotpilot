@@ -298,7 +298,7 @@ sections:
   - key: Ev6GoogleGuide
     widget: multiple_button
     title: 聽手機 Google Maps 的轉彎
-    description: 需要手機的 C4 座艙 App 開啟「傳給 C4」。沒有在 C4 地圖選路線時才用。選「打燈＋減速」並啟動 op 時，轉彎前 100 公尺自動打燈（上面的開關要開）並減速，不會自己轉彎。距離是 Google 四捨五入到 10 公尺的值。
+    description: 需要手機的 C4 座艙 App 開啟「傳給 C4」。沒有在 C4 地圖選路線時才用。選「打燈＋減速」並啟動 op 時，轉彎前 100 公尺自動打燈（上面的開關要開）並減速。選「＋轉彎」時，路口前約 30 公尺內、時速 32 以下會自己轉，不用你撥燈桿。距離是 Google 四捨五入到 10 公尺的值，可能太早或太晚轉：請手扶方向盤，注意紅綠燈、來車和行人。
     options:
     - value: 0
       label: 關
@@ -306,6 +306,8 @@ sections:
       label: 只顯示
     - value: 2
       label: 打燈＋減速
+    - value: 3
+      label: ＋轉彎
   - key: Ev6NavSignalTest
     widget: multiple_button
     title: P 檔測試

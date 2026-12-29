@@ -13,12 +13,14 @@ from pathlib import Path
 
 from openpilot.common.hardware.hw import Paths
 
-PARAM = "Ev6GoogleGuide"  # 0 off, 1 show, 2 also signal and slow down
-OFF, SHOW, SLOW = 0, 1, 2
+PARAM = "Ev6GoogleGuide"  # 0 off, 1 show, 2 also signal and slow down, 3 also turn
+OFF, SHOW, SLOW, TURN = 0, 1, 2, 3
 FILE = Path(Paths.shm_path()) / "ev6_google_guide.json"
 SILENCE = 6.0      # s without the phone, which repeats every 2 s
 OLDEST = 5.0       # s: a distance that was this old when it was first seen says nothing about where the car is
-PASSED = -30.0     # m: the turn is behind the car but Google still shows it, so the distance is wrong
+AT_TURN = 2.0      # m: it stays here while Google still shows the turn. For the rest of navigation a turn is over at -10, and that part goes on
+                   # by itself between two updates of navd, up to 10 m in a second
+PASSED = -20.0     # m: Google still shows it here, so the car did not turn or the distance is wrong
 FARTHEST = 1e6     # m
 
 DISTANCE = re.compile(r"^\s*(\d[\d,]*(?:\.\d+)?)\s*(公尺|公里|m|km)\s*[·•]\s*(.+)$", re.S)
@@ -117,4 +119,4 @@ class GoogleGuide:
       self.distance -= driven
     if self.distance is not None and not PASSED < self.distance < FARTHEST:
       self.distance = None
-    return self.now | {"distance": self.distance}
+    return self.now | {"distance": None if self.distance is None else max(self.distance, AT_TURN)}

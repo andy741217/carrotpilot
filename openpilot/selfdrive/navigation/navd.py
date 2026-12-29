@@ -15,7 +15,7 @@ from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.navigation import google_guide
 from openpilot.selfdrive.navigation.course import CarCourse
 from openpilot.selfdrive.navigation.helpers import latest_gps_source, mapbox_token
-from openpilot.selfdrive.navigation.route import ASSIST, SHOW, SLOW, along_path, corner_angle, goes_along, local_meters
+from openpilot.selfdrive.navigation.route import ASSIST, along_path, corner_angle, goes_along, local_meters
 
 REROUTE_DISTANCE = 25
 LEFT_DISTANCE = 15  # model_map.OFF_ROUTE_M: from here on the model has no route
@@ -235,11 +235,13 @@ class RouteEngine:
       self.google.forget()
       return False
     instruction.maneuverPrimaryText = guide['road']
-    instruction.maneuverType, instruction.maneuverModifier = guide['type'], guide['modifier']
+    # Without a distance it is no turn to act on. The assist stays: the signal and the turn before may still be going on
+    instruction.maneuverType = guide['type'] if guide['distance'] is not None or guide['modifier'] == 'straight' else ''
+    instruction.maneuverModifier = guide['modifier']
     instruction.maneuverDistance = guide['distance'] or 0.
     instruction.showFull = True
-    assist = SLOW if mode == google_guide.SLOW and guide['distance'] is not None and guide['type'] else SHOW
-    if assist:
+    assist = min(mode, google_guide.TURN) - google_guide.SHOW  # route.SHOW, SLOW, TURN
+    if assist > 0:
       instruction.allManeuvers = [{'distance': instruction.maneuverDistance, 'type': ASSIST[assist], 'modifier': ''}]
     return True
 
