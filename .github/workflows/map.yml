@@ -1,0 +1,26 @@
+name: Taiwan map for Valhalla
+on: { push: , workflow_dispatch: }
+permissions: { contents: write }
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install pyvalhalla==3.9.3
+      - run: |
+          curl -fL --retry 5 -o taiwan.osm.pbf https://download.geofabrik.de/asia/taiwan-latest.osm.pbf
+          curl -fL --retry 5 -o md5 https://download.geofabrik.de/asia/taiwan-latest.osm.pbf.md5
+          echo "$(cut -d' ' -f1 md5)  taiwan.osm.pbf" | md5sum -c
+      - run: python build.py taiwan.osm.pbf
+      - run: python check.py | tee check.txt
+      - run: |
+          mkdir out && zstd -T0 -12 -q tiles.tar -o out/taiwan-tiles.tar.zst
+          pip download --no-deps --platform manylinux_2_28_aarch64 --only-binary=:all: --python-version 3.12 -d out pyvalhalla==3.9.3
+          python manifest.py out
+          ls -la out
+          { echo "Map data © OpenStreetMap contributors, ODbL 1.0 (openstreetmap.org/copyright). Extract by Geofabrik. Routing engine: Valhalla, MIT."; echo; echo '```'; cat check.txt; cat out/manifest.json; echo '```'; } > notes.md
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release create "valhalla-tw-${{ github.run_number }}" out/* --target "$GITHUB_SHA" --prerelease --title "Taiwan map for Valhalla ${{ github.run_number }}" --notes-file notes.md
