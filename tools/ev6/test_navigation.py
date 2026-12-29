@@ -224,7 +224,8 @@ class TestDesire(unittest.TestCase):
   def test_blocked(self):
     self.assertEqual(self.step("left", "l", left=True), log.Desire.none)
     self.assertEqual(self.step("left", "l", active=False), log.Desire.none)
-    self.assertEqual(self.step("left", "l", v=9.5), log.Desire.none)
+    self.assertEqual(self.step("left", "l", v=11.2), log.Desire.none)
+    self.assertEqual(self.step("left", "l", v=11.0), log.Desire.turnLeft)
 
   def test_goes_on_while_the_route_moves_to_the_next_step(self):
     self.step("left", "l")
@@ -233,6 +234,63 @@ class TestDesire(unittest.TestCase):
     self.assertEqual(self.step(None, "l", frames=1), log.Desire.none)
     self.step("left", "l")
     self.assertEqual(self.step(None, "l", frames=90), log.Desire.none)
+
+
+class Values:
+  """LaneTurnDesire on, at 25 mph"""
+  value = 25.0
+
+  def get_bool(self, key):
+    return True
+
+  def get(self, key, return_default=False):
+    return self.value
+
+
+turning = load("lane_turn", "sunnypilot/selfdrive/controls/lib/lane_turn_desire.py", **{"openpilot.common.params": {"Params": Values}})
+
+
+class TestBlinkerSpeeds(unittest.TestCase):
+  """Below 40 km/h the driver's blinker means a turn, from 50 km/h on a lane change, in between only a light."""
+  def setUp(self):
+    self.dh = desire.DesireHelper()
+    self.dh.lane_turn_controller = turning.LaneTurnController(self.dh)
+    self.dh.alc.auto_lane_change_allowed = True
+
+  def step(self, kph, blinker, frames=20, prob=1.0):
+    for _ in range(frames):
+      self.dh.update(Obj(vEgo=kph / 3.6, leftBlinker=blinker == "l", rightBlinker=blinker == "r", steeringPressed=False, steeringTorque=0.0, brakePressed=False,
+                         leftBlindspot=False, rightBlindspot=False), True, prob)
+    return self.dh.desire
+
+  def test_speeds(self):
+    for blinker, turn, change in (("l", log.Desire.turnLeft, log.Desire.laneChangeLeft), ("r", log.Desire.turnRight, log.Desire.laneChangeRight)):
+      for kph, expected in ((5, turn), (25, turn), (33, turn), (39.9, turn), (40.1, log.Desire.none), (45, log.Desire.none), (49.9, log.Desire.none),
+                            (50.1, change), (90, change)):
+        self.setUp()
+        self.step(kph, "")
+        self.assertEqual(self.step(kph, blinker), expected, (kph, blinker))
+
+  def test_slowing_down_with_the_blinker_on(self):
+    self.dh.alc.auto_lane_change_allowed = False  # waits for a nudge
+    self.step(60, "")
+    self.assertEqual([self.step(v, "l") for v in (60, 45, 39, 25)], [log.Desire.none] * 2 + [log.Desire.turnLeft] * 2)
+
+  def test_speeding_up_with_the_blinker_on(self):
+    self.assertEqual([self.step(v, "l") for v in (30, 45, 55, 70)], [log.Desire.turnLeft] + [log.Desire.none] * 3)
+
+  def test_braking_during_a_lane_change(self):
+    self.step(55, "")
+    self.assertEqual([self.step(v, "l") for v in (55, 45, 35)], [log.Desire.laneChangeLeft] * 3)
+    self.assertEqual(self.step(35, "l", prob=0.0), log.Desire.turnLeft)  # it is over, the blinker still on
+
+  def test_value_is_limited(self):
+    with mock.patch.object(Values, "value", 60.0):
+      self.setUp()
+      self.assertEqual(self.step(41, "l"), log.Desire.none)
+    with mock.patch.object(Values, "value", 16.0):
+      self.setUp()
+      self.assertEqual([self.step(v, "l") for v in (30, 25)], [log.Desire.none, log.Desire.turnLeft])
 
 
 class TestSteps(unittest.TestCase):

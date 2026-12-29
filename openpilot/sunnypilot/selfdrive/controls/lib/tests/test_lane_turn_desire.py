@@ -4,7 +4,7 @@ from openpilot.common.parameterized import parameterized
 from openpilot.common.test import OpenpilotTestCase
 
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper, LaneChangeState, LaneChangeDirection
-from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_desire import LaneTurnController, LANE_CHANGE_SPEED_MIN
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_turn_desire import LaneTurnController, LANE_TURN_SPEED_MAX
 from openpilot.sunnypilot.selfdrive.controls.lib.auto_lane_change import AutoLaneChangeMode
 
 
@@ -15,7 +15,7 @@ class TestLaneTurnDesire(OpenpilotTestCase):
   @parameterized.expand([
     (True, False, 5, False, False, TurnDirection.turnLeft),
     (False, True, 6, False, False, TurnDirection.turnRight),
-    (True, False, 9, False, False, TurnDirection.none),
+    (True, False, 12, False, False, TurnDirection.none),
     (True, False, 7, True, False, TurnDirection.none),
     (False, True, 6, False, True, TurnDirection.none),
     (False, False, 5, False, False, TurnDirection.none),
@@ -25,7 +25,7 @@ class TestLaneTurnDesire(OpenpilotTestCase):
     dh = DesireHelper()
     controller = LaneTurnController(dh)
     controller.enabled = True
-    controller.lane_turn_value = LANE_CHANGE_SPEED_MIN
+    controller.lane_turn_value = LANE_TURN_SPEED_MAX
     controller.turn_direction = TurnDirection.none
     controller.update_lane_turn(blindspot_left, blindspot_right, left_blinker, right_blinker, v_ego)
     assert controller.get_turn_direction() == expected
@@ -34,7 +34,7 @@ class TestLaneTurnDesire(OpenpilotTestCase):
     dh = DesireHelper()
     controller = LaneTurnController(dh)
     controller.enabled = False
-    controller.lane_turn_value = LANE_CHANGE_SPEED_MIN
+    controller.lane_turn_value = LANE_TURN_SPEED_MAX
     controller.turn_direction = TurnDirection.none
     controller.update_lane_turn(False, False, True, False, 7)
     assert controller.get_turn_direction() == TurnDirection.none
@@ -43,7 +43,7 @@ class TestLaneTurnDesire(OpenpilotTestCase):
     dh = DesireHelper()
     controller = LaneTurnController(dh)
     controller.enabled = True
-    controller.lane_turn_value = LANE_CHANGE_SPEED_MIN
+    controller.lane_turn_value = LANE_TURN_SPEED_MAX
     controller.turn_direction = TurnDirection.none
     # left turn desire
     controller.update_lane_turn(False, False, True, False, 5)
@@ -56,15 +56,15 @@ class TestLaneTurnDesire(OpenpilotTestCase):
     assert controller.get_turn_direction() == TurnDirection.none
 
   @parameterized.expand([
-    (8.93, TurnDirection.turnLeft),  # just below threshold
-    (8.96, TurnDirection.none),  # above threshold
-    (8.95, TurnDirection.none),  # just above threshold
+    (11.10, TurnDirection.turnLeft),  # just below threshold
+    (11.13, TurnDirection.none),  # above threshold
+    (11.12, TurnDirection.none),  # just above threshold
   ])
   def test_lane_turn_desire_speed_boundary(self, v_ego, expected):
     dh = DesireHelper()
     controller = LaneTurnController(dh)
     controller.enabled = True
-    controller.lane_turn_value = LANE_CHANGE_SPEED_MIN
+    controller.lane_turn_value = LANE_TURN_SPEED_MAX
     controller.turn_direction = TurnDirection.none
     controller.update_lane_turn(False, True, True, False, v_ego)
     assert controller.get_turn_direction() == expected
@@ -86,7 +86,7 @@ class DummyCarState:
 def set_lane_turn_params():
   params = Params()
   params.put("LaneTurnDesire", True)
-  params.put("LaneTurnValue", 20.0)
+  params.put("LaneTurnValue", 25.0)
 
 
 class TestDesireHelperIntegration(OpenpilotTestCase):
@@ -97,9 +97,9 @@ class TestDesireHelperIntegration(OpenpilotTestCase):
     (DummyCarState(vEgo=7, leftBlinker=False, rightBlinker=True, leftBlindspot=False, rightBlindspot=False), True, 1.0,
      log.Desire.turnRight),
     # Lane change desire only (no turn desires)
-    (DummyCarState(vEgo=9, leftBlinker=True, rightBlinker=False, leftBlindspot=False, rightBlindspot=False,
+    (DummyCarState(vEgo=14, leftBlinker=True, rightBlinker=False, leftBlindspot=False, rightBlindspot=False,
                    steeringPressed=True, steeringTorque=1), True, 1.0, log.Desire.laneChangeLeft),
-    (DummyCarState(vEgo=9, leftBlinker=False, rightBlinker=True, leftBlindspot=False, rightBlindspot=False,
+    (DummyCarState(vEgo=14, leftBlinker=False, rightBlinker=True, leftBlindspot=False, rightBlindspot=False,
                    steeringPressed=True, steeringTorque=-1), True, 1.0, log.Desire.laneChangeRight),
     # No desire (inactive)
     (DummyCarState(vEgo=9, leftBlinker=False, rightBlinker=False), False, 1.0, log.Desire.none),

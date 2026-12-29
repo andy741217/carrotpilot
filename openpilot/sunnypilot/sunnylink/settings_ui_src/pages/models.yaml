@@ -20,15 +20,15 @@ sections:
   - key: LaneTurnDesire
     widget: toggle
     title: Use Lane Turn Desires
-    description: If you are driving at 20 mph (32 km/h) or below and have your blinker on, the car will plan a turn in that
+    description: If you are driving at 25 mph (40 km/h) or below and have your blinker on, the car will plan a turn in that
       direction at the nearest drivable path. This prevents situations (like at red lights) where the car might plan the wrong
       turn direction.
   - key: LaneTurnValue
     widget: option
     title: Adjust Lane Turn Speed
-    description: Set the maximum speed for lane turn desires.
+    description: Set the maximum speed for lane turn desires. The value is in mph, 25 is 40 km/h. Lane changes need 50 km/h.
     min: 0
-    max: 20
+    max: 25
     step: 1
     unit:
       metric: km/h

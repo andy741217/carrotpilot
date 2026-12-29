@@ -11,7 +11,7 @@ from openpilot.common.params import Params
 
 TurnDirection = custom.ModelDataV2SP.TurnDirection
 
-LANE_CHANGE_SPEED_MIN = 20 * CV.MPH_TO_MS
+LANE_TURN_SPEED_MAX = 40 * CV.KPH_TO_MS  # below it a blinker means a turn, see desire_helper.py for lane changes
 
 
 class LaneTurnController:
@@ -19,14 +19,14 @@ class LaneTurnController:
     self.DH = desire_helper
     self.turn_direction = TurnDirection.none
     self.params = Params()
-    self.lane_turn_value = float(self.params.get("LaneTurnValue", return_default=True)) * CV.MPH_TO_MS
+    self.lane_turn_value = min(LANE_TURN_SPEED_MAX, float(self.params.get("LaneTurnValue", return_default=True)) * CV.MPH_TO_MS)
     self.param_read_counter = 0
     self.enabled = self.params.get_bool("LaneTurnDesire")
 
   def read_params(self):
     self.enabled = self.params.get_bool("LaneTurnDesire")
     value = float(self.params.get("LaneTurnValue", return_default=True)) * CV.MPH_TO_MS
-    self.lane_turn_value = min(float(LANE_CHANGE_SPEED_MIN), value)
+    self.lane_turn_value = min(LANE_TURN_SPEED_MAX, value)
 
   def update_params(self) -> None:
     if self.param_read_counter % 50 == 0:

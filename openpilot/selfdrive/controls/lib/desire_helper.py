@@ -8,7 +8,10 @@ LaneChangeState = log.LaneChangeState
 LaneChangeDirection = log.LaneChangeDirection
 TurnDirection = custom.ModelDataV2SP.TurnDirection
 
-LANE_CHANGE_SPEED_MIN = 20 * CV.MPH_TO_MS
+# The same blinker means a turn in town and a lane change on faster roads. In between it is only a light, so that neither is taken for the other
+TURN_SPEED_MAX = 40 * CV.KPH_TO_MS
+LANE_CHANGE_SPEED_MIN = 50 * CV.KPH_TO_MS
+ROUTE_SIGNAL_SPEED = 20 * CV.MPH_TO_MS     # our own signal for a turn of the route
 LANE_CHANGE_TIME_MAX = 10.
 LANE_CHANGE_START_TIME = 0.5
 NAV_TURN_HOLD = 4.  # s that a turn of the route goes on after the route counts the next one, while the blinker is still on
@@ -48,6 +51,7 @@ class DesireHelper:
     v_ego = carstate.vEgo
     one_blinker = carstate.leftBlinker != carstate.rightBlinker
     below_lane_change_speed = v_ego < LANE_CHANGE_SPEED_MIN
+    turn_speed = v_ego < TURN_SPEED_MAX
 
     # only count steering presses that start after engaging
     self.steering_pressed = lateral_active and carstate.steeringPressed and (self.steering_pressed or not self.prev_steering_pressed)
@@ -58,8 +62,8 @@ class DesireHelper:
                                                left_blinker=carstate.leftBlinker, right_blinker=carstate.rightBlinker, v_ego=v_ego)
     self.lane_turn_direction = self.lane_turn_controller.get_turn_direction()
     # The route only asks for a turn. The go-ahead is the driver's blinker, or our own where he switched on the automatic turn signals
-    blinker = ('left' if carstate.leftBlinker else 'right') if one_blinker and lateral_active and below_lane_change_speed else None
-    if route_signal is not None and lateral_active and below_lane_change_speed and not (carstate.leftBlinker or carstate.rightBlinker):
+    blinker = ('left' if carstate.leftBlinker else 'right') if one_blinker and lateral_active and turn_speed else None
+    if route_signal is not None and lateral_active and v_ego < ROUTE_SIGNAL_SPEED and not (carstate.leftBlinker or carstate.rightBlinker):
       blinker = route_signal
     if nav_turn is not None and nav_turn == blinker:
       self.nav_turn, self.nav_turn_timer = nav_turn, 0.0
@@ -71,6 +75,8 @@ class DesireHelper:
         self.lane_turn_direction = TurnDirection.turnLeft
       elif self.nav_turn == 'right' and not carstate.rightBlindspot:
         self.lane_turn_direction = TurnDirection.turnRight
+    if self.lane_change_state == LaneChangeState.laneChangeStarting:
+      self.lane_turn_direction = TurnDirection.none  # braking during a lane change does not make a turn of it
 
     if not lateral_active or self.lane_change_timer > LANE_CHANGE_TIME_MAX or self.alc.lane_change_set_timer == AutoLaneChangeMode.OFF:
       self.lane_change_state = LaneChangeState.off
