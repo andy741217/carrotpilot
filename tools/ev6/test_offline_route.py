@@ -73,14 +73,17 @@ class TestRouter(Folder):
       router.routes((120.0, 23.0), (120.1, 23.0))
 
   def test_streets_without_a_name(self):
-    router = offline_route.OfflineRouter(self.root)
-    for kind, modifier, said, expected in (("turn", "right", "右转。", "右轉"), ("fork", "slight left", "在岔路口保持左侧。", "靠左"),
-                                           ("on ramp", "straight", "直行进入匝道。", "進入匝道"),
-                                           ("turn", "right", "中山路", "中山路"), ("continue", "straight", "继续前行。", "直行")):
-      answer = json.loads(json.dumps(ANSWER))
-      answer["routes"][0]["legs"][0]["steps"][1]["bannerInstructions"][0]["primary"] = {"text": said, "type": kind, "modifier": modifier}
-      router._open = lambda answer=answer: Obj(route=lambda question: json.dumps(answer))
-      self.assertEqual(router.routes((120.0, 23.0), (120.1, 23.0))[0]["legs"][0]["steps"][1]["bannerInstructions"][0]["primary"]["text"], expected)
+    def step(name, distance, said, kind="turn", modifier="right"):
+      return {"name": name, "distance": distance, "maneuver": {"type": "turn"},
+              "bannerInstructions": [{"primary": {"text": said, "type": kind, "modifier": modifier}}]}
+    for steps, expected in (([step("台江大道", 6000, "右转。"), step("", 200, "和順路"), step("和順路", 50, "x")], "往和順路"),
+                            ([step("台江大道", 6000, "右转。"), step("", 2000, "和順路"), step("和順路", 50, "x")], "從台江大道"),
+                            ([step("", 100, "右转。"), step("", 2000, "x")], "右轉"),
+                            ([step("", 100, "在岔路口保持左侧。", "fork", "slight left"), step("", 2000, "x")], "靠左"),
+                            ([step("台江大道", 100, "中山路"), step("中山路", 100, "x")], "中山路"),
+                            ([step("台江大道", 100, "目的地在右侧。", "arrive")], offline_route.ARRIVED)):
+      offline_route.name_turns(steps)
+      self.assertEqual(steps[0]["bannerInstructions"][0]["primary"]["text"], expected)
 
   def test_navd(self):
     engine = navd.RouteEngine.__new__(navd.RouteEngine)

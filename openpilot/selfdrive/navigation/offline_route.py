@@ -21,6 +21,7 @@ ARRIVED = "抵達目的地"
 WORDS = {"left": "左轉", "right": "右轉", "slight left": "靠左", "slight right": "靠右", "sharp left": "向左急轉", "sharp right": "向右急轉", "uturn": "迴轉"}
 KINDS = {"arrive": ARRIVED, "on ramp": "進入匝道", "off ramp": "從出口離開", "roundabout": "進入圓環", "rotary": "進入圓環",
          "exit roundabout": "離開圓環", "exit rotary": "離開圓環", "merge": "匯入車道"}
+ONWARD = 1000.0  # m behind a turn into a street without a name, where the next name still tells which turn it is
 TURNS = 25.0  # degrees, less is no turn
 
 
@@ -49,6 +50,25 @@ def check_turns(steps):
     for m in said:
       if m.get("type") in TURN_KINDS and m.get("modifier") in SIDES and SIDES[m["modifier"]] != side:
         m["modifier"] = "straight"
+
+
+def name_turns(steps):
+  """What the banners say: the name of the street after the turn. Without one "往" and the next name, or "從" and the street that the car leaves"""
+  for i, step in enumerate(steps):
+    for banner in step["bannerInstructions"]:
+      primary = banner["primary"]
+      if primary.get("type") == "arrive":
+        primary["text"] = ARRIVED
+      elif primary.get("text", "").endswith("。"):
+        words, gone = KINDS.get(primary.get("type")) or WORDS.get(primary.get("modifier"), "直行"), 0.0
+        for later in steps[i + 1:]:
+          if later.get("name") and later["maneuver"].get("type") != "arrive" and gone <= ONWARD:
+            words = "往" + later["name"]
+            break
+          gone += later["distance"]
+        else:
+          words = "從" + step["name"] if step.get("name") else words
+        primary["text"] = words
 
 
 class OfflineRouter:
@@ -92,9 +112,5 @@ class OfflineRouter:
       raise ValueError("the map drives on the left")  # one without the country, seen with the first map
     for route in found:
       check_turns(route["legs"][0]["steps"])
-      for step in route["legs"][0]["steps"]:
-        for banner in step["bannerInstructions"]:
-          primary = banner["primary"]
-          if primary.get("type") == "arrive" or primary.get("text", "").endswith("。"):
-            primary["text"] = KINDS.get(primary.get("type")) or WORDS.get(primary.get("modifier"), "直行")
+      name_turns(route["legs"][0]["steps"])
     return found

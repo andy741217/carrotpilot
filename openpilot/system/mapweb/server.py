@@ -303,7 +303,8 @@ class Snapshot:
     nav = fresh("navInstruction")
     if nav is None:
       return None
-    return [round(nav.maneuverDistance), nav.maneuverType, nav.maneuverModifier, nav.maneuverPrimaryText, round(nav.distanceRemaining),
+    return [round(nav.maneuverDistance), nav.maneuverType, nav.maneuverModifier,
+            turn_text(nav.maneuverType, nav.maneuverModifier, nav.maneuverPrimaryText), round(nav.distanceRemaining),
             round(nav.timeRemaining)]
 
   def update(self, sm, now) -> bytes:
@@ -633,6 +634,26 @@ TBT_ANGLES = {"sharp right": 45, "right": 90, "slight right": 135, "straight": 1
 TBT_AGE = 3.0  # s, navd sends one a second
 
 
+TURN_WORDS = {"left": "左轉", "right": "右轉", "slight left": "靠左", "slight right": "靠右", "sharp left": "左急轉", "sharp right": "右急轉",
+              "uturn": "迴轉", "straight": "直行"}
+KIND_WORDS = {"on ramp": "上匝道", "off ramp": "下匝道", "roundabout": "進圓環", "rotary": "進圓環", "exit roundabout": "出圓環", "exit rotary": "出圓環",
+              "merge": "匯入"}
+
+
+def turn_text(kind, modifier, road) -> str:
+  """"中山路右轉". road: as in offline_route.name_turns, or only the name, as from Mapbox and Google"""
+  road, words = road.strip(), KIND_WORDS.get(kind) or TURN_WORDS.get(modifier, "")
+  if not words or kind == "arrive" or not road or any(w in road for w in ("轉", "靠左", "靠右", "直行", "匝道", "圓環")):
+    return road or words
+  if road.startswith("從"):
+    return road + words
+  if road.startswith("往"):
+    return words + road
+  if ":" in road or "," in road or kind in KIND_WORDS:  # a sign with several places
+    return f"{words}往{road}"
+  return (f"{road} 號公路" if road.isdigit() else road) + words
+
+
 def tbt_lines(kind, modifier, distance, road) -> list[str]:
   side = TBT_SIDES.get(modifier, 3)
   angle = 0
@@ -672,7 +693,8 @@ class Guide:
         return {"active": False, "lines": ["S\t2"]}
       return {"active": True, "type": nav.maneuverType, "modifier": nav.maneuverModifier, "distance": round(nav.maneuverDistance),
               "road": nav.maneuverPrimaryText, "remaining": round(nav.distanceRemaining), "seconds": round(nav.timeRemaining),
-              "lines": tbt_lines(nav.maneuverType, nav.maneuverModifier, nav.maneuverDistance, nav.maneuverPrimaryText)}
+              "lines": tbt_lines(nav.maneuverType, nav.maneuverModifier, nav.maneuverDistance,
+                                 turn_text(nav.maneuverType, nav.maneuverModifier, nav.maneuverPrimaryText))}
 
 
 def make_handler(feed, trip, recogniser=None, guide=None):

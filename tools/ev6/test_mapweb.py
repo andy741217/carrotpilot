@@ -374,7 +374,7 @@ class TestServer(unittest.TestCase):
   def test_next_turn_for_the_head_unit(self):
     self.assertEqual(self.get("/nav.txt").read(), b"S\t2\n")
     self.nav.seen["navInstruction"] = True
-    self.assertEqual(self.get("/nav.txt").read().decode(), "S\t1\nT\t1\t4\t0\t0\t中正路 二段\nD\t100\t0\t100000\t1\n")
+    self.assertEqual(self.get("/nav.txt").read().decode(), "S\t1\nT\t1\t4\t0\t0\t中正路 二段左轉\nD\t100\t0\t100000\t1\n")
     nav = json.loads(self.get("/nav").read())
     self.assertEqual((nav["active"], nav["type"], nav["modifier"], nav["distance"], nav["remaining"]), (True, "turn", "left", 100, 5200))
     self.nav.logMonoTime["navInstruction"] = 6.5e9
@@ -383,6 +383,13 @@ class TestServer(unittest.TestCase):
     self.assertFalse(json.loads(self.get("/nav").read())["active"])
     self.assertEqual(self.get("/nav", "example.com").status, 403)
     self.assertEqual(self.made, 0)
+
+  def test_what_the_turn_says(self):
+    for kind, modifier, road, expected in (("turn", "right", "中山路", "中山路右轉"), ("turn", "left", "從台江大道一段", "從台江大道一段左轉"), ("turn", "right", "往和順路", "右轉往和順路"),
+                                           ("turn", "right", "6: 國姓, 草屯", "右轉往6: 國姓, 草屯"), ("turn", "right", "17", "17 號公路右轉"), ("turn", "right", "右轉", "右轉"),
+                                           ("turn", "right", "", "右轉"), ("off ramp", "slight right", "新店交流道", "下匝道往新店交流道"), ("arrive", "left", "抵達目的地", "抵達目的地"),
+                                           ("rotary", "right", "民生路一段", "進圓環往民生路一段"), ("", "", "左營路", "左營路"), ("turn", "uturn", "中山路", "中山路迴轉")):
+      self.assertEqual(server.turn_text(kind, modifier, road), expected)
 
   def test_google_maps_of_the_phone(self):
     file = Path(self.enterContext(tempfile.TemporaryDirectory())) / "guide.json"
