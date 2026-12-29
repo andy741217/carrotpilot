@@ -85,7 +85,7 @@ final class GuideSender {
                 .put("age", (System.nanoTime() - start) / 1e9);
             int mode = post(host, body.toString());
             synchronized (lock) { if (number == id) told = true; }
-            status = now.isEmpty() ? "導航結束" : "C4 有收到（" + (mode == 0 ? "但 C4 的設定還是「關」" : mode == 1 ? "只顯示" : "打燈＋減速") + "）";
+            status = now.isEmpty() ? "導航結束" : "C4 有收到（" + (mode == 0 ? "但 C4 的設定還是「關」" : mode == 1 ? "只顯示" : mode == 2 ? "打燈＋減速" : "打燈＋減速＋轉彎") + "）";
         } catch (IOException e) {
             status = "傳不過去：" + e.getMessage();
             host = null;
