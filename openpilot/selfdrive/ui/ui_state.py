@@ -78,6 +78,7 @@ class UIState(UIStateSP):
         "gpsLocation",
         "navInstruction",
         "carOutput",
+        "cameraOdometry",
         "carControl",
         "vehicleParameters",
         "testJoystick",

@@ -19,9 +19,9 @@ MODEL = FOLDER / "big_driving_parallax_tinygrad.pkl"
 SPARE = 2 * 1024 ** 3  # bytes that stay free for the drives
 CHUNK = 1024 * 1024
 # for the picture of the street on the C4's screen (reality/README.md), only when its switch is on: name, SHA-256, size. The weights last: with them it starts
-REALITY = FOLDER / "reality_a68a5ccd85a16b8f"  # each version has its own place: the one of before does not fit the new code
-REALITY_FILES = (("programs_a68a5ccd85a16b8f.pkl.zst", "05e6b657384abc45b3b8046f3feed88da5fdd466bfd361c3392abb0eb114c9b5", 38280569),
-                 ("view.npz", "17a5be319b0f7f17948a5b42817111a3b84824b77dfce60258f092809d9fd1e5", 14169073))
+REALITY = FOLDER / "reality_3b989fece30d5def"  # each version has its own place: the one of before does not fit the new code
+REALITY_FILES = (("programs_3b989fece30d5def.pkl.zst", "fd5f31dd5780cf86dc749a8f0de823f6a05eac6807314d6be490a2ad28ca220c", 38200805),
+                 ("view.npz", "8eb6c1e4c25e33b47097a0b9e2d600594781fdd88fd3eb8936295e9e68a3148e", 14171571))
 RETRY = 60.0  # s
 
 
