@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Follows a route. The phone page (system/mapweb) puts the route that the driver chose into NavDestination, together with how much
-openpilot does with it. With only a destination, and after leaving the route, the way comes from Mapbox."""
+openpilot does with it. With only a destination, and after leaving the route, the way comes from Mapbox. Without either, the next maneuver
+can come from Google Maps on the phone, see google_guide.py."""
+import time
+
 import numpy as np
 import requests
 
@@ -9,9 +12,10 @@ from openpilot.common.api import API_HOST, Api
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.navigation import google_guide
 from openpilot.selfdrive.navigation.course import CarCourse
 from openpilot.selfdrive.navigation.helpers import latest_gps_source, mapbox_token
-from openpilot.selfdrive.navigation.route import ASSIST, along_path, corner_angle, goes_along, local_meters
+from openpilot.selfdrive.navigation.route import ASSIST, SHOW, SLOW, along_path, corner_angle, goes_along, local_meters
 
 REROUTE_DISTANCE = 25
 LEFT_DISTANCE = 15  # model_map.OFF_ROUTE_M: from here on the model has no route
@@ -65,6 +69,7 @@ class RouteEngine:
 
     self.chosen = None  # the NavDestination whose own route is in use
     self.assist = 0
+    self.google = google_guide.GoogleGuide()
     self.mapbox_token = mapbox_token()
     self.api = Api(self.params.get("DongleId")) if self.mapbox_token is None else None
     self.mapbox_host = "https://api.mapbox.com" if self.mapbox_token is not None else API_HOST.rstrip('/') + '/v1/nav'
@@ -172,7 +177,7 @@ class RouteEngine:
     msg = messaging.new_message('navInstruction', valid=True)
 
     if self.step_idx is None:
-      msg.valid = False
+      msg.valid = self.google_instruction(msg.navInstruction)
       self.pm.send('navInstruction', msg)
       return
 
@@ -215,6 +220,28 @@ class RouteEngine:
         if np.linalg.norm(local_meters(self.last_position, self.nav_destination)) > REROUTE_DISTANCE:
           self.params.remove("NavDestination")
           self.clear_route()
+
+  def google_mode(self) -> int:
+    try:
+      return int(self.params.get(google_guide.PARAM) or 0)
+    except Exception:  # params library from before the setting existed
+      return google_guide.OFF
+
+  def google_instruction(self, instruction) -> bool:
+    """The next maneuver of Google Maps, only while the driver has not chosen a route on the C4's own map"""
+    mode = self.google_mode() if self.params.get("NavDestination") is None else google_guide.OFF
+    guide = self.google.update(time.monotonic(), self.sm['carState'].vEgo) if mode != google_guide.OFF else None
+    if guide is None:
+      self.google.forget()
+      return False
+    instruction.maneuverPrimaryText = guide['road']
+    instruction.maneuverType, instruction.maneuverModifier = guide['type'], guide['modifier']
+    instruction.maneuverDistance = guide['distance'] or 0.
+    instruction.showFull = True
+    assist = SLOW if mode == google_guide.SLOW and guide['distance'] is not None and guide['type'] else SHOW
+    if assist:
+      instruction.allManeuvers = [{'distance': instruction.maneuverDistance, 'type': ASSIST[assist], 'modifier': ''}]
+    return True
 
   def next_corner(self) -> str:
     if self.step_idx + 1 >= len(self.route):

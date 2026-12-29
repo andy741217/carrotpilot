@@ -99,6 +99,13 @@ def route_map(started: bool, params: Params, CP: car.CarParams) -> bool:
 def route(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and (params.get_bool("NavigationEnabled") or os.path.exists(params.get_param_path("NavDestination")))
 
+def guidance(started: bool, params: Params, CP: car.CarParams) -> bool:
+  # also without a route, for what Google Maps on the phone says
+  try:
+    return route(started, params, CP) or (started and int(params.get("Ev6GoogleGuide") or 0) > 0)
+  except Exception:  # params library from before the setting existed
+    return False
+
 def only_offroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return not started
 
@@ -173,7 +180,7 @@ procs = [
   PythonProcess("timed", "openpilot.system.timed", always_run, enabled=not PC),
 
   PythonProcess("modeld", "openpilot.selfdrive.modeld.modeld", and_(only_onroad, is_stock_model)),
-  PythonProcess("navd", "openpilot.selfdrive.navigation.navd", route),
+  PythonProcess("navd", "openpilot.selfdrive.navigation.navd", guidance),
   PythonProcess("mapsd", "openpilot.selfdrive.navigation.mapsd", route_map),
   PythonProcess("realityviewd", "openpilot.selfdrive.modeld.parallax.reality.realityviewd", reality_view),
   PythonProcess("parallax_download", "openpilot.selfdrive.modeld.parallax.download", parallax_download),

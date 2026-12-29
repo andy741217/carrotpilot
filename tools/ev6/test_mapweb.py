@@ -384,6 +384,23 @@ class TestServer(unittest.TestCase):
     self.assertEqual(self.get("/nav", "example.com").status, 403)
     self.assertEqual(self.made, 0)
 
+  def test_google_maps_of_the_phone(self):
+    file = Path(self.enterContext(tempfile.TemporaryDirectory())) / "guide.json"
+    self.enterContext(mock.patch.object(server.google_guide, "FILE", file))
+    good = {"id": 1798518254418, "title": "50 公尺 · 向左轉進入測試路", "age": 0.2}
+    self.params["Ev6GoogleGuide"] = 2
+    answer = self.post("/google", good, Origin="http://192.168.1.108:8099")  # no Mapbox token needed
+    self.assertEqual((answer.status, json.loads(answer.read())), (200, {"mode": 2}))
+    self.assertEqual(json.loads(file.read_text())["title"], good["title"])
+    file.unlink()
+    for headers in ({"Origin": "http://example.com"}, {"Content-Type": "text/plain"}, {"Host": "example.com"}):
+      self.assertEqual(self.post("/google", good, **headers).status, 403)
+    for bad in ({}, [], good | {"title": 5}, good | {"title": "x" * 301}, good | {"id": "1"}, good | {"id": True}, good | {"age": -1}, good | {"age": None}):
+      self.assertEqual(self.post("/google", bad).status, 400, bad)
+    self.assertEqual(self.post("/google", b"x" * 5000).status, 400)
+    self.assertFalse(file.exists())
+    self.assertEqual(self.get("/google").status, 404)
+
   def test_kinds_of_turns(self):
     for kind, modifier, expected in (("turn", "right", "2 4 0"), ("turn", "slight left", "1 3 0"), ("end of road", "sharp right", "2 5 0"),
                                      ("continue", "uturn", "1 6 0"), ("continue", "straight", "3 14 0"), ("new name", "slight right", "3 14 0"),

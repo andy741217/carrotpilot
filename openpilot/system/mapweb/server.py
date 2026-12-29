@@ -31,6 +31,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from openpilot.selfdrive.car.moving import STEER_TO_CURVE, turn_rate
+from openpilot.selfdrive.navigation import google_guide
 from openpilot.system.mapweb.stock_camera import StockCamera
 from openpilot.system.mapweb.vehicle_types import Recogniser
 
@@ -572,6 +573,12 @@ class Trip:
     trip = self.params.get("NavDestination")
     return None if not trip else {"name": trip.get("name", ""), "assist": trip.get("assist", 0)}
 
+  def google_mode(self) -> int:
+    try:
+      return int(self.params.get(google_guide.PARAM) or 0)
+    except Exception:  # params library from before the setting existed
+      return google_guide.OFF
+
   def handle(self, path, data) -> dict | None:
     if path == "/route":
       self.params.put("NavDestination", clean_route(data), block=True)
@@ -720,9 +727,29 @@ def make_handler(feed, trip, recogniser=None, guide=None):
         return
       self._reply(200, "application/json", b"{}")
 
+    def _google(self):
+      """The next turn of Google Maps, from our phone app. A web site cannot send this type without asking first, which is never answered"""
+      host = self.headers.get("Host")
+      if not local_host(host) or self.headers.get("Origin") not in (None, f"http://{host}") or self.headers.get("Content-Type") != "application/json":
+        self._reply(403, "text/plain")
+        return
+      try:
+        size = int(self.headers.get("Content-Length") or 0)
+        if not 0 < size <= 4000:
+          raise ValueError("size")
+        google_guide.keep(json.loads(self.rfile.read(size)), time.monotonic())
+        mode = trip.google_mode()
+      except (ValueError, KeyError, TypeError, AttributeError, OSError):
+        self._reply(400, "text/plain")
+        return
+      self._reply(200, "application/json", dumps({"mode": mode}))
+
     def do_POST(self):
       if self.path == "/othercar":
         self._keep_car()
+        return
+      if self.path == "/google":
+        self._google()
         return
       # JSON from our own page only: another web site can neither set this type nor hide where it comes from
       host, origin = self.headers.get("Host"), self.headers.get("Origin")

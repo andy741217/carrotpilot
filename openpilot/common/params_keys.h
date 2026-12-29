@@ -320,6 +320,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"Ev6CurveSlowdown", {PERSISTENT | BACKUP, BOOL, "0"}},  // brake gently in a curve when the steering torque is at 330
     {"Ev6CityDelay", {PERSISTENT | BACKUP, BOOL, "0"}},  // in town the wheel follows the model more closely
     {"Ev6NavSignal", {PERSISTENT | BACKUP, BOOL, "1"}},  // turn signals for the turns of a route
+    {"Ev6GoogleGuide", {PERSISTENT | BACKUP, INT, "0"}},  // turns of Google Maps on the phone: 0 off, 1 show, 2 also signal and slow down
     {"Ev6NavSignalTest", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, INT, "0"}},  // in P: 1 left, 2 right
     {"Ev6NavSignalStatus", {CLEAR_ON_MANAGER_START, STRING}},
     {"Ev6PhoneSignal", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, JSON}},  // turn signal buttons of the phone page
