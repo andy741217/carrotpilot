@@ -3,6 +3,9 @@
     xmlns:tools="http://schemas.android.com/tools">
     <uses-feature android:name="android.hardware.type.automotive" android:required="false"/>
 
+    <!-- 導航通知的圖示放在 Google Maps 裡，看得到它才讀得到 -->
+    <queries><package android:name="com.google.android.apps.maps"/></queries>
+
     <!-- Android Auto 的停車類目前只列出「遊戲」類的 App，不標就不會出現在車機上。只供側載。 -->
     <application android:appCategory="game" android:isGame="true">
         <!-- 整個取代 main 裡的宣告：CAR_LAUNCHER 要和 LAUNCHER 在同一個 intent-filter -->

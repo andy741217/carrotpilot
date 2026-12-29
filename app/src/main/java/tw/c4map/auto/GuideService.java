@@ -36,7 +36,7 @@ import java.util.Map;
 
 /**
  * 測試版：看 Google Maps 導航通知裡有什麼，之後才知道怎麼變成「左轉、200 公尺」給 C4。
- * 只看 Google Maps，其他 App 的通知不讀內容也不存。紀錄只放在記憶體，按「存成檔案」才會寫到下載資料夾，不會自動傳出去。
+ * 只看 Google Maps 導航中的通知，其他的不讀內容也不存。紀錄只放在記憶體，按「存成檔案」才會寫到下載資料夾，不會自動傳出去。
  */
 public final class GuideService extends NotificationListenerService {
     static final String MAPS = "com.google.android.apps.maps";
@@ -76,18 +76,26 @@ public final class GuideService extends NotificationListenerService {
 
     @Override public void onNotificationPosted(StatusBarNotification posted) {
         if (posted == null || !MAPS.equals(posted.getPackageName())) return;
+        Notification note = posted.getNotification();
+        if (!guiding(note)) return;
         try {
-            keep(posted.getNotification());
+            keep(note);
         } catch (JSONException | RuntimeException e) {
             synchronized (LOCK) { last = "讀不懂：" + e; }
         }
     }
 
     @Override public void onNotificationRemoved(StatusBarNotification gone) {
-        if (gone == null || !MAPS.equals(gone.getPackageName())) return;
+        if (gone == null || !MAPS.equals(gone.getPackageName()) || !guiding(gone.getNotification())) return;
         synchronized (LOCK) {
             try { add(new JSONObject().put("removed", true)); } catch (JSONException e) { /* 不會發生 */ }
         }
+    }
+
+    /** 導航中的通知一直掛著。旅程回顧、帳號之類的一般通知不看。 */
+    private static boolean guiding(Notification note) {
+        return note != null && ((note.flags & (Notification.FLAG_ONGOING_EVENT | Notification.FLAG_FOREGROUND_SERVICE)) != 0
+            || Notification.CATEGORY_NAVIGATION.equals(note.category));
     }
 
     private void keep(Notification note) throws JSONException {
@@ -139,7 +147,10 @@ public final class GuideService extends NotificationListenerService {
     private void picture(JSONObject out, String name, Icon icon) throws JSONException {
         if (icon == null) return;
         Drawable drawable = icon.loadDrawable(this);
-        if (drawable == null) return;
+        if (drawable == null) {
+            out.put(name, "讀不到，類型 " + (Build.VERSION.SDK_INT >= 28 ? icon.getType() : 0));
+            return;
+        }
         Bitmap bitmap = Bitmap.createBitmap(ICON, ICON, Bitmap.Config.ARGB_8888);
         drawable.setBounds(0, 0, ICON, ICON);
         drawable.draw(new Canvas(bitmap));
