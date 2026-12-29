@@ -313,6 +313,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"Ev6CurveSlowdown", {PERSISTENT | BACKUP, BOOL, "0"}},  // brake gently in a curve when the steering torque is at 330
     {"Ev6CityDelay", {PERSISTENT | BACKUP, BOOL, "0"}},  // in town the wheel follows the model more closely
     {"Ev6NavSignal", {PERSISTENT | BACKUP, BOOL, "1"}},  // turn signals for the turns of a route
+    {"Ev6OvertakeHint", {PERSISTENT | BACKUP, BOOL, "0"}},  // tells when the car ahead is slow and the left lane looks free, nothing else
     {"Ev6GoogleGuide", {PERSISTENT | BACKUP, INT, "0"}},  // turns of Google Maps on the phone: 0 off, 1 show, 2 also signal and slow down, 3 also turn
     {"Ev6OfflineRoute", {PERSISTENT | BACKUP, BOOL, "0"}},  // routes from the map on the device instead of Mapbox, see offline_map.py
     {"Ev6NavSignalTest", {CLEAR_ON_MANAGER_START | CLEAR_ON_ONROAD_TRANSITION, INT, "0"}},  // in P: 1 left, 2 right

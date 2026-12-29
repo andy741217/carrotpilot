@@ -332,6 +332,8 @@ class Snapshot:
     state = fresh("selfdriveState")
     out["engaged"] = bool(state is not None and state.enabled)
     out["alert"] = [state.alertText1, state.alertText2] if state is not None and str(state.alertStatus) != "normal" else None
+    if out["alert"] and str(getattr(state, "alertType", "")).startswith("overtakeLeft"):
+      out["alert"] = ["左側可超車", "前車比較慢，請自己再確認後方"]
     out["blind"] = [int(cs.leftBlindspot), int(cs.rightBlindspot)]
 
     # Our own nose points where the front wheels go, not while standing with the wheel turned
@@ -369,7 +371,7 @@ class Snapshot:
     points = []
     if radar is not None:
       both = {(str(p.radarSource), p.trackId): p for group in (radar.points, radar.displayPoints) for p in group}
-      points = [p for p in both.values() if math.isfinite(p.dRel) and math.isfinite(p.yRel)]
+      points = [p for p in both.values() if math.isfinite(p.dRel) and math.isfinite(p.yRel) and p.dRel > -60.0]
     leads, rs = [], fresh("radarState")
     if rs is not None:
       leads = [(lead.dRel, lead.yRel) for lead in (rs.leadOne, rs.leadTwo) if lead.present and (lead.radar or lead.modelProb > 0.5)]

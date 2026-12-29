@@ -1,0 +1,115 @@
+"""The hint for overtaking: when it comes, and all that has to stop it."""
+import unittest
+from types import SimpleNamespace as Obj
+from unittest import mock
+
+from openpilot.cereal import custom, messaging
+from openpilot.sunnypilot.selfdrive.controls.lib import overtake_hint as oh
+
+KPH = 1 / 3.6
+LEFT = custom.OnroadEventSP.EventName.overtakeLeft
+
+
+def point(d, y, faster=0.0, source="corner430", number=2150):
+  return Obj(trackId=number, dRel=d, yRel=y, vRel=faster * KPH, measured=True, radarSource=source)
+
+
+RAIL = point(-20.0, 7.0, -100.0)  # the guard rail, always there
+
+
+class Drive:
+  def __init__(self, speed=90, set_speed=110, lead=90, gap=40.0, points=(), **car):
+    self.CS = Obj(**({"vEgo": speed * KPH, "vCruise": set_speed, "leftBlinker": False, "rightBlinker": False, "brakePressed": False,
+                      "leftBlindspot": False, "steeringAngleDeg": 0.0} | car))
+    self.lead = Obj(present=True, dRel=gap, vLead=lead * KPH)
+    self.model = Obj(laneLines=[Obj(y=[y]) for y in (-5.2, -1.7, 1.7, 5.2)], laneLineProbs=[0.8] * 4, roadEdges=[Obj(y=[-6.5]), Obj(y=[6.5])],
+                     roadEdgeStds=[0.2, 0.2])
+    self.active, self.points, self.radar, self.t, self.heard = True, points, True, 0.0, []
+    with mock.patch.object(oh, "Params"):
+      self.hint = oh.OvertakeHint(Obj(carFingerprint="KIA_EV6"))
+    self.hint.receive = self.receive
+
+  def receive(self):
+    if self.radar:
+      self.hint.take(Obj(errors=Obj(canError=False, radarFault=False), displayPoints=[*self.points, RAIL]), self.t)
+
+  def go(self, seconds):
+    sm = {"carState": self.CS, "radarState": Obj(leadOne=self.lead), "modelV2": self.model, "carControl": Obj(latActive=self.active)}
+    for _ in range(round(seconds * 20)):
+      self.t += 0.05
+      self.hint.update(sm, Obj(add=lambda name: self.heard.append((round(self.t, 1), name))), self.t)
+    return len(self.heard)
+
+
+class TestHint(unittest.TestCase):
+  def test_after_five_seconds_and_not_all_the_time(self):
+    drive = Drive()
+    self.assertEqual(drive.go(4.9), 0)
+    self.assertEqual(drive.go(24), 1)
+    self.assertEqual(drive.heard[0][1], LEFT)
+    self.assertEqual(drive.go(10), 2)
+
+  def test_only_behind_a_slow_car(self):
+    for drive in (Drive(lead=100), Drive(set_speed=75, speed=72, lead=66), Drive(speed=60, lead=60), Drive(gap=120.0), Drive(leftBlinker=True),
+                  Drive(brakePressed=True), Drive(set_speed=255)):  # 9 %, 12 % but only 9 km/h, slow road, far ahead
+      self.assertEqual(drive.go(20), 0)
+    drive = Drive()
+    drive.active = False
+    self.assertEqual(drive.go(20), 0)
+
+  def test_the_left_lane(self):
+    for y, probs, edge, width in ((-3.0, [0.8] * 4, 0.2, -5.2), (-6.5, [0.1, 0.8, 0.8, 0.8], 0.9, -5.2), (-6.5, [0.8] * 4, 0.2, -3.6)):
+      drive = Drive()
+      drive.model.roadEdges[0].y, drive.model.laneLineProbs, drive.model.roadEdgeStds[0], drive.model.laneLines[0].y = [y], probs, edge, [width]
+      self.assertEqual(drive.go(20), 0)
+
+  def test_cars_behind(self):
+    #      m behind, m left, km/h faster: hint?
+    for d, y, faster, hint in ((-40, 3.3, -5, 0), (-59, 3.3, 0, 0), (-65, 3.3, 0, 1), (-80, 3.3, 20, 1), (-80, 3.3, 30, 0), (-100, 3.3, 30, 1),
+                               (-100, 3.3, 40, 0), (-80, 6.5, 40, 0), (-40, 0.0, 0, 1), (-40, -3.3, 30, 1), (-5, 3.3, 0, 0), (-30, 3.3, -90, 1)):
+      with self.subTest(d=d, y=y, faster=faster):
+        self.assertEqual(Drive(points=[point(d, y, faster)]).go(8), hint)
+    self.assertEqual(Drive(leftBlindspot=True).go(8), 0)
+
+  def test_cars_ahead(self):
+    for d, slower, hint in ((5, 0, 0), (40, 0, 0), (40, 15, 1), (90, 0, 1), (40, -90, 1)):  # beside, as slow as the one ahead, faster, far, a sign
+      with self.subTest(d=d, slower=slower):
+        self.assertEqual(Drive(points=[point(d, 3.3, slower, "frontRadar", 7)]).go(8), hint)
+
+  def test_a_bend(self):
+    self.assertEqual(Drive(steeringAngleDeg=8.0).go(20), 0)
+    # 2 degrees to the left: 70 m behind us our lanes are 1.8 m further left
+    self.assertEqual(Drive(steeringAngleDeg=2.0, points=[point(-70, 5.6, 40)]).go(8), 0)
+
+  def test_no_radar_is_not_an_empty_road(self):
+    drive = Drive()
+    drive.radar = False
+    self.assertEqual(drive.go(20), 0)
+    drive = Drive()
+    with mock.patch.object(__import__(__name__), "RAIL", point(40, 0, 0, "frontRadar", 3)):  # nothing from the corner radars
+      self.assertEqual(drive.go(20), 0)
+
+  def test_an_error_does_not_stop_the_planner(self):
+    drive = Drive()
+    drive.model = None
+    with mock.patch.object(oh.cloudlog, "exception"):
+      self.assertEqual(drive.go(20), 0)
+    self.assertFalse(drive.hint.supported)
+
+  def test_real_messages(self):
+    msg = messaging.new_message("radarTracks")
+    points = msg.radarTracks.init("displayPoints", 1)
+    points[0].trackId, points[0].radarSource, points[0].dRel, points[0].yRel, points[0].vRel, points[0].measured = 2100, "corner430", -80, 3.3, 10, True
+    drive = Drive()
+    drive.hint.take(msg.as_reader().radarTracks, 5.0)
+    self.assertEqual(drive.hint.corner_t, 5.0)
+    self.assertFalse(oh.left_free(drive.hint.points, 25.0, 22.0, 0.0))
+
+  def test_the_alert(self):
+    from openpilot.sunnypilot.selfdrive.selfdrived.events import EVENTS_SP
+    alert, = EVENTS_SP[LEFT].values()
+    self.assertEqual(alert.alert_text_1, "Left Lane Clear")
+
+
+if __name__ == "__main__":
+  unittest.main()

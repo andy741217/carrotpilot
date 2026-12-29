@@ -25,7 +25,7 @@ class RadarPages:
 def radar_rows(radar):
   # The two lists often contain identical objects. Track IDs are local to a source.
   points = {(str(p.radarSource), p.trackId): p for group in (radar.points, getattr(radar, "displayPoints", ())) for p in group}
-  return [p for p in points.values() if math.isfinite(p.dRel) and math.isfinite(p.yRel)]
+  return [p for p in points.values() if math.isfinite(p.dRel) and math.isfinite(p.yRel) and p.dRel > -60.0]
 
 
 def lead_source(lead):

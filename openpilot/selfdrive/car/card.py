@@ -284,7 +284,7 @@ class Car:
           movers.update([((str(p.radarSource), int(p.trackId)), ground_speed(p.vRel, p.yRel, CS.vEgo, turn)) for p in RD.displayPoints
                          if str(p.radarSource).startswith("corner")], CS.vEgo, now)
           # Only the next lane, and nobody who comes towards us
-          beside_smoother.update(tuple(p for p in RD.displayPoints if str(p.radarSource) == "corner430" and abs(p.yRel) < 4.8 and
+          beside_smoother.update(tuple(p for p in RD.displayPoints if str(p.radarSource) == "corner430" and abs(p.yRel) < 4.8 and p.dRel > -60.0 and
                                        ground_speed(p.vRel, p.yRel, CS.vEgo, turn) > -MOVING), now)
           self.ev6_other_radar_points = tuple(
             p for p in RD.points if str(p.radarSource) not in ("corner180", "corner235", "corner430"))
