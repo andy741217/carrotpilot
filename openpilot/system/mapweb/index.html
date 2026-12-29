@@ -515,7 +515,7 @@ function guide(m){
   em.hidden=!(blindfold||trip.assist===2&&turns&&d<200||near);em.textContent=blindfold?"模型現在看不到路線，請自己開":near?"要停請打右方向燈，自己靠邊":turns&&m.signal&&side.includes(m.signal)?`已自動打${hand}燈，會自己轉，請扶方向盤`:m.sees?`模型會照路線轉，請打${hand}方向燈`:`要轉請打${hand}方向燈`;
   const eta=new Date(Date.now()+time*1000);
   $("trip").querySelector("b").textContent=long(time);
-  $("trip").querySelector("span").textContent=`${far(left)}　${eta.getHours()}:${String(eta.getMinutes()).padStart(2,"0")} 到`;
+  $("trip").querySelector("span").textContent=`${trip.offline?"離線路線　":""}${far(left)}　${eta.getHours()}:${String(eta.getMinutes()).padStart(2,"0")} 到`;
 }
 $("mode").onclick=async()=>{const next=(trip.assist+1)%3;try{setTrip((await post("/assist",{assist:next})).trip)}catch(e){}};
 $("stop").onclick=async()=>{try{setTrip((await post("/stop",{})).trip)}catch(e){}};
@@ -620,7 +620,7 @@ function showRoutes(){
 async function begin(){
   const{routes,on,name,lon,lat,keep}=plan,steps=routes[on].legs[0].steps.map(s=>({distance:s.distance,duration:s.duration,geometry:{coordinates:s.geometry.coordinates},bannerInstructions:s.bannerInstructions||[],maneuver:{type:s.maneuver.type,modifier:s.maneuver.modifier||""}}));
   try{
-    const t=(await post("/route",{name,longitude:lon,latitude:lat,assist:mode,steps})).trip;
+    const t=(await post("/route",{name,longitude:lon,latitude:lat,assist:mode,steps,offline:!!plan.offline})).trip;
     // Only places that the driver gave: Mapbox lets nobody keep what its search finds
     if(keep)try{localStorage.setItem("places",JSON.stringify([{name,lon,lat},...saved().filter(p=>Math.hypot(p.lon-lon,p.lat-lat)>1e-4)].slice(0,8)))}catch(e){}
     route=routes[on].geometry.coordinates;trip=t;closePlan();

@@ -352,8 +352,8 @@ function tour(m){
   const n=trip&&m.nav,on=!!token&&m.live;$("go").hidden=!on;if(!on||!trip)$("trip").hidden=true;$("go").className=trip?"":"new";
   if(!trip){$("go").textContent="導航";return}
   const eta=n&&new Date(Date.now()+n[5]*1000),at=n&&`${eta.getHours()}:${String(eta.getMinutes()).padStart(2,"0")} 到`;
-  $("go").textContent=n?`${long(n[5])}・${at}`:"等待路線";
-  const[name,rest]=$("trip").children;name.textContent=trip.name;rest.textContent=n?`${far(n[4])}・${long(n[5])}・${at}`:"C4 正在對準位置";
+  $("go").textContent=n?`${trip.offline?"離線・":""}${long(n[5])}・${at}`:"等待路線";
+  const[name,rest]=$("trip").children;name.textContent=trip.name;rest.textContent=n?`${trip.offline?"離線路線・":""}${far(n[4])}・${long(n[5])}・${at}`:"C4 正在對準位置";
   [...$("seg").children].forEach((b,i)=>{b.className=i===trip.assist?"on":""});
 }
 async function change(path,data){

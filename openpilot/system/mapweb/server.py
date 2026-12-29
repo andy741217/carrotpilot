@@ -121,7 +121,7 @@ def clean_route(data) -> dict:
                   "bannerInstructions": banners, "maneuver": {key: text((step.get("maneuver") or {}).get(key), 40) for key in ("type", "modifier")}})
   if not steps:
     raise ValueError("empty route")
-  return {"id": time.monotonic_ns(), "name": text(data.get("name"), 80), "assist": clean_assist(data), "steps": steps,
+  return {"id": time.monotonic_ns(), "name": text(data.get("name"), 80), "assist": clean_assist(data), "steps": steps, "offline": data.get("offline") is True,
           "longitude": number(data["longitude"], -180, 180), "latitude": number(data["latitude"], -90, 90)}
 
 
@@ -572,7 +572,7 @@ class Trip:
 
   def show(self) -> dict | None:
     trip = self.params.get("NavDestination")
-    return None if not trip else {"name": trip.get("name", ""), "assist": trip.get("assist", 0)}
+    return None if not trip else {"name": trip.get("name", ""), "assist": trip.get("assist", 0), "offline": trip.get("offline", False)}
 
   def google_mode(self) -> int:
     try:

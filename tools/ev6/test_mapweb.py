@@ -524,7 +524,7 @@ class TestServer(unittest.TestCase):
   def test_route(self):
     self.token.write_text("pk." + "a" * 40)
     answer = json.loads(self.post("/route", a_route()).read())
-    self.assertEqual(answer, {"trip": {"name": "家", "assist": 1}})
+    self.assertEqual(answer, {"trip": {"name": "家", "assist": 1, "offline": False}})
     self.assertEqual(json.loads(self.get("/config").read())["trip"], answer["trip"])
     saved = self.params["NavDestination"]
     self.assertEqual(sorted(saved["steps"][0]), ["bannerInstructions", "distance", "duration", "geometry", "maneuver"])

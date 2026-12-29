@@ -17,6 +17,10 @@ PARAM = "Ev6OfflineRoute"
 ENGINE, TILES, MANIFEST = "engine", "taiwan-tiles.tar", "manifest.json"
 HEADING_TOLERANCE = 60  # degrees, a street in the direction of the car
 ARRIVED = "抵達目的地"
+# Where a street has no name Valhalla writes a sentence, in simplified Chinese
+WORDS = {"left": "左轉", "right": "右轉", "slight left": "靠左", "slight right": "靠右", "sharp left": "向左急轉", "sharp right": "向右急轉", "uturn": "迴轉"}
+KINDS = {"arrive": ARRIVED, "on ramp": "進入匝道", "off ramp": "從出口離開", "roundabout": "進入圓環", "rotary": "進入圓環",
+         "exit roundabout": "離開圓環", "exit rotary": "離開圓環", "merge": "匯入車道"}
 TURNS = 25.0  # degrees, less is no turn
 
 
@@ -90,6 +94,7 @@ class OfflineRouter:
       check_turns(route["legs"][0]["steps"])
       for step in route["legs"][0]["steps"]:
         for banner in step["bannerInstructions"]:
-          if banner["primary"].get("type") == "arrive":
-            banner["primary"]["text"] = ARRIVED
+          primary = banner["primary"]
+          if primary.get("type") == "arrive" or primary.get("text", "").endswith("。"):
+            primary["text"] = KINDS.get(primary.get("type")) or WORDS.get(primary.get("modifier"), "直行")
     return found

@@ -72,6 +72,16 @@ class TestRouter(Folder):
     with self.assertRaises(ValueError):
       router.routes((120.0, 23.0), (120.1, 23.0))
 
+  def test_streets_without_a_name(self):
+    router = offline_route.OfflineRouter(self.root)
+    for kind, modifier, said, expected in (("turn", "right", "右转。", "右轉"), ("fork", "slight left", "在岔路口保持左侧。", "靠左"),
+                                           ("on ramp", "straight", "直行进入匝道。", "進入匝道"),
+                                           ("turn", "right", "中山路", "中山路"), ("continue", "straight", "继续前行。", "直行")):
+      answer = json.loads(json.dumps(ANSWER))
+      answer["routes"][0]["legs"][0]["steps"][1]["bannerInstructions"][0]["primary"] = {"text": said, "type": kind, "modifier": modifier}
+      router._open = lambda answer=answer: Obj(route=lambda question: json.dumps(answer))
+      self.assertEqual(router.routes((120.0, 23.0), (120.1, 23.0))[0]["legs"][0]["steps"][1]["bannerInstructions"][0]["primary"]["text"], expected)
+
   def test_navd(self):
     engine = navd.RouteEngine.__new__(navd.RouteEngine)
     engine.params, engine.last_position, engine.course = {offline_route.PARAM: True}, (120.0, 23.0), Obj(degrees=90.0)
