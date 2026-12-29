@@ -151,24 +151,6 @@ class TestAngleServo(unittest.TestCase):
         self.assertLess(peaks[2][0], 180)
         self.assertGreater(peaks[2][1], peaks[0][1] - 3)
 
-  def test_turn_ahead(self):
-    from opendbc.car.hyundai.values import CAR, HyundaiFlags
-    CP = mock.Mock(carFingerprint=CAR.KIA_EV6, flags=int(HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CANFD_LKA_STEER_MSG))
-
-    def make(on=(servo.CITY_PARAM, servo.AHEAD_PARAM), CP=CP):
-      return servo.TurnAhead(CP, 0.05, mock.Mock(get_bool=lambda key: key in on, get=lambda key: 2))
-    ahead = make()
-    self.assertEqual([ahead.update(False, 6) for _ in range(20)], [0] * 20)  # straight on nothing changes
-    rising = [ahead.update(True, 6) for _ in range(20)]
-    self.assertAlmostEqual(rising[-1], 0.2)
-    self.assertLess(np.abs(np.diff([0, *rising])).max(), 0.0201)
-    falling = [ahead.update(False, 6) for _ in range(20)]
-    self.assertAlmostEqual(falling[-1], 0.0)
-    self.assertLess(np.abs(np.diff(falling)).max(), 0.0201)
-    self.assertEqual([ahead.update(True, 20) for _ in range(20)][-1], 0)
-    for other in (make(on=(servo.CITY_PARAM,)), make(on=(servo.AHEAD_PARAM,)), make(on=()), make(CP=mock.Mock(carFingerprint=CAR.HYUNDAI_IONIQ_5, flags=0))):
-      self.assertEqual([other.update(True, 6) for _ in range(20)][-1], 0)
-
   def test_city_delay_is_for_the_harness_only(self):
     from opendbc.car.hyundai.values import CAR, HyundaiFlags
     harness = int(HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CANFD_LKA_STEER_MSG)

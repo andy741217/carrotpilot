@@ -260,12 +260,6 @@ sections:
     description: 時速約 43 以下，轉向延遲固定用 0.3 秒，方向盤再提早 0.1 秒，入彎和回正都更貼近模型。43 到 65 之間慢慢換回自動學習的延遲，高速不變。需要開啟角度伺服。熄火才能改，下次發動生效。
     enablement:
     - $ref: '#/macros/offroad'
-  - key: Ev6TurnAhead
-    widget: toggle
-    title: 打燈轉彎提早轉
-    description: 時速 40 以下打方向燈轉彎時，模型多看 0.2 秒，入彎和回正都提早約 0.2 秒。直線不變。需要同時開啟「市區轉向緊跟模型」。熄火才能改，下次發動生效。
-    enablement:
-    - $ref: '#/macros/offroad'
   - key: Ev6ServoLearning
     widget: multiple_button
     title: 自動學習 (Self-Learning)
