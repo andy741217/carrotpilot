@@ -5,6 +5,8 @@ import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.net.Uri;
+import android.net.wifi.WifiManager;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.Gravity;
@@ -24,7 +26,8 @@ import java.util.Locale;
 /** C4 的網頁加上「找 C4 → 開頁面 → 斷線重試」。所有裝置共用。 */
 @SuppressLint({"SetJavaScriptEnabled", "ViewConstructor"})
 final class MapPage extends FrameLayout {
-    private static final long RETRY = 3000;
+    private static final long RETRY = 3000, WATCH = 4000;
+    private static final double SILENT = 12000;  // 毫秒，頁面自己重連也救不回來，C4 可能換了位址
     /**
      * 調整 C4 的頁面：邊距避開瀏海和車機按鈕、照設定放大，
      * 「全螢幕」鈕在 App 裡用不到，自己的螢幕上改成「設定」，車機上藏起來。
@@ -54,6 +57,7 @@ final class MapPage extends FrameLayout {
     private String host;
     private boolean failed, closed;
     private int attempt;
+    private WifiManager.WifiLock wifi;
 
     /** car：開在車機上；owner：誰負責打開設定（沒有就給 null）。 */
     MapPage(Context context, boolean car, Host owner) {
@@ -77,6 +81,7 @@ final class MapPage extends FrameLayout {
         cover.addView(message);
         cover.addView(setup, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
         addView(cover, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+        stayAwake();
         connect();
     }
 
@@ -91,6 +96,32 @@ final class MapPage extends FrameLayout {
     @Override protected void onSizeChanged(int w, int h, int oldW, int oldH) {
         super.onSizeChanged(w, h, oldW, oldH);
         post(this::fit);
+    }
+
+    /** Wi-Fi 省電會讓資料晚好幾秒才到，看地圖時先關掉。沒有也能用。 */
+    private void stayAwake() {
+        try {
+            WifiManager manager = getContext().getApplicationContext().getSystemService(WifiManager.class);
+            if (manager == null) return;
+            wifi = manager.createWifiLock(Build.VERSION.SDK_INT >= 29 ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY : WifiManager.WIFI_MODE_FULL_HIGH_PERF, "c4map");
+            wifi.setReferenceCounted(false);
+            wifi.acquire();
+        } catch (RuntimeException e) {
+            wifi = null;
+        }
+    }
+
+    /** 頁面太久沒有收到資料就從頭找 C4。舊版的 C4 頁面沒有 c4age，那就不管。 */
+    private void watch() {
+        if (closed || web == null || failed) return;
+        int mine = attempt;
+        web.evaluateJavascript("window.c4age?window.c4age():0", said -> {
+            if (closed || mine != attempt) return;
+            double silent;
+            try { silent = Double.parseDouble(said); } catch (RuntimeException e) { silent = 0; }
+            if (silent > SILENT) connect();
+        });
+        main.postDelayed(this::watch, WATCH);
     }
 
     /** 從頭找一次 C4 再開頁面。 */
@@ -161,6 +192,7 @@ final class MapPage extends FrameLayout {
         closed = true;
         main.removeCallbacksAndMessages(null);
         dropWeb();
+        if (wifi != null && wifi.isHeld()) wifi.release();
     }
 
     private void dropWeb() {
@@ -191,6 +223,8 @@ final class MapPage extends FrameLayout {
             if (failed || closed) return;
             cover.setVisibility(GONE);
             fit();
+            main.removeCallbacksAndMessages(null);
+            main.postDelayed(MapPage.this::watch, WATCH);
         }
 
         /** 網頁程序被系統收掉時重開，不然整個 App 會跟著關。 */
