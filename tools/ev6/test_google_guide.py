@@ -131,14 +131,14 @@ class TestGoogleGuide(unittest.TestCase):
       drive.say(title)
       self.assertIsNone(route.requested_turn(drive.turn(drive.ask()), 5.0, False), title)
 
-  def corner(self, side, error, changes_at, mode=3, next_words="朝下一條路前進", turns=True):
+  def corner(self, side, error, changes_at, mode=3, next_words="朝下一條路前進", turns=True, speed=5.0):
     """20 Hz through a corner at 5 m/s with the signal, the model's request and the desire as in the car. error: m that Google is off.
     changes_at: m past the corner where Google goes on to the next one. Returns [(m past the corner, desire, lamp)]"""
     drive, wish, dh = Drive(self.folder, mode), nav_signal.TurnWish(), desire.DesireHelper()
-    signal = route_signal.RouteSignal.__new__(route_signal.RouteSignal)
-    signal.sock, signal.side, signal.lit, signal.time = None, None, "", 0.0
     self.enterContext(mock.patch.object(route_signal.messaging, "recv_one_or_none", return_value=None))
-    drive.v, past, said, out, instruction = 5.0, -130.0, None, [], None
+    self.enterContext(mock.patch.object(route_signal.messaging, "sub_sock", return_value=None))
+    signal = route_signal.RouteSignal()
+    drive.v, past, said, out, instruction = speed, -130.0, None, [], None
     names, since = {log.Desire.none: "none", log.Desire.turnLeft: "turnLeft", log.Desire.turnRight: "turnRight"}, 0.0
     words = "向左轉" if side == "left" else "向右轉"
     for step in range(1000):
@@ -180,6 +180,12 @@ class TestGoogleGuide(unittest.TestCase):
             self.assertLess(on[-1], 35, case)
             self.assertTrue(all(lamp == side for past, _, lamp in out if -80 < past < 10), case)
             self.assertFalse({wanted for _, wanted, _ in out} - {name, "none"}, case)
+
+  def test_a_faster_car_is_told_earlier(self):
+    for speed, low, high in ((5.0, -36, -24), (8.0, -46, -34), (9.7, -54, -39), (10.8, -56, -39)):  # 45 m at the most, and up to 1 s of rounding
+      on = [past for past, wanted, _ in self.corner("right", 0, 8, speed=speed) if wanted == "turnRight"]
+      self.assertTrue(low < on[0] < high, (speed, on[0]))
+    self.assertEqual({wanted for _, wanted, _ in self.corner("right", 0, 8, speed=11.5)}, {"none"})
 
   def test_only_the_turn_mode_turns(self):
     self.assertEqual({wanted for _, wanted, _ in self.corner("left", 0, 8, mode=2)}, {"none"})

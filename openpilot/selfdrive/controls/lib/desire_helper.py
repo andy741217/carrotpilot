@@ -11,7 +11,7 @@ TurnDirection = custom.ModelDataV2SP.TurnDirection
 # The same blinker means a turn in town and a lane change on faster roads. In between it is only a light, so that neither is taken for the other
 TURN_SPEED_MAX = 40 * CV.KPH_TO_MS
 LANE_CHANGE_SPEED_MIN = 50 * CV.KPH_TO_MS
-ROUTE_SIGNAL_SPEED = 20 * CV.MPH_TO_MS     # our own signal for a turn of the route
+ROUTE_SIGNAL_SPEED = TURN_SPEED_MAX        # our own signal for a turn of the route
 LANE_CHANGE_TIME_MAX = 10.
 LANE_CHANGE_START_TIME = 0.5
 NAV_TURN_HOLD = 4.  # s that a turn of the route goes on after the route counts the next one, while the blinker is still on

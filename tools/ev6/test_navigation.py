@@ -208,7 +208,7 @@ class TestDesire(unittest.TestCase):
     self.assertEqual(self.step("right", "", own="right"), log.Desire.turnRight)
 
   def test_our_own_signal_does_nothing_else(self):
-    for case in ({"nav_turn": None}, {"nav_turn": "right"}, {"active": False}, {"v": 9.5}, {"left": True}, {"blinker": "r"}, {"blinker": "lr"}):
+    for case in ({"nav_turn": None}, {"nav_turn": "right"}, {"active": False}, {"v": 11.5}, {"left": True}, {"blinker": "r"}, {"blinker": "lr"}):
       self.setUp()
       self.assertEqual(self.step(**({"nav_turn": "left", "blinker": "", "own": "left", "frames": 60} | case)), log.Desire.none, case)
       self.assertEqual(self.dh.lane_change_state, log.LaneChangeState.off, case)

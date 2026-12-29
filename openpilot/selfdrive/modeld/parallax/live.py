@@ -145,7 +145,7 @@ class NavReader:
   def __init__(self):
     self.sock = messaging.sub_sock('navModelInput', conflate=True)
     self.feature, self.target_t = None, -math.inf
-    self.route_signal, self.signal = RouteSignal(), None
+    self.route_signal, self.signal = RouteSignal(careful=True), None
 
   def update(self, sm, t):
     try:
