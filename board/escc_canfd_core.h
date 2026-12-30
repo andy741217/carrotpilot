@@ -5,7 +5,7 @@
 // those are held back, so that the car never hears two senders. When openpilot stops for any reason, the DRV gets its messages back.
 // Steering and speed only come back once the DRV itself asks for nothing: its own cruise may still be on, and the car must not
 // suddenly speed up or steer because openpilot is gone. Until then the car hears no steering or speed command at all.
-// This firmware makes no message of its own. 0x160 (emergency braking), 0x1DA and 0x345 are never held back.
+// This firmware makes no message of its own, it only fills the empty car slots of the DRV's 0x1EA (cluster_cars.h). 0x160 (emergency braking), 0x1DA and 0x345 are never held back.
 #ifndef ESCC_CANFD_CORE_H
 #define ESCC_CANFD_CORE_H
 #include <stdbool.h>

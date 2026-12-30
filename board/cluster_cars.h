@@ -4,6 +4,9 @@
 // seen driving, and write the nearest one of each quarter into the ADAS unit's own message on its way to the car. Its rate, counter and all
 // other fields stay. Display only: nothing in here steers, brakes or accelerates.
 //
+// While openpilot drives we also hear what it tells the car, and add what it used to write into 0x1EA itself: the bend of our lane, the grey
+// lane change icon, and no second icon for a car that it already shows as the one ahead.
+//
 // Axes: x ahead of our front bumper, y to the left, m and m/s, speeds relative to us. Times are us and may wrap.
 #ifndef CLUSTER_CARS_H
 #define CLUSTER_CARS_H
@@ -39,6 +42,9 @@
 #define CARS_DRAW_JUMP 4.0f    // m, from there on it is no noise
 #define CARS_DRAW_SIDE 0.4f    // m that a car has to move to the side before its icon does
 #define CARS_DRAW_SIDE_SPEED 1.2f  // m/s
+#define CARS_OP_FRESH_US 250000U
+#define CARS_LEAD_SIDE 1.0f    // m that openpilot shows the car ahead to the side: one that changes lanes
+#define CARS_LEAD_NEAR 5.0f    // m between it and the icon of the same car
 
 typedef struct {
   bool valid;
@@ -71,6 +77,10 @@ typedef struct {
   float steer;           // degrees, positive to the left
   bool v_seen, steer_seen, stepped;
   uint32_t v_t, steer_t, step_t;
+  bool op_seen, op_steers;  // openpilot's steering message
+  bool lead_seen;           // the car ahead in openpilot's speed message
+  uint32_t op_t, lead_t;
+  float lead_x, lead_y;     // y to the left
 } cars_state_t;
 
 static float cars_abs(float v) {
@@ -133,6 +143,8 @@ static void cars_init(cars_state_t *s) {
   s->v_seen = false;
   s->steer_seen = false;
   s->stepped = false;
+  s->op_seen = false;
+  s->lead_seen = false;
 }
 
 // A-CAN frames
@@ -188,6 +200,52 @@ static void cars_ego(cars_state_t *s, uint32_t addr, uint8_t len, const uint8_t 
   } else {
     // nothing for us
   }
+}
+
+// E-CAN frames in place of the ADAS unit's, so from openpilot
+static void cars_openpilot(cars_state_t *s, uint32_t addr, uint8_t len, const uint8_t *dat, uint32_t now) {
+  if ((addr == 0x12AU) && (len == 16U)) {
+    s->op_seen = true;
+    s->op_steers = cars_bits(dat, 52U, 1U) != 0U;
+    s->op_t = now;
+  } else if ((addr == 0x1A0U) && (len == 32U)) {
+    const uint32_t info = cars_bits(dat, 108U, 3U);
+    s->lead_seen = (info == 1U) || (info == 2U);
+    s->lead_x = (float)cars_bits(dat, 24U, 11U) * 0.1f;
+    s->lead_y = 20.0f - cars_signed(dat, 47U, 9U, 0.1f);
+    s->lead_t = now;
+  } else {
+    // nothing for us
+  }
+}
+
+// The icon would be the second one for the car that openpilot shows ahead
+static bool cars_is_lead(const cars_state_t *s, int slot, uint32_t now) {
+  bool ret = false;
+  if ((slot < 2) && s->lead_seen && ((now - s->lead_t) < CARS_OP_FRESH_US)) {
+    const float side = (slot == 0) ? s->lead_y : -s->lead_y;
+    ret = (side > CARS_LEAD_SIDE) && (cars_abs(s->tracks[s->slots[slot].track].draw_x - s->lead_x) < CARS_LEAD_NEAR);
+  }
+  return ret;
+}
+
+static bool cars_lane(const cars_state_t *s, uint8_t *dat, uint32_t now) {
+  const bool op = s->op_seen && ((now - s->op_t) < CARS_OP_FRESH_US);
+  if (op) {
+    const bool right = s->steer < 0.0f;
+    uint32_t bend = 0U;
+    if (s->op_steers) {
+      bend = (uint32_t)cars_clip((cars_abs(s->steer) / 3.0f) + 0.5f, 0.0f, 15.0f);
+      if ((cars_bits(dat, 32U, 3U) == 0U) && (cars_bits(dat, 204U, 4U) == 0U)) {
+        cars_set_bits(dat, 32U, 3U, 1U);
+      }
+    }
+    const bool turned = right && (bend > 0U);
+    cars_set_bits(dat, 208U, 4U, turned ? (bend - 1U) : bend);
+    cars_set_bits(dat, 212U, 1U, turned ? 1U : 0U);
+    cars_set_bits(dat, 29U, 2U, 0U);  // turn signal
+  }
+  return op;
 }
 
 // Forget the tracks that are gone, and where the others should be now
@@ -409,11 +467,12 @@ static bool cars_fill(cars_state_t *s, uint8_t *dat, uint8_t len, uint32_t now) 
       cars_init(s);
     } else {
       cars_step(s, now);
+      changed = cars_lane(s, dat, now);
       for (int slot = 0; slot < 4; slot++) {
         const uint8_t *f = FIELDS[slot];
         const int track = s->slots[slot].track;
         // A car that the ADAS unit shows itself stays as it is
-        if ((track >= 0) && (cars_bits(dat, f[4], 3U) == 0U)) {
+        if ((track >= 0) && (cars_bits(dat, f[4], 3U) == 0U) && !cars_is_lead(s, slot, now)) {
           const cars_track_t *k = &s->tracks[track];
           const float distance = cars_clip(cars_abs(k->draw_x), 0.4f, (slot < 2) ? CARS_MAX_FRONT : 25.5f);
           const float lateral = cars_clip(cars_abs(k->draw_y) - 0.5f, 2.7f, 6.3f);

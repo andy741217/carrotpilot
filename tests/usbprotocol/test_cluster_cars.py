@@ -31,6 +31,7 @@ static cars_state_t s;
 void init(void) { cars_init(&s); }
 void radar(uint32_t a, uint8_t l, const uint8_t *d, uint32_t t) { cars_radar(&s, a, l, d, t); }
 void ego(uint32_t a, uint8_t l, const uint8_t *d, uint32_t t) { cars_ego(&s, a, l, d, t); }
+void op(uint32_t a, uint8_t l, const uint8_t *d, uint32_t t) { cars_openpilot(&s, a, l, d, t); }
 int fill(uint8_t *d, uint8_t l, uint32_t t) { return cars_fill(&s, d, l, t); }
 """
     with tempfile.TemporaryDirectory() as d:
@@ -61,6 +62,12 @@ int fill(uint8_t *d, uint8_t l, uint32_t t) { return cars_fill(&s, d, l, t); }
     self.data = buf.raw
     self.now += 50_000
     return {k: (bits(self.data, a, n) / 10, bits(self.data, b, m) / 10) for k, (a, n, b, m, c) in SLOTS.items() if bits(self.data, c, 3)}
+
+  def openpilot(self, steers=True, lead=None):
+    """lead: (distance, m to the left)"""
+    self.lib.op(0x12A, 16, put([(52, 1, steers)], 16), self.now % 2**32)
+    fields = [(24, 11, 2046), (47, 9, 200)] if lead is None else [(24, 11, lead[0] * 10), (47, 9, (20 - lead[1]) * 10), (108, 3, 2)]
+    self.lib.op(0x1A0, 32, put(fields, 32), self.now % 2**32)
 
   def drive(self, seconds, objects, **kwargs):
     """objects: (list, x at the start, y, vx)"""
@@ -174,6 +181,37 @@ int fill(uint8_t *d, uint8_t l, uint32_t t) { return cars_fill(&s, d, l, t); }
     self.assertTrue(self.drive(2, [("ahead", 20.0, 3.4, 0.0)])[-1])
     self.assertFalse(any(self.drive(1.5, [("ahead", 20.0, 3.4, 0.0)], ego=False)[12:]))
 
+  def test_lane_as_openpilot_wrote_it(self):
+    # (degrees, raw bend, to the right), as create_camera_scc_messages in opendbc has them
+    for steer, bend, right in ((0, 0, 0), (1, 0, 0), (9, 3, 0), (-9, 2, 1), (300, 15, 0), (-300, 14, 1)):
+      with self.subTest(steer=steer):
+        self.setUp()
+        self.openpilot()
+        self.step(steer=steer, message=bytes(32))
+        self.assertEqual((bits(self.data, 208, 4), bits(self.data, 212, 1), bits(self.data, 32, 3)), (bend, right, 1))
+    self.openpilot(steers=False)
+    self.step(steer=60, message=bytes(32))
+    self.assertEqual((bits(self.data, 208, 5), bits(self.data, 32, 3)), (0, 0))
+    # a lamp or a message of the ADAS unit stays
+    self.openpilot()
+    self.step(message=put([(32, 3, 4)], 32))
+    self.assertEqual(bits(self.data, 32, 3), 4)
+    # and without openpilot everything does
+    self.now += 300_000
+    self.step(steer=60)
+    self.assertEqual(self.data, OWN)
+
+  def test_lead_that_changes_lanes_is_shown_once(self):
+    cars = [("ahead", 20.0, 2.0, 0.0), ("ahead", 22.0, -3.4, 0.0)]
+    for lead, shown in (((21.0, 2.0), {"RF"}), ((21.0, 0.0), {"LF", "RF"}), ((35.0, 2.0), {"LF", "RF"}), ((21.0, -3.0), {"LF"}), (None, {"LF", "RF"})):
+      with self.subTest(lead=lead):
+        self.setUp()
+        self.drive(1.5, cars)
+        self.ahead(0x180, 20.0, 2.0, 0.0)
+        self.ahead(0x181, 22.0, -3.4, 0.0)
+        self.openpilot(lead=lead)
+        self.assertEqual(set(self.step()), shown)
+
   def test_only_empty_slots_are_written(self):
     own = put([(72, 3, 2), (46, 11, 123), (64, 7, 31)], 32)
     out = self.drive(2, [("ahead", 20.0, 3.4, 0.0), ("ahead", 25.0, -3.4, 0.0)], message=own)[-1]
@@ -195,6 +233,9 @@ int fill(uint8_t *d, uint8_t l, uint32_t t) { return cars_fill(&s, d, l, t); }
       if rng.random() < 0.5:
         self.lib.ego(0x125, 16, rng.randbytes(16), self.now % 2**32)
         self.lib.ego(0xA0, 24, rng.randbytes(24), self.now % 2**32)
+      for address, n in ((0x12A, 16), (0x1A0, 32)):
+        if rng.random() < 0.3:
+          self.lib.op(address, n, rng.randbytes(n), self.now % 2**32)
       for slot, (distance, lateral) in self.step(ego=rng.random() < 0.2, message=bytes(32)).items():
         self.assertTrue(0.4 <= distance <= (60.0 if slot[1] == "F" else 25.5))
         self.assertTrue(2.7 <= lateral <= 6.3)
