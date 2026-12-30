@@ -17,6 +17,13 @@ static cars_state_t cars;
 static escc_state_t escc;
 #endif
 
+static void escc_new_checksum(CANPacket_t *msg) {
+  const uint32_t crc = hyundai_common_canfd_compute_checksum(msg);
+  msg->data[0] = (uint8_t)(crc & 0xFFU);
+  msg->data[1] = (uint8_t)((crc >> 8U) & 0xFFU);
+  can_set_checksum(msg);
+}
+
 // Which bus the frame goes to. The empty car slots of the ADAS unit's own 0x1EA are filled on the way, see cluster_cars.h
 static int escc_forward(int bus_number, CANPacket_t *msg) {
   const uint8_t len = dlc_to_len[msg->data_len_code];
@@ -39,13 +46,15 @@ static int escc_forward(int bus_number, CANPacket_t *msg) {
   } else if (bus_number == ESCC_CAR_BUS) {
     cars_ego(&cars, msg->addr, len, msg->data, now);
     cars_openpilot(&cars, msg->addr, len, msg->data, now);
+    #ifndef ESCC_CLUSTER_ONLY
+    if (escc_steering_for_drv(&escc, msg->addr, len, msg->data)) {
+      escc_new_checksum(msg);
+    }
+    #endif
   } else if (bus_number != ESCC_DRV_BUS) {
     cars_radar(&cars, msg->addr, len, msg->data, now);
   } else if ((ret == ESCC_CAR_BUS) && (msg->addr == 0x1EAU) && cars_fill(&cars, msg->data, len, now)) {
-    const uint32_t crc = hyundai_common_canfd_compute_checksum(msg);
-    msg->data[0] = (uint8_t)(crc & 0xFFU);
-    msg->data[1] = (uint8_t)((crc >> 8U) & 0xFFU);
-    can_set_checksum(msg);
+    escc_new_checksum(msg);
   } else {
     // as it is
   }

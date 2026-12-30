@@ -5,6 +5,8 @@
 // those are held back, so that the car never hears two senders. When openpilot stops for any reason, the DRV gets its messages back.
 // Steering and speed only come back once the DRV itself asks for nothing: its own cruise may still be on, and the car must not
 // suddenly speed up or steer because openpilot is gone. Until then the car hears no steering or speed command at all.
+// One bit is changed on the way to the DRV: LKA_ACTIVE of the power steering (0xEA) says whether the DRV's own request is carried out. With
+// openpilot steering and the DRV not, the DRV took it for a fault after 0.14 s, and switched its emergency braking off with it.
 // This firmware makes no message of its own, it only fills the empty car slots of the DRV's 0x1EA (cluster_cars.h). 0x160 (emergency braking), 0x1DA and 0x345 are never held back.
 #ifndef ESCC_CANFD_CORE_H
 #define ESCC_CANFD_CORE_H
@@ -34,9 +36,11 @@ typedef struct {
   uint32_t last_us[ESCC_MSG_COUNT];
   bool active[ESCC_MSG_COUNT];
   bool waiting[ESCC_MSG_COUNT];  // openpilot is gone, the DRV still asks for something
+  bool drv_steers;               // STEER_REQ of the DRV, also while it is held back
 } escc_state_t;
 
 static void escc_init(escc_state_t *s) {
+  s->drv_steers = false;
   for (int i = 0; i < ESCC_MSG_COUNT; i++) {
     s->last_us[i] = 0U;
     s->active[i] = false;
@@ -105,6 +109,9 @@ static int escc_route(escc_state_t *s, int bus, uint32_t addr, uint8_t len, cons
       // wrong length: neither counted nor passed on
     }
   } else if (bus == ESCC_DRV_BUS) {
+    if ((addr == 0x12AU) && (len == 16U)) {
+      s->drv_steers = !escc_drv_idle(addr, dat);
+    }
     if (i < 0) {
       ret = ESCC_CAR_BUS;
     } else if (s->active[i]) {
@@ -119,5 +126,15 @@ static int escc_route(escc_state_t *s, int bus, uint32_t addr, uint8_t len, cons
     // A-CAN: listen only
   }
   return ret;
+}
+
+// Power steering on its way to the DRV, while openpilot steers. True: data was changed and needs a new checksum.
+static bool escc_steering_for_drv(const escc_state_t *s, uint32_t addr, uint8_t len, uint8_t *dat) {
+  bool changed = false;
+  if ((addr == 0xEAU) && (len == 24U) && s->active[0] && (escc_bits(dat, 48U, 1U) != (s->drv_steers ? 1U : 0U))) {
+    dat[6] ^= 1U;  // LKA_ACTIVE
+    changed = true;
+  }
+  return changed;
 }
 #endif

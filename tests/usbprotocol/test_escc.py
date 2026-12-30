@@ -48,6 +48,7 @@ class TestESCC(unittest.TestCase):
 #include <stdbool.h>
 #include "escc_canfd_core.h"
 static escc_state_t st;
+int steering(uint8_t *data) { return escc_steering_for_drv(&st, 0xEA, 24, data); }
 void init(void) { escc_init(&st); }
 void tick(uint32_t t) { escc_tick(&st, t); }
 int route(int bus, uint32_t addr, uint8_t len, const uint8_t *data, uint32_t t) { return escc_route(&st, bus, addr, len, data, t); }
@@ -77,6 +78,27 @@ int route(int bus, uint32_t addr, uint8_t len, const uint8_t *data, uint32_t t) 
       self.assertEqual(self.route(DRV, addr, 1), BLOCK)
     for addr in (0x160, 0x1DA, 0x345):  # AEB
       self.assertEqual(self.route(DRV, addr, 1), CAR)
+
+  def test_adas_unit_sees_its_own_steering_only(self):
+    def shown(real, other=0):
+      data = ctypes.create_string_buffer(bytes([other] * 6 + [(other & 0xFE) | real] + [other] * 17), 24)
+      changed = self.lib.steering(data)
+      self.assertEqual(changed, data.raw != bytes([other] * 6 + [(other & 0xFE) | real] + [other] * 17))
+      self.assertEqual(data.raw[:6] + data.raw[7:], bytes([other] * 23))  # torque, angle and fault bits stay
+      self.assertEqual(data.raw[6] & 0xFE, other & 0xFE)
+      return data.raw[6] & 1
+
+    self.assertEqual((shown(0), shown(1)), (0, 1))  # no openpilot: as it is
+    self.route(DRV, 0x12A, 0)
+    self.route(CAR, 0x12A, 1, active=True)
+    for other in (0, 0xFF, 0x5A):
+      self.assertEqual((shown(0, other), shown(1, other)), (0, 0))
+    self.assertEqual(self.route(DRV, 0x12A, 10, active=True), BLOCK)  # it steers itself, held back
+    self.assertEqual((shown(0), shown(1)), (1, 1))
+    self.route(DRV, 0x12A, 20)
+    self.assertEqual(shown(1), 0)
+    self.lib.tick(100_000)  # openpilot is gone
+    self.assertEqual((shown(0), shown(1)), (0, 1))
 
   def test_back_when_openpilot_stops(self):
     for start in (0, 2**32 - 20000):
