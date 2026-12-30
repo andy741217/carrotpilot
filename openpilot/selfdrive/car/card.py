@@ -18,6 +18,7 @@ from opendbc.car.can_definitions import CanData, CanRecvCallable, CanSendCallabl
 from opendbc.car.carlog import carlog
 from opendbc.car.fw_versions import ObdCallback
 from opendbc.car.car_helpers import get_car, interfaces
+from opendbc.car.hyundai.values import is_canfd_escc
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
@@ -191,6 +192,12 @@ class Car:
     self.params.put("CarParamsSP", cp_sp_bytes, block=True)
     self.params.put("CarParamsSPCache", cp_sp_bytes)
     self.params.put("CarParamsSPPersistent", cp_sp_bytes)
+
+    # With the ESCC the panda gives the E-CAN its number 0 only with the car's safety mode. carState can't be valid before, and selfdrived would
+    # wait for it until its timeout. There is no ECU to silence first on this car, so the safety mode need not wait for controls_update.
+    if is_canfd_escc(self.CP):
+      cloudlog.warning("ESCC found: E-CAN is bus 0 from now on")
+      self.params.put_bool("ControlsReady", True, block=True)
 
     self.v_cruise_helper = VCruiseHelper(self.CP, self.CP_SP)
 
