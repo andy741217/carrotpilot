@@ -12,7 +12,7 @@ import math
 from openpilot.system.mapweb.vehicle_types import Kinds
 
 LINES, VEHICLES = 0x1B5, 0x2BA
-BUS = 0
+BUSES = (0, 1)       # E-CAN, 1 only without the ESCC. Neither message is on the A-CAN
 GOOD = (2, 3)        # quality of a line
 AT_LIMIT = 2.02      # m, a line further away than 2.025 m stays at that number
 ASIDE = 0.2          # m that the camera sees everything further to the right than openpilot's model does
@@ -66,7 +66,7 @@ class StockCamera:
     from openpilot.cereal import messaging
     event = messaging.log_from_bytes(raw)
     for frame in event.can:
-      if frame.address in (LINES, VEHICLES) and frame.src == BUS and len(frame.dat) == 32:
+      if frame.address in (LINES, VEHICLES) and frame.src in BUSES and len(frame.dat) == 32:
         self.frame(event.logMonoTime / 1e9, frame.address, bytes(frame.dat))
 
   def frame(self, t, address, data):

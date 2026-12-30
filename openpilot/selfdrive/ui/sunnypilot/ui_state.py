@@ -9,6 +9,7 @@ from enum import Enum
 
 from openpilot.cereal import messaging, log, custom
 from opendbc.car.structs import car
+from opendbc.car.hyundai.values import is_ev6_without_escc
 from opendbc.sunnypilot.car.interfaces import has_bsm
 from openpilot.common.params import Params
 from openpilot.selfdrive.ui.sunnypilot.layouts.settings.display import OnroadBrightness
@@ -211,6 +212,7 @@ class UIStateSP:
   def _enforce_constraints(self) -> None:
     has_long = self.has_longitudinal_control
     CP = self.CP
+    without_escc = CP is not None and is_ev6_without_escc(CP)  # the settings are wanted again once it is back
 
     if CP is not None:
       if self.params.get_bool("EnforceTorqueControl") and self.params.get_bool("NeuralNetworkLateralControl"):
@@ -228,7 +230,7 @@ class UIStateSP:
         self.params.remove("LateralJerkTorqueController")
 
       # Alpha longitudinal: clear if not available
-      if not CP.alphaLongitudinalAvailable:
+      if not CP.alphaLongitudinalAvailable and not without_escc:
         self.params.remove("AlphaLongitudinalEnabled")
 
       # BSM not available: clear BSM-dependent settings
@@ -251,7 +253,7 @@ class UIStateSP:
       self.has_icbm = False
 
     # Cruise features requiring longitudinal or ICBM
-    if not (has_long or self.has_icbm):
+    if not (has_long or self.has_icbm or without_escc):
       self.params.remove("CustomAccIncrementsEnabled")
       self.params.remove("SmartCruiseControlVision")
       self.params.remove("SmartCruiseControlMap")

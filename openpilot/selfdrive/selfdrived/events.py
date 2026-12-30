@@ -4,6 +4,7 @@ import os
 
 from openpilot.cereal import log
 from opendbc.car.structs import car
+from opendbc.car.hyundai.values import is_ev6_without_escc
 import openpilot.cereal.messaging as messaging
 from openpilot.common.constants import CV
 from openpilot.common.git import get_short_branch
@@ -71,6 +72,8 @@ def startup_master_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubM
   if "REPLAY" in os.environ:
     branch = "replay"
 
+  if is_ev6_without_escc(CP):
+    return StartupAlert("No ESCC", "Steering only, stock cruise", alert_status=AlertStatus.userPrompt)
   return StartupAlert("WARNING: This branch is not tested", branch, alert_status=AlertStatus.userPrompt)
 
 def below_engage_speed_alert(CP: car.CarParams, CS: car.CarState, sm: messaging.SubMaster, metric: bool, soft_disable_time: int, personality) -> Alert:

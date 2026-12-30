@@ -18,7 +18,7 @@ from opendbc.car.can_definitions import CanData, CanRecvCallable, CanSendCallabl
 from opendbc.car.carlog import carlog
 from opendbc.car.fw_versions import ObdCallback
 from opendbc.car.car_helpers import get_car, interfaces
-from opendbc.car.hyundai.values import is_canfd_escc
+from opendbc.car.hyundai.values import is_canfd_escc, is_ev6_without_escc
 from opendbc.car.interfaces import CarInterfaceBase, RadarInterfaceBase
 from openpilot.selfdrive.pandad import can_capnp_to_list, can_list_to_can_capnp
 from openpilot.selfdrive.car.cruise import VCruiseHelper
@@ -227,12 +227,13 @@ class Car:
     if self.CP.carFingerprint == "KIA_EV6":
       try:
         now = time.monotonic()
+        bcw_bus = 1 if is_ev6_without_escc(self.CP) else 0
         stamps = getattr(self, "ev6_bcw_stamps", None)
         if stamps is None:
           stamps = self.ev6_bcw_stamps = {}
         for _, frames in can_list:
           for address, dat, src in frames:
-            flags = bcw_flags_from_frame(src, address, dat)
+            flags = bcw_flags_from_frame(src - bcw_bus, address, dat)
             if flags is not None:
               for side, active in zip(("L", "R"), flags):
                 if active:
