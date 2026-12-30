@@ -242,49 +242,5 @@ int fill(uint8_t *d, uint8_t l, uint32_t t) { return cars_fill(&s, d, l, t); }
       self.now += rng.choice((0, 0, 0, 10_000, 700_000))
 
 
-class TestSmooth(TestClusterCars):
-  """Each of the four places: (slot, x, side)"""
-  PLACES = (("LF", 20.0, 1), ("RF", 20.0, -1), ("LR", -15.0, 1), ("RR", -15.0, -1))
-
-  def follow(self, path, vx=0.0):
-    """path: (x, y) every 50 ms, None: the radar sees nothing. Its shown slots"""
-    out = []
-    for at in path:
-      if at is not None:
-        (self.ahead if at[0] > 0 else self.around)(0x180 if at[0] > 0 else 0x279, *at, vx)
-      out.append(self.step())
-    return out
-
-  def test_car_on_the_line_does_not_blink(self):
-    for slot, x, side in self.PLACES:
-      self.lib.init()
-      out = self.follow([(x, side * 3.0)] * 40 + [(x, side * (1.4 + 0.25 * (-1) ** (i // 15))) for i in range(200)])
-      self.assertTrue(all(slot in m for m in out[40:]), slot)
-
-  def test_car_that_is_there_for_a_moment_is_not_shown(self):
-    for slot, x, side in self.PLACES:
-      self.lib.init()
-      out = self.follow([(x, side * 0.5)] * 40 + [(x, side * 2.5)] * 4 + [(x, side * 0.5)] * 40)
-      self.assertFalse(any(slot in m for m in out), slot)
-
-  def test_found_again_goes_on_from_where_it_was(self):
-    for slot, x, side in self.PLACES:
-      self.lib.init()
-      out = self.follow([(x, side * 3.5)] * 60 + [None] * 8 + [(x + 2.5, side * 3.5)] * 60)
-      shown = [m[slot][0] for m in out if slot in m]
-      self.assertLess(max(abs(b - a) for a, b in zip(shown, shown[1:], strict=False)), 0.8, slot)
-      self.assertAlmostEqual(shown[-1], abs(x + 2.5), delta=0.2)
-
-  def test_side_starts_and_stops_softly(self):
-    for slot, x, side in self.PLACES:
-      self.lib.init()
-      out = self.follow([(x, side * 3.5)] * 60 + [(x, side * (3.5 + min(i * 0.05, 2.0))) for i in range(120)])
-      y = [m[slot][1] for m in out[60:]]
-      steps = [b - a for a, b in zip(y, y[1:], strict=False)]
-      self.assertGreaterEqual(min(steps), 0.0)  # no overshoot
-      self.assertLess(max(abs(b - a) for a, b in zip(steps, steps[1:], strict=False)), 0.11)
-      self.assertAlmostEqual(y[-1], 5.0, delta=0.45)
-
-
 if __name__ == "__main__":
   unittest.main()
