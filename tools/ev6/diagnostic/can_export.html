@@ -1,0 +1,52 @@
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CAN 查詢</title>
+<style>
+body{margin:18px auto;padding:0 14px;max-width:900px;background:#0a151b;color:#eff;font:16px/1.5 sans-serif}h1{font-size:21px;margin:0}small{color:#b1c6cc}
+input{box-sizing:border-box;width:100%;font:inherit;padding:11px 13px;border-radius:10px;border:1px solid #3d5a63;background:#10222a;color:#fff}
+.bar{position:sticky;top:0;background:#0a151b;padding:10px 0;z-index:1}.pick{display:flex;gap:6px;overflow-x:auto;padding:8px 0 2px}
+.pick button{flex:none;font:inherit;font-size:14px;min-height:40px;padding:0 13px;border-radius:20px;border:1px solid #3d5a63;background:none;color:#cfe}.pick button.on{background:#22685f;color:#fff}
+h2{font-size:18px;color:#69e4c5;margin:24px 0 0}details{background:#162e37;border-radius:10px;margin:7px 0}summary{cursor:pointer;padding:10px 12px;overflow-wrap:anywhere}summary b{font-variant-numeric:tabular-nums}
+summary small{display:block}details>div{padding:0 12px 12px}.scroll{overflow-x:auto}table{border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}td,th{padding:5px 9px 5px 0;border-bottom:1px solid #375057;text-align:left;vertical-align:top;white-space:nowrap}
+td.w{white-space:normal;min-width:200px}h3{font-size:14px;color:#91e8d5;margin:14px 0 2px}.tag{display:inline-block;font-size:12px;padding:0 8px;border-radius:9px;background:#22685f;margin-left:6px}.tag.t1{background:#2d5a86}.tag.t2{background:#7a5c1d}.tag.t3{background:#4d4d4d}
+p.hint{margin:6px 0;color:#ffd98a}code{font:12px/1.6 monospace;overflow-wrap:anywhere}
+</style>
+<h1>CAN 查詢</h1><small id="info"></small>
+<div class="bar"><input id="find" type="search" placeholder="搜尋 ID、名稱或訊號，例如 0x413、方向燈、BRAKE" aria-label="搜尋"><div class="pick" id="groups"></div><div class="pick" id="more"></div></div>
+<small id="count"></small><div id="list"></div>
+<script type="application/json" id="data">__CAN__</script>
+<script>
+(()=>{
+const el=id=>document.getElementById(id),d=JSON.parse(el('data').textContent),make=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e};
+const trusts=['正式','自行整理','僅供參考','沒有定義'];
+el('info').textContent=[d.start&&'開始 '+d.start,`${d.segments} 段`,`${new Set(d.items.map(x=>x.id)).size} 個 ID`,d.versions.join('、')].filter(Boolean).join(' · ');
+let group='',sent=false,kind='';
+const words=x=>x.words??=[x.id,x.id.replace('0x',''),x.name,x.group,(d.groups.find(g=>g[0]===x.group)||[])[1],x.busName,x.trust,...(x.signals||[]).flatMap(s=>[s[0],s[10]]),...(x.hints||[]).flat()].join(' ').toLowerCase();
+const shown=skip=>{const q=el('find').value.toLowerCase().trim().split(/\s+/).filter(Boolean);return d.items.filter(x=>(sent||x.bus<128)&&(skip||!group||x.group===group)&&(!kind||x.kind===kind)&&q.every(w=>words(x).includes(w)))};
+function table(head,rows,wide){const box=make('div','scroll'),t=make('table'),r=t.insertRow();for(const h of head)r.append(make('th','',h));for(const row of rows){const r=t.insertRow();row.forEach((v,i)=>{r.append(make('td',i===wide?'w':'',v??'—'))})}box.append(t);return box}
+function fill(box,x){
+  if(x.hints&&x.hints.length){box.append(make('h3','','可能的意思（用這趟的變化推測，要自己驗證）'));for(const[w,what,r]of x.hints)box.append(make('p','hint',`${w}：和「${what}」一起變，相關 ${r}`))}
+  if(x.signals&&x.signals.length){box.append(make('h3','','訊號'),table(['名稱','最小','最大','平均','起始／長度 bit','倍率','位移','出現過的原始值','數值說明'],x.signals.map(s=>[s[0],s[6],s[7],s[8],`${s[1]}／${s[2]} ${s[3]}`,s[4],s[5],s[9].join(' ')||'很多種',s[10]]),8))}
+  box.append(make('h3','','每個 byte'),table(['byte','最小','最大','變化次數','變過的 bit 7→0'],x.table.map((b,i)=>[i+(i<x.check?'（校驗／計數）':''),b[0],b[1],b[2],b[3]])));
+  box.append(make('h3','',`最常見的內容${x.check?`（從 byte ${x.check} 開始）`:''}，共 ${x.kinds>=4000?'4000 種以上':x.kinds+' 種'}`));
+  for(const[v,n]of x.values){const p=make('div');p.append(make('code','',v),make('small','','　約 '+n+' 筆'));box.append(p)}
+}
+function draw(){
+  const all=shown(true),items=shown(false);
+  el('groups').replaceChildren(...[['','全部'],...d.groups].map(([g,about])=>{const n=all.filter(x=>!g||x.group===g).length,b=make('button',g===group?'on':'',(g||'全部')+' '+n);b.title=about;b.onclick=()=>{group=g;draw()};return b}));
+  el('more').replaceChildren(...[['','變不變都看'],...d.kinds].map(([k,about])=>{const b=make('button',k===kind?'on':'',k||'變不變都看');b.title=about;b.onclick=()=>{kind=k;draw()};return b}),(()=>{const b=make('button',sent?'on':'','也看 C4 送出的');b.onclick=()=>{sent=!sent;draw()};return b})());
+  el('count').textContent=items.length+' 筆';
+  const out=[];
+  for(const[g,about]of d.groups){
+    const mine=items.filter(x=>x.group===g);if(!mine.length)continue;
+    out.push(make('h2','',g),make('small','',about));
+    for(const x of mine){
+      const box=make('details'),s=make('summary'),b=make('b','',x.id);
+      s.append(b,' '+(x.name||'（沒有名稱）'),make('span','tag t'+trusts.indexOf(x.trust),x.trust),make('small','',[x.busName,x.bytes+' bytes',x.hz!=null?'每秒 '+x.hz+' 次':x.frames+' 筆',x.kind,x.hints?.length?'可能是 '+[...new Set(x.hints.map(h=>h[1]))].join('、'):''].filter(Boolean).join(' · ')));
+      box.append(s);box.ontoggle=()=>{if(box.open&&box.children.length<2){const c=make('div');fill(c,x);box.append(c)}};
+      out.push(box);
+    }
+  }
+  el('list').replaceChildren(...out);
+}
+el('find').oninput=draw;draw();
+})();
+</script></html>
