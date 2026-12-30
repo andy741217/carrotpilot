@@ -1,0 +1,6 @@
+# Local captures and generated reports
+EV6_*/
+*.csv
+*.csv.gz
+*.zst
+__pycache__/
