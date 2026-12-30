@@ -11,6 +11,7 @@ LAGS = np.arange(0, 51)  # steps, up to 1 s
 MARGIN = 1.0         # s around the driver's hand and the blinker that do not count
 LEAST = 5.0          # s in one piece
 CURVE = 4.0          # degrees that the asked angle has to change in a piece to show a delay
+BEND = 4.0           # degrees that the asked angle has to hold on average over SLOW. Less is a straight road with small corrections, which a wheel does not all follow
 STRAIGHT = 3.0       # degrees from the middle, less is a straight road
 SLOW = 2.5           # s, slower movements are the road and not a wobble
 ENOUGH_CURVE, ENOUGH_STRAIGHT = 15.0, 30.0  # s
@@ -55,14 +56,14 @@ class Follow:
   def piece(self, band, t, wheel, asked):
     even = np.arange(t[0], t[-1], STEP)
     wheel, asked = np.interp(even, t, wheel), np.interp(even, t, asked)
-    if np.ptp(asked) >= CURVE:
+    width = round(SLOW / STEP)
+    if np.ptp(asked) >= CURVE and len(even) > width and np.abs(slow_part(asked, width)).max() >= BEND:
       last = LAGS[-1]
       behind = np.array([asked[last - n:len(asked) - n] - wheel[last:] for n in LAGS])
       behind -= behind.mean(axis=1)[:, None]  # a steady difference is no delay
       self.errors[band] += (behind ** 2).sum(axis=1)
       self.gap[band] += np.abs(asked - wheel).sum() * STEP
       self.curve[band] += len(even) * STEP
-    width = round(SLOW / STEP)
     if np.abs(asked).max() < STRAIGHT and len(even) > 2 * width:
       half = width // 2
       for total, x in ((self.wheel, wheel), (self.asked, asked)):

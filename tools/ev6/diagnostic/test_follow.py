@@ -39,6 +39,17 @@ class TestFollow(unittest.TestCase):
     self.assertEqual(f.report()["bands"][1]["lag"], 0.3)
     self.assertLess(f.report()["bands"][1]["gap"], 5)
 
+  def test_small_corrections_on_a_straight_road_are_no_lag(self):
+    f = Follow()
+    f.add(rows(44, 0.88, 120, amplitude=3.0, period=2.5))
+    band = f.report()["bands"][1]
+    self.assertEqual((band["lag"], band["gap"], band["curveSeconds"]), (None, None, 0))
+
+  def test_a_gentle_bend_still_counts(self):
+    f = Follow()
+    f.add(rows(60, 0.4, 60, amplitude=6.0))
+    self.assertEqual(f.report()["bands"][1]["lag"], 0.4)
+
   def test_too_little_says_nothing(self):
     f = Follow()
     f.add(rows(60, 0.3, 8))

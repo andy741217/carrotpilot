@@ -25,6 +25,7 @@ BLINK = 3.0          # s after the blinker that still belong to it
 LONG_FRAME = 0.050   # s, the model runs 20 times a second
 MAX_EVENTS = 300
 TAIWAN = 8 * 3600
+PLOT_STEP = 0.1      # s between two points of the steering plots
 
 
 class Stretch:
@@ -55,6 +56,7 @@ class Trip:
     self.t = 0.0
     self.events, self.rows, self.turns = [], {}, []
     self.follow = Follow()
+    self.steering = []        # one piece a segment, for the plots
     self.time = Counter()     # seconds
     self.count = Counter()
     self.peak = {}
@@ -319,6 +321,7 @@ class Trip:
     from turn_check import judge, turns
     rows = np.array(reader.rows, dtype=float)
     self.follow.add(rows)
+    self.plot(rows)
     for a, b in turns(rows):
       r = rows[max(0, np.searchsorted(rows[:, 0], rows[a, 0] - 1)):np.searchsorted(rows[:, 0], rows[b, 0] + 1)]
       if (r[:, 6] > 0).mean() < 0.5:
@@ -327,7 +330,19 @@ class Trip:
       side = "左" if r[np.abs(r[:, 2]).argmax(), 2] > 0 else "右"
       good = verdicts == ["有跟上模型"]
       self.turns.append({"t": float(rows[a, 0]), "side": side, "kmh": round(n["speed"]), "model": round(n["model"]), "angle": round(n["angle"]),
-                         "torque": round(100 * n["torque"]), "verdict": "；".join(verdicts), "good": good})
+                         "torque": round(100 * n["torque"]), "verdict": "；".join(verdicts), "good": good, "driver": n["driver"]})
+
+  def plot(self, rows):
+    """The wheel and what the model asks, ten times a second: whole tenths of a degree, hundredths of the torque, km/h."""
+    import numpy as np
+    rows = rows[np.argsort(rows[:, 0], kind="stable")]
+    t = np.arange(rows[0, 0], rows[-1, 0], PLOT_STEP)
+    def line(column, scale):
+      return np.nan_to_num(np.interp(t, rows[:, 0], rows[:, column]) * scale).round().astype(int).tolist()
+    nearest = np.minimum(np.searchsorted(rows[:, 0], t), len(rows) - 1)
+    who = (rows[nearest, 6] > 0) + 2 * (rows[nearest, 7] > 0)  # 1 openpilot steers, 2 the driver's hand
+    self.steering.append({"t": round(float(rows[0, 0] - self.start), 1), "wheel": line(2, 10), "model": line(3, 10), "torque": line(5, 100),
+                          "kmh": line(1, 3.6), "who": who.astype(int).tolist()})
 
   # ---- result ----
   def second(self, t):
@@ -349,9 +364,10 @@ class Trip:
     if left + right:
       lean = "，多半往左，OP 可能偏右" if left >= 3 and left >= 3 * right else "，多半往右，OP 可能偏左" if right >= 3 and right >= 3 * left else ""
       add(2 if lean else 1, f"OP 轉向時你出力修正 {left + right} 次（往左 {left}、往右 {right}）{lean}")
-    bad = sum(not x["good"] for x in self.turns)
-    if self.turns:
-      add(2 if bad else 0, f"OP 轉了 {len(self.turns)} 個大彎，{bad} 個值得看" if bad else f"OP 轉了 {len(self.turns)} 個大彎，都有跟上模型")
+    own = [x for x in self.turns if not x["driver"]]
+    bad = sum(not x["good"] for x in own)
+    if own:
+      add(2 if bad else 0, f"OP 轉了 {len(own)} 個大彎，{bad} 個值得看" if bad else f"OP 轉了 {len(own)} 個大彎，都有跟上模型")
     if c["急煞"]:
       add(2, f"急煞 {c['急煞']} 次（你踩的 {c['急煞 你踩的']}、OP {c['急煞 OP ']}）")
     if c["跟車"]:
@@ -394,6 +410,7 @@ class Trip:
                  "free": number(self.peak.get("free")), "chestnut": share(c["chestnut"], c["device"]), "chestnutTemp": number(self.peak.get("egpu")),
                  "chestnutPower": number(self.peak.get("egpu_w"))},
       "camera": self.camera.report(), "closely": self.follow.report(),
+      "steering": {"step": PLOT_STEP, "pieces": sorted(self.steering, key=lambda p: p["t"])},
       "limits": [{"second": self.second(t), "clock": self.stamp(t), "limit": v, "school": school} for t, v, school in self.camera.limits][:200],
       "highlights": self.highlights(), "events": kept, "eventsLeftOut": len(events) - len(kept),
       "turns": [x | {"second": self.second(x["t"]), "clock": self.stamp(x["t"])} for x in self.turns], "timeline": timeline}

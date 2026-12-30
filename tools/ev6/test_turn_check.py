@@ -28,6 +28,25 @@ def test_verdicts(change, verdict, sign):
   assert len(verdicts) == 1 and verdict in verdicts[0]
 
 
+@pytest.mark.parametrize("sign", [1, -1])
+def test_a_turn_by_hand_is_not_blamed_on_openpilot(sign):
+  rows = turn(model=30.0, follow=5.0, torque=-1.0, hands=250, sign=sign)
+  n, verdicts = judge(rows)
+  assert n["driver"] and len(verdicts) == 1 and "你的手轉" in verdicts[0]
+
+
+def test_a_hand_that_came_because_openpilot_was_late_does_not_hide_it():
+  rows = turn(model=150.0, late=1.2, hands=250)
+  rows[(rows[:, 0] > 4.5) & (rows[:, 0] < 6), 2] = 230.0
+  n, verdicts = judge(rows)
+  assert not n["driver"] and "沒跟上" in verdicts[-1]
+
+
+def test_too_far_without_a_hand_is_not_the_driver():
+  n, _ = judge(turn(model=100.0, follow=1.5))
+  assert not n["driver"]
+
+
 def test_straight_is_no_turn():
   assert turns(turn(model=10.0)) == []
 

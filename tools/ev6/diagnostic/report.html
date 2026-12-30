@@ -10,7 +10,7 @@
 #kinds button.on{background:#22685f;color:#fff}
 #trip canvas{width:100%;height:190px;display:block;background:#10222a;border-radius:12px}#trip input{width:100%;accent-color:#64e6cd;height:36px}
 #legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:13px;color:#b3c9cf;margin:6px 0}#legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px;vertical-align:-1px}
-#trip table{width:100%;border-collapse:collapse;font-size:15px}#trip td{padding:7px 2px;border-bottom:1px solid #29434c}#trip td+td{text-align:right;padding-left:10px;font-variant-numeric:tabular-nums}
+#trip #plots{height:620px;background:#fff;border-radius:8px;touch-action:pan-y}#spans,#jumps{display:flex;gap:6px;overflow-x:auto;margin:8px 0;padding-bottom:4px}#spans button,#jumps button{flex:none;font:inherit;font-size:14px;min-height:40px;padding:0 13px;border-radius:20px;border:1px solid #3d5a63;background:none;color:#cfe}#spans button.on,#jumps button.on{background:#22685f;color:#fff}#trip table{width:100%;border-collapse:collapse;font-size:15px}#trip td{padding:7px 2px;border-bottom:1px solid #29434c}#trip td+td{text-align:right;padding-left:10px;font-variant-numeric:tabular-nums}
 #ev6box>summary{padding:14px;background:#162e37;border-radius:10px;margin-top:26px}
 </style>
 <small id="tripinfo"></small>
@@ -20,8 +20,10 @@
 <div id="legend"><span><i style="background:#2f8f6b"></i>轉向＋加減速</span><span><i style="background:#3977b8"></i>只有轉向</span><span><i style="background:#a07b2c"></i>只有加減速</span><span><i style="background:#33464d"></i>你自己開</span><span><i style="background:#ff5f57"></i>嚴重事件</span></div>
 <canvas id="speeds"></canvas><input id="when" type="range" min="0" value="0" aria-label="行程時間"><div id="now"></div>
 <h2>發生了什麼</h2><div id="kinds"></div><div id="happened"></div>
-<h2>大彎</h2><small>方向盤超過 40 度、而且主要由 OP 在轉的彎。只看有完整紀錄的部分。</small><div id="bends"></div>
-<h2>緊跟模式</h2><small>「市區轉向緊跟模型」：時速 70 以下完全緊跟，80 以上不作用。落後幾秒、差幾度只算彎道；晃動只算直路。你有出力、打方向燈時不列入，只看有完整紀錄的部分。</small><div id="closelyset"></div><div id="closely" style="overflow-x:auto"></div>
+<div id="steering" hidden><h2>方向盤角度與模型角度</h2><small>橘色是模型要的，綠色是方向盤實際的，兩條越貼近越好。角度正的是往左。點圖可以看那一刻的數字，選下面的彎可以直接跳過去。只有完整紀錄的部分有圖。</small>
+<div id="jumps"></div><canvas id="plots"></canvas><input id="where" type="range" min="0" step="0.5" aria-label="圖的時間"><div id="spans"></div><div id="value"></div></div>
+<h2>大彎</h2><small>方向盤超過 40 度、OP 開著時的彎。你自己轉的會另外標出，不算 OP 沒跟上。只看有完整紀錄的部分。</small><div id="bends"></div>
+<h2>緊跟模式</h2><small>「市區轉向緊跟模型」：時速 70 以下完全緊跟，80 以上不作用。落後幾秒、差幾度只算彎道，直路上的小修正不算；晃動只算直路。你有出力、打方向燈時不列入，只看有完整紀錄的部分。</small><div id="closelyset"></div><div id="closely" style="overflow-x:auto"></div>
 <h2>跟車</h2><div id="follow"></div>
 <h2>模型</h2><div id="model"></div>
 <h2>原車鏡頭比對</h2><small>原車鏡頭的訊號是照公開資料解讀的，還沒在 EV6 上驗證過。和模型越一致，代表解讀越可信。</small><div id="stock"></div>
@@ -221,7 +223,78 @@ function events(){
   if(t.eventsLeftOut)el('happened').append(make('small','',`另有 ${t.eventsLeftOut} 件較輕微的沒有列出。`));
 }
 events();
-if(t.turns.length)list('bends',t.turns.map(b=>[`${b.clock||clock(b.second)} 往${b.side} ${b.angle}° · ${b.kmh} km/h`,(b.good?'✓ ':'')+b.verdict]));else el('bends').textContent='沒有由 OP 轉的大彎。';
+if(t.turns.length)list('bends',t.turns.map(b=>[`${b.clock||clock(b.second)} 往${b.side} ${b.angle}° · ${b.kmh} km/h`,(b.good&&!b.driver?'✓ ':'')+b.verdict]));else el('bends').textContent='OP 開著時沒有大彎。';
+// the plots of comma's lateral maneuver report: white, a grid, orange asked, green measured, blue the rest, one time axis
+const z=t.steering;
+let plot=()=>{};
+if(z&&z.pieces.length){
+  el('steering').hidden=false;
+  const cv=el('plots'),q=cv.getContext('2d'),where=el('where'),first=z.pieces[0].t,tail=z.pieces[z.pieces.length-1],final=tail.t+tail.wheel.length*z.step;
+  const orange='#ff7f0e',green='#008000',blue='#1f77b4';
+  const panels=[
+    {name:'Steer angle (deg)',size:210,least:10,lines:[['modelV2 desired angle',orange,(p,i)=>p.model[i]/10],['carState.steeringAngleDeg',green,(p,i)=>p.wheel[i]/10]]},
+    {name:'Error (deg)',size:120,least:5,lines:[['desired - steeringAngleDeg',blue,(p,i)=>(p.model[i]-p.wheel[i])/10]]},
+    {name:'Steer torque',size:110,fixed:1.1,lines:[['carOutput.actuatorsOutput.torque',green,(p,i)=>p.torque[i]/100]]},
+    {name:'Velocity (km/h)',size:100,floor:0,least:10,lines:[['carState.vEgo',blue,(p,i)=>p.kmh[i]]]}];
+  let span=20,mid=first+Math.min(10,(final-first)/2),mark=null;
+  const nice=(range,n)=>{const e=10**Math.floor(Math.log10(range/n));return e*([1,2,5,10].find(m=>m*e>=range/n)||10)};
+  plot=()=>{
+    const k=window.devicePixelRatio||1,w=cv.clientWidth,h=620;if(!w)return;
+    cv.width=w*k;cv.height=h*k;q.setTransform(k,0,0,k,0,0);q.fillStyle='#fff';q.fillRect(0,0,w,h);
+    const all=span>=final-first,wide=all?final-first:span,x0=all?first:Math.max(first,Math.min(final-wide,mid-wide/2)),left=46,right=w-8,x=s=>left+(s-x0)/wide*(right-left);
+    where.disabled=all;where.min=Math.min(first+span/2,final);where.max=Math.max(final-span/2,+where.min);where.value=mid;
+    const seen=[];
+    for(const p of z.pieces){const a=Math.max(0,Math.floor((x0-p.t)/z.step)),b=Math.min(p.wheel.length-1,Math.ceil((x0+wide-p.t)/z.step));if(a<=b)seen.push([p,a,b])}
+    const skip=Math.max(1,Math.floor(wide/z.step/(right-left)/2));
+    let y0=10;
+    q.lineJoin='round';
+    for(const g of panels){
+      let low=g.floor??1e9,high=-1e9;
+      if(g.fixed){low=-g.fixed;high=g.fixed}
+      else{
+        for(const[p,a,b]of seen)for(let i=a;i<=b;i++)for(const l of g.lines){const v=l[2](p,i);if(v<low)low=v;if(v>high)high=v}
+        if(high<low){low=0;high=1}
+        const more=Math.max(0,g.least-(high-low))/2;if(g.floor==null)low-=more;high+=more;const pad=(high-low)*.08;if(g.floor==null)low-=pad;high+=pad;
+      }
+      const y=v=>y0+(high-v)/(high-low)*g.size;
+      for(const[p,a,b]of seen){ // who steers: grey without openpilot, yellow with the hand on the wheel
+        for(let i=a;i<=b;){let j=i;while(j<=b&&p.who[j]===p.who[i])j++;const f=p.who[i]&2?'#fff1c2':p.who[i]&1?'':'#ececec';if(f){q.fillStyle=f;const from=Math.max(left,x(p.t+i*z.step)),to=Math.min(right,x(p.t+j*z.step));q.fillRect(from,y0,Math.max(0,to-from),g.size)}i=j}
+      }
+      q.font='11px "DejaVu Sans",sans-serif';q.lineWidth=1;q.textBaseline='middle';
+      const sy=g.fixed?.5:nice(high-low,g.size/36);
+      for(let v=Math.ceil(low/sy)*sy;v<=high+1e-9;v+=sy){const Y=Math.round(y(v))+.5;q.strokeStyle='#b0b0b0';q.beginPath();q.moveTo(left,Y);q.lineTo(right,Y);q.stroke();q.fillStyle='#000';q.textAlign='right';q.fillText(+v.toFixed(2),left-5,Y)}
+      const sx=nice(wide,Math.max(3,w/80));
+      q.textAlign='center';q.textBaseline='top';
+      for(let s=Math.ceil(x0/sx)*sx;s<=x0+wide+1e-9;s+=sx){const X=Math.round(x(s))+.5;q.strokeStyle='#b0b0b0';q.beginPath();q.moveTo(X,y0);q.lineTo(X,y0+g.size);q.stroke();if(g===panels[panels.length-1]){q.fillStyle='#000';const n=+s.toFixed(1),W=q.measureText(n).width/2;q.fillText(n,Math.min(X,w-W-2),y0+g.size+5)}}
+      q.save();q.beginPath();q.rect(left,y0,right-left,g.size);q.clip();
+      for(const l of g.lines){q.strokeStyle=l[1];q.lineWidth=2;for(const[p,a,b]of seen){q.beginPath();for(let i=a;i<=b;i+=skip){const X=x(p.t+i*z.step),Y=y(l[2](p,i));i===a?q.moveTo(X,Y):q.lineTo(X,Y)}q.stroke()}}
+      if(mark!=null&&mark>=x0&&mark<=x0+wide){q.strokeStyle='#000';q.lineWidth=1;q.setLineDash([4,3]);q.beginPath();q.moveTo(x(mark),y0);q.lineTo(x(mark),y0+g.size);q.stroke();q.setLineDash([])}
+      q.restore();
+      q.strokeStyle='#000';q.lineWidth=1;q.strokeRect(left+.5,y0+.5,right-left-1,g.size-1);
+      // the legend goes to the emptier upper corner
+      q.font='10px "DejaVu Sans",sans-serif';q.textAlign='left';q.textBaseline='middle';
+      const lw=Math.max(...g.lines.map(l=>q.measureText(l[0]).width))+34,lh=g.lines.length*14+6;
+      const hits=(X,Y)=>{let n=0;for(const[p,a,b]of seen)for(let i=a;i<=b;i+=skip){const px=x(p.t+i*z.step);if(px>=X&&px<=X+lw)for(const l of g.lines){const py=y(l[2](p,i));if(py>=Y-3&&py<=Y+lh+3)n++}}return n};
+      const[X,Y]=[[right-lw-5,y0+5],[left+5,y0+5],[right-lw-5,y0+g.size-lh-5],[left+5,y0+g.size-lh-5]].map(c=>[c,hits(...c)]).sort((a,b)=>a[1]-b[1])[0][0];
+      q.fillStyle='#ffffffd9';q.strokeStyle='#ccc';q.beginPath();q.roundRect?q.roundRect(X,Y,lw,lh,3):q.rect(X,Y,lw,lh);q.fill();q.stroke();
+      g.lines.forEach((l,i)=>{const Q=Y+10+i*14;q.strokeStyle=l[1];q.lineWidth=2;q.beginPath();q.moveTo(X+6,Q);q.lineTo(X+24,Q);q.stroke();q.fillStyle='#000';q.fillText(l[0],X+29,Q)});
+      q.save();q.translate(10,y0+g.size/2);q.rotate(-Math.PI/2);q.textAlign='center';q.fillStyle='#000';q.fillText(g.name,0,0);q.restore();
+      y0+=g.size+12;
+    }
+    q.textAlign='center';q.textBaseline='top';q.font='11px "DejaVu Sans",sans-serif';q.fillStyle='#000';q.fillText('Time (s)',(left+right)/2,y0+10);
+    cv.at=X=>x0+(X-left)/(right-left)*wide;
+    const p=mark!=null&&z.pieces.find(p=>mark>=p.t&&mark<p.t+p.wheel.length*z.step),i=p&&Math.floor((mark-p.t)/z.step);
+    el('value').textContent=p?`${clock(Math.floor(mark))} · 模型 ${(p.model[i]/10).toFixed(1)}° · 方向盤 ${(p.wheel[i]/10).toFixed(1)}° · 差 ${((p.model[i]-p.wheel[i])/10).toFixed(1)}° · 力道 ${p.torque[i]}% · ${p.kmh[i]} km/h${p.who[i]&2?' · 你有出力':p.who[i]&1?'':' · OP 沒在轉向'}`:'灰底：OP 沒在轉向。黃底：你的手有出力。';
+    for(const[b,s]of spans)b.className=s===span?'on':'';
+  };
+  const spans=[[10,'10 秒'],[20,'20 秒'],[60,'1 分'],[300,'5 分'],[1e9,'整趟']].map(([s,name])=>{const b=make('button','',name);b.onclick=()=>{span=s;plot()};el('spans').append(b);return[b,s]});
+  for(const b of t.turns){const at=b.second;const j=make('button','',`${b.clock||clock(b.second)} 往${b.side} ${b.angle}°${b.driver?' 你轉的':b.good?' ✓':''}`);j.onclick=()=>{for(const o of el('jumps').children)o.className='';j.className='on';span=20;mid=at+4;mark=null;plot()};el('jumps').append(j)}
+  where.oninput=()=>{mid=+where.value;plot()};
+  cv.onclick=e=>{mark=cv.at(e.offsetX);plot()};
+  addEventListener('resize',()=>plot());
+  const best=[...el('jumps').children][Math.max(0,t.turns.findIndex(b=>!b.driver))];
+  best?best.onclick():plot();
+}
 const k=t.closely;
 if(k){
   el('closelyset').textContent=(k.on==null?'開關：沒有紀錄':k.on?'開關：開':'開關：關')+(k.learned==null?'':' · 自動學到的延遲 '+k.learned+' 秒');

@@ -16,6 +16,7 @@ SHARP = 40.0      # degrees at the steering wheel
 TAIWAN = 8 * 3600
 FULL = 0.97       # share of the largest torque
 DRIVER = 350.0   # driver torque from which on the car counts it as steering. Against the turn, openpilot has to give way
+PULLED, PULL = 30.0, 150.0  # degrees further than asked, with this much torque at the steering wheel into the turn: a hand turned it, not openpilot
 LATE = 0.31       # s, the wanted angle is meant for this much later
 
 
@@ -82,15 +83,24 @@ def judge(r):
   # the wheel's own inertia also shows up at the sensor, against the turn. Only torque into the turn is surely a hand
   hands, against = (r[:, 7] > 0) & (sensor > 0), sensor < -DRIVER
   use = active & ~hands & (np.maximum(angle, asked) > 20)
-  n = {"angle": angle.max(), "model": model[active].max() if active.any() else 0.0, "limited": limited[active].max() if active.any() else 0.0,
+  top = limited[active].max() if active.any() else 0.0
+  pulled = active & (angle - asked > PULLED) & (sensor > PULL)
+  driver = angle.max() > top + PULLED and pulled.sum() * step > 0.3
+  if driver:  # what openpilot did before the hand took over still counts
+    use &= np.arange(len(r)) < pulled.argmax()
+  n = {"angle": angle.max(), "model": model[active].max() if active.any() else 0.0, "limited": top,
        "hands": (hands & active).sum() * step, "against": (against & active).sum() * step,
        "sensor": (sensor.min(), sensor.max()),
        "full": (use & (torque > FULL)).sum() * step, "torque": torque[active].max() if active.any() else 0.0,
        "held": (use & (model - limited > np.maximum(8.0, 0.12 * np.abs(model)))).sum() * step,
        "short": float((asked - angle)[use].max()) if use.any() else 0.0, "speed": r[:, 1].mean() * 3.6}
+  behind = n["short"] > max(12.0, 0.15 * n["limited"])
+  n["driver"] = bool(driver and not behind)
   verdicts = []
   if active.mean() < 0.5:
     return n, ["OP 沒有在轉"]
+  if n["driver"]:
+    return n, [f"應該是你的手轉的，OP 最多只要 {max(n['limited'], 0):.0f} 度"]
   if n["hands"] > 0.5:
     verdicts.append(f"有人順著幫忙轉 {n['hands']:.1f} 秒")
   if n["against"] > 0.1:
@@ -99,7 +109,7 @@ def judge(r):
     verdicts.append(f"力道到頂 {n['full']:.1f} 秒")
   if n["held"] > 0.3:
     verdicts.append(f"模型要更彎，被安全限制壓住 {n['held']:.1f} 秒")
-  if n["short"] > max(12.0, 0.15 * n["limited"]):
+  if behind:
     verdicts.append(f"沒跟上，最多差 {n['short']:.0f} 度")
   return n, verdicts or ["有跟上模型"]
 

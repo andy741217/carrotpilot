@@ -94,6 +94,24 @@ class TestTrip(unittest.TestCase):
     self.assertIn("最短 1.", report["events"][0]["text"])
     self.assertAlmostEqual(report["follow"]["least"], 0.5, delta=0.05)
 
+  def test_steering_plots(self):
+    import numpy as np
+    drive = Drive().go(1)
+    t = np.arange(1001.0, 1011.0, 0.04)
+    rows = np.zeros((len(t), 10))
+    rows[:, 0], rows[:, 1], rows[:, 2], rows[:, 3], rows[:, 5] = t, 10.0, 10 * (t - 1001), 10 * (t - 1001) + 5, 0.5
+    rows[:, 6], rows[:, 7] = t < 1006, t > 1004
+    drive.trip.plot(rows)
+    plots = drive.report()["steering"]
+    piece = plots["pieces"][0]
+    self.assertEqual({len(piece[k]) for k in ("wheel", "model", "torque", "kmh", "who")}, {len(piece["wheel"])})
+    self.assertAlmostEqual(len(piece["wheel"]) * plots["step"], 10.0, delta=0.2)
+    self.assertEqual((piece["wheel"][20], piece["model"][20], piece["torque"][20], piece["kmh"][20]), (200, 250, 50, 36))
+    self.assertEqual([piece["who"][i] for i in (10, 40, 80)], [1, 3, 2])
+
+  def test_no_full_log_no_plots(self):
+    self.assertEqual(Drive().go(1).report()["steering"]["pieces"], [])
+
   def test_frames_that_are_missing(self):
     trip = Trip()
     for i, frame in enumerate([1, 2, 3, 13, 14]):
