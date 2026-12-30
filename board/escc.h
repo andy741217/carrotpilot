@@ -38,7 +38,18 @@ static int escc_forward(int bus_number, CANPacket_t *msg) {
     // A-CAN: listen only
   }
   #else
-  const int ret = escc_route(&escc, bus_number, msg->addr, len, msg->data, now);
+  int ret = ESCC_BLOCK;
+  if (escc_asked(bus_number, msg->extended != 0U, msg->addr, len, msg->data)) {
+    // to the one who asks, and the question goes no further
+    CANPacket_t answer;
+    (void)memcpy(&answer, msg, sizeof(answer));
+    answer.addr = ESCC_ANSWER;
+    escc_answer(answer.data);
+    can_set_checksum(&answer);
+    can_send(&answer, ESCC_CAR_BUS, true);
+  } else {
+    ret = escc_route(&escc, bus_number, msg->addr, len, msg->data, now);
+  }
   #endif
 
   if (msg->extended != 0U) {

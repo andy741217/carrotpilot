@@ -48,6 +48,8 @@ class TestESCC(unittest.TestCase):
 #include <stdbool.h>
 #include "escc_canfd_core.h"
 static escc_state_t st;
+int asked(int bus, bool extended, uint32_t addr, uint8_t len, const uint8_t *data) { return escc_asked(bus, extended, addr, len, data); }
+void answer(uint8_t *data) { escc_answer(data); }
 int steering(uint8_t *data) { return escc_steering_for_drv(&st, 0xEA, 24, data); }
 void init(void) { escc_init(&st); }
 void tick(uint32_t t) { escc_tick(&st, t); }
@@ -78,6 +80,17 @@ int route(int bus, uint32_t addr, uint8_t len, const uint8_t *data, uint32_t t) 
       self.assertEqual(self.route(DRV, addr, 1), BLOCK)
     for addr in (0x160, 0x1DA, 0x345):  # AEB
       self.assertEqual(self.route(DRV, addr, 1), CAR)
+
+  def test_answers_only_the_question(self):
+    question = b"KSDV1?\x00\x00"
+    self.assertTrue(self.lib.asked(CAR, True, 0x18DAE5F1, 8, question))
+    for args in ((DRV, True, 0x18DAE5F1, 8, question), (1, True, 0x18DAE5F1, 8, question), (CAR, False, 0x18DAE5F1, 8, question),
+                 (CAR, True, 0x18DAE5F2, 8, question), (CAR, True, 0x18DAE5F1, 7, question), (CAR, True, 0x18DAE5F1, 8, b"KSDV1!\x00\x00"),
+                 (CAR, True, 0x18DAE5F1, 8, bytes(8)), (CAR, True, 0x18DAF1E5, 8, question)):
+      self.assertFalse(self.lib.asked(*args), args)
+    data = ctypes.create_string_buffer(8)
+    self.lib.answer(data)
+    self.assertEqual(data.raw, b"KSDV1!\x01\x00")
 
   def test_adas_unit_sees_its_own_steering_only(self):
     def shown(real, other=0):

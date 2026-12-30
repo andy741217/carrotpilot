@@ -7,7 +7,7 @@
 // suddenly speed up or steer because openpilot is gone. Until then the car hears no steering or speed command at all.
 // One bit is changed on the way to the DRV: LKA_ACTIVE of the power steering (0xEA) says whether the DRV's own request is carried out. With
 // openpilot steering and the DRV not, the DRV took it for a fault after 0.14 s, and switched its emergency braking off with it.
-// This firmware makes no message of its own, it only fills the empty car slots of the DRV's 0x1EA (cluster_cars.h). 0x160 (emergency braking), 0x1DA and 0x345 are never held back.
+// This firmware makes no message of its own, except for one answer when openpilot asks whether it is there. It only fills the empty car slots of the DRV's 0x1EA (cluster_cars.h). 0x160 (emergency braking), 0x1DA and 0x345 are never held back.
 #ifndef ESCC_CANFD_CORE_H
 #define ESCC_CANFD_CORE_H
 #include <stdbool.h>
@@ -16,6 +16,11 @@
 #define ESCC_CAR_BUS 0
 #define ESCC_DRV_BUS 2
 #define ESCC_BLOCK (-1)
+
+// openpilot asks once, before it knows how to drive: is the ESCC there? A 29 bit diagnostic address that no ECU of the car has.
+#define ESCC_ASK 0x18DAE5F1U
+#define ESCC_ANSWER 0x18DAF1E5U
+#define ESCC_ANSWER_VERSION 1U
 
 typedef struct {
   uint32_t addr;
@@ -126,6 +131,22 @@ static int escc_route(escc_state_t *s, int bus, uint32_t addr, uint8_t len, cons
     // A-CAN: listen only
   }
   return ret;
+}
+
+static bool escc_asked(int bus, bool extended, uint32_t addr, uint8_t len, const uint8_t *dat) {
+  static const uint8_t QUESTION[8] = {'K', 'S', 'D', 'V', '1', '?', 0U, 0U};
+  bool ret = (bus == ESCC_CAR_BUS) && extended && (addr == ESCC_ASK) && (len == 8U);
+  for (uint8_t i = 0U; ret && (i < 8U); i++) {
+    ret = dat[i] == QUESTION[i];
+  }
+  return ret;
+}
+
+static void escc_answer(uint8_t *dat) {
+  static const uint8_t ANSWER[8] = {'K', 'S', 'D', 'V', '1', '!', ESCC_ANSWER_VERSION, 0U};
+  for (uint8_t i = 0U; i < 8U; i++) {
+    dat[i] = ANSWER[i];
+  }
 }
 
 // Power steering on its way to the DRV, while openpilot steers. True: data was changed and needs a new checksum.
