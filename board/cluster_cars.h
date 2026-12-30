@@ -34,6 +34,11 @@
 #define CARS_HOLD_BESIDE 0.8f  // the same next to us, where the radars lose a car for a moment
 #define CARS_TAKEOVER 0.2f     // s that another car has to be CARS_NEARER before it gets the slot
 #define CARS_NEARER 2.0f
+// What is drawn moves calmer than what is measured
+#define CARS_DRAW_GAIN 0.2f    // of the way to the measured distance per step, on top of the car's own speed
+#define CARS_DRAW_JUMP 4.0f    // m, from there on it is no noise
+#define CARS_DRAW_SIDE 0.4f    // m that a car has to move to the side before its icon does
+#define CARS_DRAW_SIDE_SPEED 1.2f  // m/s
 
 typedef struct {
   bool valid;
@@ -45,6 +50,7 @@ typedef struct {
   bool used;
   bool car;         // seen driving
   float x, y, vx, vy;
+  float draw_x, draw_y, side;  // the icon, and where it is going to the side
   float missing;    // s without a measurement
   float way;        // m driven in one go
   float standing;   // s
@@ -249,6 +255,9 @@ static void cars_measure(cars_state_t *s, const cars_object_t *o, float age, boo
     k->way = 0.0f;
     k->standing = 0.0f;
     k->front = x > 0.0f;
+    k->draw_x = x;
+    k->draw_y = y;
+    k->side = y;
     taken[empty] = true;
   } else {
     // full
@@ -285,9 +294,30 @@ static void cars_judge(cars_state_t *s, float dt) {
           k->car = false;
         }
       }
-      if (k->x > 0.5f) {
+    }
+  }
+}
+
+static void cars_draw(cars_state_t *s, float dt) {
+  for (int i = 0; i < CARS_TRACKS; i++) {
+    cars_track_t *k = &s->tracks[i];
+    if (k->used) {
+      k->draw_x += k->vx * dt;
+      k->draw_x += CARS_DRAW_GAIN * (k->x - k->draw_x);
+      if (cars_abs(k->x - k->draw_x) > CARS_DRAW_JUMP) {
+        k->draw_x = k->x;
+      }
+      if (!k->car) {
+        k->side = k->y;  // not shown yet
+        k->draw_y = k->y;
+      }
+      if (cars_abs(k->y - k->side) > CARS_DRAW_SIDE) {
+        k->side = k->y;
+      }
+      k->draw_y += cars_clip(k->side - k->draw_y, -CARS_DRAW_SIDE_SPEED * dt, CARS_DRAW_SIDE_SPEED * dt);
+      if (k->draw_x > 0.5f) {
         k->front = true;
-      } else if (k->x < -0.5f) {
+      } else if (k->draw_x < -0.5f) {
         k->front = false;
       } else {
         // right beside us it stays where it was
@@ -306,6 +336,7 @@ static bool cars_fits(const cars_track_t *k, int slot) {
 }
 
 static void cars_choose(cars_state_t *s, float dt) {
+  const int before[4] = {s->slots[0].track, s->slots[1].track, s->slots[2].track, s->slots[3].track};
   for (int slot = 0; slot < 4; slot++) {
     cars_slot_t *q = &s->slots[slot];
     int nearest = -1;
@@ -314,7 +345,10 @@ static void cars_choose(cars_state_t *s, float dt) {
         nearest = i;
       }
     }
-    const bool held = (q->track >= 0) && cars_fits(&s->tracks[q->track], slot);
+    // A car that passes us, or that we pass, gets its new slot at once: its old one is empty from this message on
+    const int other = before[(slot + 2) % 4];
+    const bool crossed = (other >= 0) && (other == nearest) && (q->track != other);
+    const bool held = !crossed && (q->track >= 0) && cars_fits(&s->tracks[q->track], slot);
     if (!held) {
       q->track = nearest;
       q->rival = -1;
@@ -355,6 +389,7 @@ static void cars_step(cars_state_t *s, uint32_t now) {
     }
   }
   cars_judge(s, dt);
+  cars_draw(s, dt);
   cars_choose(s, dt);
 }
 
@@ -380,8 +415,8 @@ static bool cars_fill(cars_state_t *s, uint8_t *dat, uint8_t len, uint32_t now) 
         // A car that the ADAS unit shows itself stays as it is
         if ((track >= 0) && (cars_bits(dat, f[4], 3U) == 0U)) {
           const cars_track_t *k = &s->tracks[track];
-          const float distance = cars_clip(cars_abs(k->x), 0.4f, (slot < 2) ? CARS_MAX_FRONT : 25.5f);
-          const float lateral = cars_clip(cars_abs(k->y) - 0.5f, 2.7f, 6.3f);
+          const float distance = cars_clip(cars_abs(k->draw_x), 0.4f, (slot < 2) ? CARS_MAX_FRONT : 25.5f);
+          const float lateral = cars_clip(cars_abs(k->draw_y) - 0.5f, 2.7f, 6.3f);
           cars_set_bits(dat, f[0], f[1], (uint32_t)((distance * 10.0f) + 0.5f));
           cars_set_bits(dat, f[2], f[3], (uint32_t)((lateral * 10.0f) + 0.5f));
           cars_set_bits(dat, f[4], 3U, 1U);

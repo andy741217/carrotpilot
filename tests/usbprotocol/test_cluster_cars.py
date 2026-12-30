@@ -108,6 +108,37 @@ int fill(uint8_t *d, uint8_t l, uint32_t t) { return cars_fill(&s, d, l, t); }
     self.assertEqual((names[0], names[-1]), ("RF", "RR"))
     self.assertEqual(names, sorted(names, key=("RF", "RR").index))
 
+  def test_passes_someone_who_stays_ahead(self):
+    """Both are shown until the one that passes is ahead of us, then the nearer one, without a frame in between"""
+    out = self.drive(12, [("both", -20.0, 3.4, 2.5), ("ahead", 40.0, 3.4, 0.0)])
+    first = next(i for i, o in enumerate(out) if "LR" in o)
+    change = next(i for i, o in enumerate(out) if i > first and "LR" not in o)
+    self.assertTrue(all(o["LF"][0] > 39 for o in out[first + 10:change]))
+    self.assertLess(max(o["LF"][0] for o in out[change:]), 15)
+    self.assertLess(out[change]["LF"][0], 1.5)
+
+  def test_icons_do_not_shake(self):
+    rng = random.Random(3)
+    out = []
+    for i in range(300):
+      self.around(0x279, -15.0 + i * 0.02 + rng.gauss(0, 0.2), 3.6 + rng.gauss(0, 0.15), 0.4 + rng.gauss(0, 0.2))
+      out.append(self.step())
+    shown = [o["LR"] for o in out[60:]]
+    self.assertLessEqual(len({lateral for _, lateral in shown}), 12)
+    self.assertLess(sum(abs(b[1] - a[1]) for a, b in zip(shown, shown[1:], strict=False)), 1.5)
+    self.assertLess(max(abs(b[0] - a[0]) for a, b in zip(shown, shown[1:], strict=False)), 0.31)
+    self.assertAlmostEqual(shown[-1][0], 9.0, delta=0.4)
+
+  def test_changes_lane_towards_us(self):
+    for _ in range(60):
+      self.ahead(0x180, 15.0, 5.5, 0.0)
+      out = self.step()
+    self.assertGreater(out["LF"][1], 4.5)
+    for i in range(60):
+      self.ahead(0x180, 15.0, max(5.5 - i * 0.05, 3.3), 0.0)
+      out = self.step()
+    self.assertLess(out["LF"][1], 3.3)
+
   def test_only_driving_cars(self):
     for name, x, vx in (("parked", 60.0, -20.0), ("towards us", 60.0, -35.0)):
       with self.subTest(name):
