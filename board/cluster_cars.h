@@ -1,0 +1,395 @@
+// Cars in the next lanes for the instrument cluster of the EV6, from the corner radars on the A-CAN. No hardware access.
+//
+// The ADAS unit leaves the four car slots of 0x1EA empty. We hear the corner radars ourselves, follow every object, keep those that have been
+// seen driving, and write the nearest one of each quarter into the ADAS unit's own message on its way to the car. Its rate, counter and all
+// other fields stay. Display only: nothing in here steers, brakes or accelerates.
+//
+// Axes: x ahead of our front bumper, y to the left, m and m/s, speeds relative to us. Times are us and may wrap.
+#ifndef CLUSTER_CARS_H
+#define CLUSTER_CARS_H
+#include <stdbool.h>
+#include <stdint.h>
+
+#define CARS_ALL_SLOTS 40      // 0x279-0x287, 0x241-0x24F: all around us, center of a car. 0x180-0x184, two each: ahead, its rear bumper
+#define CARS_BANK_SIZE 15
+#define CARS_AHEAD_FIRST 30
+#define CARS_TRACKS 24
+#define CARS_FRESH_US 200000U
+#define CARS_EGO_FRESH_US 500000U
+
+#define CARS_HALF_LENGTH 2.1f
+#define CARS_LATERAL_OFFSET 0.3f
+#define CARS_MIN_Y 1.4f
+#define CARS_MAX_Y 6.3f
+#define CARS_MAX_Y_BESIDE 4.8f  // within CARS_BESIDE there is no second lane, only walls and rails that move along with us
+#define CARS_BESIDE 10.0f
+#define CARS_MAX_FRONT 60.0f
+#define CARS_MAX_REAR 25.5f
+#define CARS_MOVING 1.5f       // m/s over ground
+#define CARS_WAY 5.0f          // m driven in one go before a target counts as a car, parked ones seem to move by up to about 3 m
+#define CARS_STANDING 2.0f     // s that a car stands while we drive until it counts as parked
+#define CARS_DRIVING 3.0f
+#define CARS_STEER_TO_CURVE 0.000376155f  // 1/m per degree of steering wheel: steer ratio 16, wheelbase 2.9 m
+#define CARS_HOLD 0.3f         // s without a measurement
+#define CARS_HOLD_BESIDE 0.8f  // the same next to us, where the radars lose a car for a moment
+#define CARS_TAKEOVER 0.2f     // s that another car has to be CARS_NEARER before it gets the slot
+#define CARS_NEARER 2.0f
+
+typedef struct {
+  bool valid;
+  uint32_t t;
+  float x, y, vx, vy;
+} cars_object_t;
+
+typedef struct {
+  bool used;
+  bool car;         // seen driving
+  float x, y, vx, vy;
+  float missing;    // s without a measurement
+  float way;        // m driven in one go
+  float standing;   // s
+  bool front;       // quarter, with hysteresis
+} cars_track_t;
+
+typedef struct {
+  int track;        // -1: empty
+  int rival;
+  float rival_time;
+} cars_slot_t;
+
+typedef struct {
+  cars_object_t objects[CARS_ALL_SLOTS];
+  cars_track_t tracks[CARS_TRACKS];
+  cars_slot_t slots[4];  // left front, right front, left rear, right rear
+  float v_ego;           // m/s
+  float steer;           // degrees, positive to the left
+  bool v_seen, steer_seen, stepped;
+  uint32_t v_t, steer_t, step_t;
+} cars_state_t;
+
+static float cars_abs(float v) {
+  return (v < 0.0f) ? -v : v;
+}
+
+static float cars_clip(float v, float lo, float hi) {
+  float ret = v;
+  if (v < lo) {
+    ret = lo;
+  } else if (v > hi) {
+    ret = hi;
+  } else {
+    // inside
+  }
+  return ret;
+}
+
+// little endian bits as in the DBC
+static uint32_t cars_bits(const uint8_t *dat, uint32_t start, uint32_t size) {
+  uint32_t ret = 0U;
+  for (uint32_t i = 0U; i < size; i++) {
+    const uint32_t bit = start + i;
+    ret |= ((uint32_t)((dat[bit / 8U] >> (bit % 8U)) & 1U)) << i;
+  }
+  return ret;
+}
+
+static void cars_set_bits(uint8_t *dat, uint32_t start, uint32_t size, uint32_t value) {
+  for (uint32_t i = 0U; i < size; i++) {
+    const uint32_t bit = start + i;
+    const uint8_t mask = (uint8_t)(1U << (bit % 8U));
+    if (((value >> i) & 1U) != 0U) {
+      dat[bit / 8U] |= mask;
+    } else {
+      dat[bit / 8U] &= (uint8_t)(~mask);
+    }
+  }
+}
+
+static float cars_signed(const uint8_t *dat, uint32_t start, uint32_t size, float factor) {
+  const uint32_t raw = cars_bits(dat, start, size);
+  const uint32_t sign = 1UL << (size - 1U);
+  const int32_t value = ((raw & sign) != 0U) ? ((int32_t)raw - (int32_t)(1UL << size)) : (int32_t)raw;
+  return (float)value * factor;
+}
+
+static void cars_init(cars_state_t *s) {
+  for (int i = 0; i < CARS_ALL_SLOTS; i++) {
+    s->objects[i].valid = false;
+  }
+  for (int i = 0; i < CARS_TRACKS; i++) {
+    s->tracks[i].used = false;
+  }
+  for (int i = 0; i < 4; i++) {
+    s->slots[i].track = -1;
+    s->slots[i].rival = -1;
+    s->slots[i].rival_time = 0.0f;
+  }
+  s->v_seen = false;
+  s->steer_seen = false;
+  s->stepped = false;
+}
+
+// A-CAN frames
+static void cars_radar(cars_state_t *s, uint32_t addr, uint8_t len, const uint8_t *dat, uint32_t now) {
+  int slot = -1;
+  if ((addr >= 0x279U) && (addr <= 0x287U)) {
+    slot = (int)(addr - 0x279U);
+  } else if ((addr >= 0x241U) && (addr <= 0x24FU)) {
+    slot = CARS_BANK_SIZE + (int)(addr - 0x241U);
+  } else {
+    // not the objects around us
+  }
+  if ((slot >= 0) && (len == 24U)) {
+    cars_object_t *o = &s->objects[slot];
+    const float x = cars_signed(dat, 64U, 12U, 0.1f);
+    o->t = now;
+    o->x = x - CARS_HALF_LENGTH;
+    o->y = cars_signed(dat, 76U, 11U, 0.1f) + CARS_LATERAL_OFFSET;
+    o->vx = cars_signed(dat, 87U, 11U, 0.1f);
+    o->vy = cars_signed(dat, 98U, 10U, 0.1f);
+    // Farther ahead the other list is better
+    o->valid = (x < 10.0f) && (x > -40.0f) && ((x < -1.0f) || (cars_abs(o->y) > CARS_MIN_Y));
+  }
+  if ((addr >= 0x180U) && (addr <= 0x184U) && (len == 32U)) {
+    for (uint32_t i = 0U; i < 2U; i++) {
+      const uint32_t b = i * 128U;
+      cars_object_t *o = &s->objects[CARS_AHEAD_FIRST + (int)((addr - 0x180U) * 2U) + (int)i];
+      o->t = now;
+      o->x = (float)cars_bits(dat, 64U + b, 13U) * 0.05f;
+      o->y = ((float)cars_bits(dat, 78U + b, 12U) * 0.05f) - 102.4f;
+      o->vx = ((float)cars_bits(dat, 91U + b, 12U) * 0.05f) - 100.0f;
+      o->vy = ((float)cars_bits(dat, 104U + b, 10U) * 0.05f) - 25.0f;
+      o->valid = (cars_bits(dat, 24U + b, 7U) > 0U) && (o->x < (CARS_MAX_FRONT + 10.0f)) && (o->vx > -99.0f) &&
+                 ((o->x > 0.2f) || (cars_abs(o->y) > CARS_MIN_Y));
+    }
+  }
+}
+
+// E-CAN frames of the car
+static void cars_ego(cars_state_t *s, uint32_t addr, uint8_t len, const uint8_t *dat, uint32_t now) {
+  if ((addr == 0xA0U) && (len == 24U)) {
+    uint32_t sum = 0U;
+    for (uint32_t i = 0U; i < 4U; i++) {
+      sum += cars_bits(dat, 64U + (i * 16U), 14U);
+    }
+    s->v_ego = (float)sum * (0.03125f / 4.0f / 3.6f);
+    s->v_t = now;
+    s->v_seen = true;
+  } else if ((addr == 0x125U) && (len == 16U)) {
+    s->steer = cars_signed(dat, 24U, 16U, 0.1f);
+    s->steer_t = now;
+    s->steer_seen = true;
+  } else {
+    // nothing for us
+  }
+}
+
+// Forget the tracks that are gone, and where the others should be now
+static void cars_predict(cars_state_t *s, float dt) {
+  for (int i = 0; i < CARS_TRACKS; i++) {
+    cars_track_t *k = &s->tracks[i];
+    if (k->used) {
+      k->x += k->vx * dt;
+      k->y += k->vy * dt;
+      k->missing += dt;
+      const bool beside = (k->x > -8.0f) && (k->x < 8.0f) && k->car;
+      k->used = k->missing <= (beside ? CARS_HOLD_BESIDE : CARS_HOLD);
+    }
+  }
+}
+
+static bool cars_same(float dx, float dy, float dv) {
+  return (cars_abs(dx) < 4.0f) && (cars_abs(dy) < 1.7f) && (cars_abs(dv) < 3.0f);
+}
+
+static void cars_measure(cars_state_t *s, const cars_object_t *o, float age, bool taken[CARS_TRACKS]) {
+  const float x = o->x + (o->vx * age);
+  const float y = o->y + (o->vy * age);
+  int best = -1;
+  float best_miss = 0.0f;
+  int empty = -1;
+  bool again = false;
+  for (int i = 0; i < CARS_TRACKS; i++) {
+    const cars_track_t *k = &s->tracks[i];
+    if (!k->used) {
+      empty = i;
+    } else if (cars_same(x - k->x, y - k->y, o->vx - k->vx)) {
+      if (taken[i]) {
+        again = true;  // the lists overlap, an earlier one has this car already
+      } else {
+        const float miss = cars_abs(x - k->x) + (1.5f * cars_abs(y - k->y));
+        if ((best < 0) || (miss < best_miss)) {
+          best = i;
+          best_miss = miss;
+        }
+      }
+    } else {
+      // someone else
+    }
+  }
+  if (again) {
+    // nothing new
+  } else if (best >= 0) {
+    cars_track_t *k = &s->tracks[best];
+    k->x += 0.5f * (x - k->x);
+    k->y += 0.3f * (y - k->y);
+    k->vx += 0.5f * (o->vx - k->vx);
+    k->vy += 0.3f * (o->vy - k->vy);
+    k->missing = 0.0f;
+    taken[best] = true;
+  } else if (empty >= 0) {
+    cars_track_t *k = &s->tracks[empty];
+    k->used = true;
+    k->car = false;
+    k->x = x;
+    k->y = y;
+    k->vx = o->vx;
+    k->vy = 0.0f;
+    k->missing = 0.0f;
+    k->way = 0.0f;
+    k->standing = 0.0f;
+    k->front = x > 0.0f;
+    taken[empty] = true;
+  } else {
+    // full
+  }
+}
+
+// Cars are what has been seen driving: no parked cars, rails or signs
+static void cars_judge(cars_state_t *s, float dt) {
+  const float turn = s->v_ego * s->steer * CARS_STEER_TO_CURVE;
+  for (int i = 0; i < CARS_TRACKS; i++) {
+    cars_track_t *k = &s->tracks[i];
+    if (k->used) {
+      const float ground = k->vx + s->v_ego - (turn * k->y);
+      if (cars_abs(ground) > CARS_MOVING) {
+        if ((k->way * ground) < 0.0f) {
+          k->way = 0.0f;
+        }
+        k->way += ground * dt;
+        k->standing = 0.0f;
+        // Nobody who comes towards us
+        if (k->way >= CARS_WAY) {
+          k->car = true;
+        } else if (k->way <= -CARS_WAY) {
+          k->car = false;
+        } else {
+          // too early
+        }
+      } else {
+        k->way = 0.0f;
+        if (s->v_ego > CARS_DRIVING) {
+          k->standing += dt;
+        }
+        if (k->standing >= CARS_STANDING) {
+          k->car = false;
+        }
+      }
+      if (k->x > 0.5f) {
+        k->front = true;
+      } else if (k->x < -0.5f) {
+        k->front = false;
+      } else {
+        // right beside us it stays where it was
+      }
+    }
+  }
+}
+
+static bool cars_fits(const cars_track_t *k, int slot) {
+  const bool left = (slot == 0) || (slot == 2);
+  const bool front = slot < 2;
+  const float side = left ? k->y : -k->y;
+  const float farthest = ((k->x < CARS_BESIDE) && (k->x > -CARS_BESIDE)) ? CARS_MAX_Y_BESIDE : CARS_MAX_Y;
+  return k->used && k->car && (k->front == front) && (side >= CARS_MIN_Y) && (side <= farthest) &&
+         (cars_abs(k->x) <= (front ? CARS_MAX_FRONT : CARS_MAX_REAR));
+}
+
+static void cars_choose(cars_state_t *s, float dt) {
+  for (int slot = 0; slot < 4; slot++) {
+    cars_slot_t *q = &s->slots[slot];
+    int nearest = -1;
+    for (int i = 0; i < CARS_TRACKS; i++) {
+      if (cars_fits(&s->tracks[i], slot) && ((nearest < 0) || (cars_abs(s->tracks[i].x) < cars_abs(s->tracks[nearest].x)))) {
+        nearest = i;
+      }
+    }
+    const bool held = (q->track >= 0) && cars_fits(&s->tracks[q->track], slot);
+    if (!held) {
+      q->track = nearest;
+      q->rival = -1;
+    } else if (cars_abs(s->tracks[nearest].x) < (cars_abs(s->tracks[q->track].x) - CARS_NEARER)) {
+      q->rival_time = (q->rival == nearest) ? (q->rival_time + dt) : 0.0f;
+      q->rival = nearest;
+      if (q->rival_time >= CARS_TAKEOVER) {
+        q->track = nearest;
+        q->rival = -1;
+      }
+    } else {
+      q->rival = -1;
+    }
+  }
+}
+
+static void cars_step(cars_state_t *s, uint32_t now) {
+  float dt = (float)(now - s->step_t) * 1e-6f;
+  if (!s->stepped || (dt > 0.5f)) {
+    for (int i = 0; i < CARS_TRACKS; i++) {
+      s->tracks[i].used = false;
+    }
+    dt = 0.0f;
+  }
+  s->stepped = true;
+  s->step_t = now;
+
+  cars_predict(s, dt);
+  bool taken[CARS_TRACKS] = {false};
+  for (int i = 0; i < CARS_ALL_SLOTS; i++) {
+    cars_object_t *o = &s->objects[i];
+    if (o->valid) {
+      const uint32_t age = now - o->t;
+      if (age < CARS_FRESH_US) {
+        cars_measure(s, o, (float)age * 1e-6f, taken);
+      }
+      o->valid = false;  // every report counts once
+    }
+  }
+  cars_judge(s, dt);
+  cars_choose(s, dt);
+}
+
+// The ADAS unit's 0x1EA on its way to the car. True: data was changed and needs a new checksum.
+static bool cars_fill(cars_state_t *s, uint8_t *dat, uint8_t len, uint32_t now) {
+  // {distance: start, size}, {lateral: start, size}, {shown: start, 3 bits}
+  static const uint8_t FIELDS[4][5] = {
+    {46U, 11U, 64U, 7U, 72U},     // left front
+    {75U, 11U, 88U, 7U, 96U},     // right front
+    {139U, 8U, 152U, 6U, 160U},   // left rear
+    {163U, 8U, 172U, 6U, 184U},   // right rear
+  };
+  bool changed = false;
+  if (len == 32U) {
+    const bool ego = s->v_seen && s->steer_seen && ((now - s->v_t) < CARS_EGO_FRESH_US) && ((now - s->steer_t) < CARS_EGO_FRESH_US);
+    if (!ego) {
+      cars_init(s);
+    } else {
+      cars_step(s, now);
+      for (int slot = 0; slot < 4; slot++) {
+        const uint8_t *f = FIELDS[slot];
+        const int track = s->slots[slot].track;
+        // A car that the ADAS unit shows itself stays as it is
+        if ((track >= 0) && (cars_bits(dat, f[4], 3U) == 0U)) {
+          const cars_track_t *k = &s->tracks[track];
+          const float distance = cars_clip(cars_abs(k->x), 0.4f, (slot < 2) ? CARS_MAX_FRONT : 25.5f);
+          const float lateral = cars_clip(cars_abs(k->y) - 0.5f, 2.7f, 6.3f);
+          cars_set_bits(dat, f[0], f[1], (uint32_t)((distance * 10.0f) + 0.5f));
+          cars_set_bits(dat, f[2], f[3], (uint32_t)((lateral * 10.0f) + 0.5f));
+          cars_set_bits(dat, f[4], 3U, 1U);
+          changed = true;
+        }
+      }
+    }
+  }
+  return changed;
+}
+#endif

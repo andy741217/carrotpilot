@@ -167,6 +167,9 @@ build_project("panda_h7", base_project_h7, "./board/main.c", [])
 # stand-alone ESCC for a red panda
 build_project("escc_h7", base_project_h7, "./board/main.c", ["-DESCC"])
 
+# the same without openpilot: only the cars beside us in the cluster
+build_project("cluster_h7", base_project_h7, "./board/main.c", ["-DESCC", "-DESCC_CLUSTER_ONLY"])
+
 # body fw
 build_project("body_h7", base_project_h7, "./board/body/main.c", ["-DPANDA_BODY"])
 

@@ -4,7 +4,7 @@
 #include "board/drivers/drivers.h"
 
 #ifdef ESCC
-static int escc_rx(int bus_number, const CANPacket_t *msg);
+static int escc_rx(int bus_number, CANPacket_t *msg);
 #endif
 
 FDCAN_GlobalTypeDef *cans[PANDA_CAN_CNT] = {FDCAN1, FDCAN2, FDCAN3};
