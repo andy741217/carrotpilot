@@ -40,8 +40,11 @@
 // What is drawn moves calmer than what is measured
 #define CARS_DRAW_GAIN 0.2f    // of the way to the measured distance per step, on top of the car's own speed
 #define CARS_DRAW_JUMP 4.0f    // m, from there on it is no noise
-#define CARS_DRAW_SIDE 0.4f    // m that a car has to move to the side before its icon does
+#define CARS_DRAW_SIDE_FILTER 6.0f  // 1/s, first-order low-pass on the measured side position
+#define CARS_DRAW_SIDE_GAIN 2.0f    // 1/s, the icon follows that filtered position continuously, no step
 #define CARS_DRAW_SIDE_SPEED 1.2f  // m/s
+#define CARS_DRAW_NEAR 10.0f   // m, closer than this small side jitter does not move the icon
+#define CARS_DRAW_DEADZONE 0.15f  // m
 #define CARS_OP_FRESH_US 250000U
 #define CARS_LEAD_SIDE 1.0f    // m that openpilot shows the car ahead to the side: one that changes lanes
 #define CARS_LEAD_NEAR 5.0f    // m between it and the icon of the same car
@@ -56,7 +59,7 @@ typedef struct {
   bool used;
   bool car;         // seen driving
   float x, y, vx, vy;
-  float draw_x, draw_y, side;  // the icon, and where it is going to the side
+  float draw_x, draw_y, side, y_filtered;  // the icon, where it is going to the side, and the filtered measurement
   float missing;    // s without a measurement
   float way;        // m driven in one go
   float standing;   // s
@@ -316,6 +319,7 @@ static void cars_measure(cars_state_t *s, const cars_object_t *o, float age, boo
     k->draw_x = x;
     k->draw_y = y;
     k->side = y;
+    k->y_filtered = y;
     taken[empty] = true;
   } else {
     // full
@@ -368,11 +372,16 @@ static void cars_draw(cars_state_t *s, float dt) {
       if (!k->car) {
         k->side = k->y;  // not shown yet
         k->draw_y = k->y;
+        k->y_filtered = k->y;
       }
-      if (cars_abs(k->y - k->side) > CARS_DRAW_SIDE) {
-        k->side = k->y;
+      // Low-pass the side measurement, then let the icon follow it continuously with a small gain:
+      // a stepped target sat still and then jumped, which read as flicker next to us.
+      k->y_filtered += cars_clip(CARS_DRAW_SIDE_FILTER * dt, 0.0f, 0.3f) * (k->y - k->y_filtered);
+      const bool jitter = (cars_abs(k->draw_x) < CARS_DRAW_NEAR) && (cars_abs(k->y_filtered - k->draw_y) < CARS_DRAW_DEADZONE);
+      if (!jitter) {
+        k->side += cars_clip(CARS_DRAW_SIDE_GAIN * dt, 0.0f, 0.1f) * (k->y_filtered - k->side);
+        k->draw_y += cars_clip(k->side - k->draw_y, -CARS_DRAW_SIDE_SPEED * dt, CARS_DRAW_SIDE_SPEED * dt);
       }
-      k->draw_y += cars_clip(k->side - k->draw_y, -CARS_DRAW_SIDE_SPEED * dt, CARS_DRAW_SIDE_SPEED * dt);
       if (k->draw_x > 0.5f) {
         k->front = true;
       } else if (k->draw_x < -0.5f) {

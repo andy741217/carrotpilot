@@ -146,6 +146,30 @@ int fill(uint8_t *d, uint8_t l, uint32_t t) { return cars_fill(&s, d, l, t); }
       out = self.step()
     self.assertLess(out["LF"][1], 3.3)
 
+  def test_side_moves_continuously_not_in_a_step(self):
+    # established in the next lane, then the measurement moves 0.8 m to the side at once
+    for _ in range(60):
+      self.ahead(0x180, 15.0, 3.4, 0.0)
+      out = self.step()
+    before = out["LF"][1]
+    laterals = []
+    for _ in range(60):
+      self.ahead(0x180, 15.0, 4.2, 0.0)
+      laterals.append(self.step()["LF"][1])
+    # it starts moving right away, in small steps, and settles at the new place
+    self.assertGreater(laterals[9], before)
+    self.assertLessEqual(max(abs(b - a) for a, b in zip([before, *laterals], laterals, strict=False)), 0.11)
+    self.assertAlmostEqual(laterals[-1], 3.7, delta=0.15)
+
+  def test_near_side_jitter_does_not_move_the_icon(self):
+    for _ in range(60):
+      self.ahead(0x180, 5.0, 3.4, 0.0)
+      out = self.step()
+    before = out["LF"][1]
+    for i in range(40):
+      self.ahead(0x180, 5.0, 3.4 + (0.12 if i % 2 else -0.12), 0.0)
+      self.assertEqual(self.step()["LF"][1], before)
+
   def test_only_driving_cars(self):
     for name, x, vx in (("parked", 60.0, -20.0), ("towards us", 60.0, -35.0)):
       with self.subTest(name):
