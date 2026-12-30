@@ -3,6 +3,10 @@
 
 #include "board/drivers/drivers.h"
 
+#ifdef ESCC
+static int escc_rx(int bus_number, const CANPacket_t *msg);
+#endif
+
 FDCAN_GlobalTypeDef *cans[PANDA_CAN_CNT] = {FDCAN1, FDCAN2, FDCAN3};
 
 static bool can_set_speed(uint8_t can_number) {
@@ -199,6 +203,9 @@ static void can_rx(uint8_t can_number) {
     // forwarding
     mpu_safety_open();
     int bus_fwd_num = safety_fwd_hook(bus_number, to_push.addr);
+    #ifdef ESCC
+    bus_fwd_num = escc_rx(bus_number, &to_push);
+    #endif
     safety_rx_invalid += safety_rx_hook(&to_push) ? 0U : 1U;
     mpu_safety_close();
     if (bus_fwd_num >= 0) {

@@ -128,11 +128,27 @@ void can_init_all(void) {
   }
 }
 
+static bool can_flipped = false;
+static bool can_swapped = false;
+
+static void can_set_lookup(void) {
+  const uint8_t bus_nums[PANDA_CAN_CNT] = {can_swapped ? 1U : 0U, can_swapped ? 0U : 1U, 2U};
+  for (uint8_t line = 0U; line < PANDA_CAN_CNT; line++) {
+    const uint8_t can_num = can_flipped ? (2U - line) : line;
+    bus_config[can_num].bus_lookup = bus_nums[line];
+    bus_config[bus_nums[line]].can_num_lookup = can_num;
+  }
+}
+
 void can_set_orientation(bool flipped) {
-  bus_config[0].bus_lookup = flipped ? 2U : 0U;
-  bus_config[0].can_num_lookup = flipped ? 2U : 0U;
-  bus_config[2].bus_lookup = flipped ? 0U : 2U;
-  bus_config[2].can_num_lookup = flipped ? 0U : 2U;
+  can_flipped = flipped;
+  can_set_lookup();
+}
+
+// Bus 0 and 1 change their numbers: the safety hooks, the host and the queues see the main bus of the harness as bus 1.
+void can_set_swapped(bool swapped) {
+  can_swapped = swapped;
+  can_set_lookup();
 }
 
 bool can_tx_check_min_slots_free(uint32_t min) {

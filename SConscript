@@ -164,6 +164,9 @@ common_flags += [f"-DHEALTH_PACKET_VERSION=0x{hh:08X}U", f"-DCAN_PACKET_VERSION_
 # panda fw
 build_project("panda_h7", base_project_h7, "./board/main.c", [])
 
+# stand-alone ESCC for a red panda
+build_project("escc_h7", base_project_h7, "./board/main.c", ["-DESCC"])
+
 # body fw
 build_project("body_h7", base_project_h7, "./board/body/main.c", ["-DPANDA_BODY"])
 

@@ -45,6 +45,11 @@ void set_safety_mode(uint16_t mode, uint16_t param) {
   safety_tx_blocked = 0;
   safety_rx_invalid = 0;
 
+  // EV6 at the camera, with a red panda as ESCC in front of the ADAS unit: nothing is intercepted here, so the relay stays closed and the
+  // camera keeps its wire. The E-CAN gets number 0 and the A-CAN number 1, as with the ADAS harness.
+  const bool escc_car = (mode_copy == SAFETY_HYUNDAI_CANFD) && safety_setup.hyundai_canfd_escc;
+  can_set_swapped(escc_car);
+
   switch (mode_copy) {
     case SAFETY_SILENT:
       set_intercept_relay(false, false);
@@ -72,7 +77,7 @@ void set_safety_mode(uint16_t mode, uint16_t param) {
       can_silent = false;
       break;
     default:
-      set_intercept_relay(true, false);
+      set_intercept_relay(!escc_car, false);
       heartbeat_counter = 0U;
       heartbeat_lost = false;
       current_board->set_can_mode(CAN_MODE_NORMAL);
@@ -81,6 +86,10 @@ void set_safety_mode(uint16_t mode, uint16_t param) {
   }
   can_init_all();
 }
+
+#ifdef ESCC
+#include "board/escc.h"
+#endif
 
 // SILENT clears controls_allowed and opens the relay
 void fault_safe_state(void) {
@@ -150,6 +159,9 @@ static void tick_handler(void) {
     // re-init everything that uses harness status
     if (harness.status != prev_harness_status) {
       prev_harness_status = harness.status;
+      #ifdef ESCC
+      escc_stop();
+      #endif
       can_set_orientation(harness.status == HARNESS_STATUS_FLIPPED);
 
       // re-init everything that uses harness status
@@ -196,6 +208,9 @@ static void tick_handler(void) {
       safety_heartbeat_check();
       mpu_safety_close();
 
+      #ifdef ESCC
+      heartbeat_disabled = true;  // nobody is connected over USB
+      #endif
       if (!heartbeat_disabled) {
         // if the heartbeat has been gone for a while, go to SILENT safety mode and enter power save
         if (heartbeat_counter >= (started ? HEARTBEAT_IGNITION_CNT_ON : HEARTBEAT_IGNITION_CNT_OFF)) {
@@ -260,6 +275,10 @@ static void tick_handler(void) {
       }
       mpu_check();
     }
+
+    #ifdef ESCC
+    escc_tick_8hz();
+    #endif
 
     self_test_tick();
 
