@@ -1,11 +1,11 @@
 [submodule "panda"]
   path = panda
 	url = https://github.com/andy741217/carrotpilot.git
-	branch = panda-ev6-blinker
+	branch = panda-escc-test
 [submodule "opendbc"]
   path = opendbc_repo
   url = https://github.com/andy741217/opendbc.git
-	branch = ev6-adas-steer-request
+	branch = escc-test
 [submodule "msgq"]
   path = msgq_repo
   url = https://github.com/sunnypilot/msgq.git
