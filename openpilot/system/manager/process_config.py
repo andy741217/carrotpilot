@@ -86,8 +86,9 @@ def ev6_diagnostic(started: bool, params: Params, CP: car.CarParams) -> bool:
 
 def ev6_servo_learning(started: bool, params: Params, CP: car.CarParams) -> bool:
   try:
-    # with the car off only for a moment, to start over
-    return not PC and (params.get_bool("Ev6ServoLearningReset") or (started and (params.get("Ev6ServoLearning") or 0) > 0))
+    from opendbc.car.hyundai.values import is_ev6_without_escc
+    # with the car off only for a moment, to start over. Not without the ESCC: the ADAS unit is in between, what is learned there could spoil the table
+    return not PC and (params.get_bool("Ev6ServoLearningReset") or (started and not is_ev6_without_escc(CP) and (params.get("Ev6ServoLearning") or 0) > 0))
   except Exception:  # params library from before the setting existed
     return False
 

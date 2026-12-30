@@ -12,6 +12,8 @@ HARNESS = HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CANF
 class TestEv6SetpointSmoothing(OpenpilotTestCase):
   def test_only_on_the_ev6_harness(self):
     self.assertTrue(is_ev6_harness(SimpleNamespace(carFingerprint=CAR.KIA_EV6, flags=int(HARNESS))))
+    without_escc = int(HyundaiFlags.CANFD | HyundaiFlags.CANFD_LKA_STEER_MSG)
+    self.assertTrue(is_ev6_harness(SimpleNamespace(carFingerprint=CAR.KIA_EV6, flags=without_escc)))
     self.assertFalse(is_ev6_harness(SimpleNamespace(carFingerprint=CAR.KIA_EV6, flags=int(HyundaiFlags.CANFD))))
     self.assertFalse(is_ev6_harness(SimpleNamespace(carFingerprint=CAR.HYUNDAI_IONIQ_5, flags=int(HARNESS))))
 

@@ -218,7 +218,7 @@ class Steering:
       if not data:
         return
       CP = messaging.log_from_bytes(data, car.CarParams)
-      flags = HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CANFD_LKA_STEER_MSG
+      flags = HyundaiFlags.CANFD | HyundaiFlags.CANFD_LKA_STEER_MSG
       self.harness = CP.carFingerprint == CAR.KIA_EV6 and CP.flags & flags == flags  # is_ev6_harness, without loading the controller
       self.model = VehicleModel(CP)
     mode = ev6_angle_servo.read_mode(self.params) if self.harness else ev6_angle_servo.OFF

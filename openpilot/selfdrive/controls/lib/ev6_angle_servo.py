@@ -75,7 +75,7 @@ def read_city_delay(CP, params=None) -> bool:
   """Read once at the start, by the model and by the controller: both have to use the same delay."""
   try:
     from opendbc.car.hyundai.values import CAR, HyundaiFlags
-    harness = HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CANFD_LKA_STEER_MSG  # is_ev6_harness
+    harness = HyundaiFlags.CANFD | HyundaiFlags.CANFD_LKA_STEER_MSG  # is_ev6_harness
     if CP.carFingerprint != CAR.KIA_EV6 or CP.flags & harness != harness:
       return False
     if params is None:

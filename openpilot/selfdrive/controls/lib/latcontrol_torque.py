@@ -43,7 +43,8 @@ EV6_SETPOINT_WEIGHTS = np.convolve(np.ones(15), np.ones(15)).tolist()
 
 
 def is_ev6_harness(CP):
-  harness_flags = HyundaiFlags.CANFD | HyundaiFlags.CANFD_CAMERA_SCC | HyundaiFlags.CANFD_LKA_STEER_MSG
+  # with the ADAS harness, with the ESCC and without it: the power steering gets the same torque
+  harness_flags = HyundaiFlags.CANFD | HyundaiFlags.CANFD_LKA_STEER_MSG
   return CP.carFingerprint == CAR.KIA_EV6 and CP.flags & harness_flags == harness_flags
 
 
