@@ -77,6 +77,14 @@
 #define CARS_OP_FRESH_US 250000U
 #define CARS_LEAD_SIDE 1.0f    // m that openpilot shows the car ahead to the side: one that changes lanes
 #define CARS_LEAD_NEAR 5.0f    // m between it and the icon of the same car
+// What is shown in a slot, whoever sees the car: we, or the ADAS unit with HDA on. From one to the other the icon slides
+#define CARS_SHOW_SAME 6.0f    // m that both may differ for one car
+#define CARS_SHOW_GAIN 2.5f    // 1/s, the way that is left
+#define CARS_SHOW_HOLD 0.4f    // s without anybody
+#define CARS_SHOW_BESIDE 2.0f  // m, nearer than that it is about to leave the slot
+#define CARS_SHOW_OTHER 0.35f  // s until another car takes over the icon, as both see the wrong one for a moment
+#define CARS_CUT_IN_HOLD 1.5f  // s that a car that moves over in front of us keeps its icon until openpilot shows it as the one ahead
+#define CARS_CUT_IN_NEAR 8.0f  // m between the two then
 
 typedef struct {
   bool valid;
@@ -116,9 +124,21 @@ typedef struct {
 } cars_slot_t;
 
 typedef struct {
+  bool on;
+  bool theirs;
+  float x, y;        // as in the message: m, both positive
+  float vx;
+  float gone;        // s that nobody sees it
+  float other;       // s that another car is seen instead
+  int in;            // track that moves over in front of us, -1: none
+  float in_time;
+} cars_show_t;
+
+typedef struct {
   cars_object_t objects[CARS_ALL_SLOTS];
   cars_track_t tracks[CARS_TRACKS];
   cars_slot_t slots[4];  // left front, right front, left rear, right rear
+  cars_show_t show[4];
   float v_ego;           // m/s
   float steer;           // degrees, positive to the left
   bool v_seen, steer_seen, stepped;
@@ -187,6 +207,12 @@ static void cars_init(cars_state_t *s) {
     s->slots[i].rival_time = 0.0f;
     s->slots[i].gone = CARS_AGAIN;
     s->slots[i].is_scooter = false;
+    s->show[i].on = false;
+    s->show[i].theirs = false;
+    s->show[i].in = -1;
+    s->show[i].in_time = 0.0f;
+    s->show[i].gone = 0.0f;
+    s->show[i].other = 0.0f;
   }
   s->v_seen = false;
   s->steer_seen = false;
@@ -627,6 +653,65 @@ static void cars_step(cars_state_t *s, uint32_t now) {
   cars_choose(s, dt);
 }
 
+// The track of a slot. A car that has left the slot towards our lane stays in it until openpilot shows it ahead, or it would be nowhere for a moment
+static int cars_cut_in(cars_state_t *s, int slot, int before, float dt, uint32_t now) {
+  cars_show_t *w = &s->show[slot];
+  int ret = s->slots[slot].track;
+  if ((slot >= 2) || !s->op_steers || !s->op_seen || ((now - s->op_t) >= CARS_OP_FRESH_US)) {
+    w->in = -1;
+  } else {
+    if ((ret < 0) && (before >= 0) && (w->in < 0) && w->on) {
+      const cars_track_t *k = &s->tracks[before];
+      const float side = (slot == 0) ? k->y : -k->y;
+      if (k->used && k->car && k->front && (side < CARS_MIN_Y) && (k->x > 0.0f)) {
+        w->in = before;
+        w->in_time = 0.0f;
+      }
+    }
+    if (w->in >= 0) {
+      const cars_track_t *k = &s->tracks[w->in];
+      w->in_time += dt;
+      const bool ahead = s->lead_seen && ((now - s->lead_t) < CARS_OP_FRESH_US) && (cars_abs(k->draw_x - s->lead_x) < CARS_CUT_IN_NEAR);
+      const float side = (slot == 0) ? k->y : -k->y;
+      if ((ret >= 0) || ahead || !k->used || (side < -CARS_MIN_Y) || (w->in_time > CARS_CUT_IN_HOLD)) {
+        w->in = -1;
+      } else {
+        ret = w->in;
+      }
+    }
+  }
+  return ret;
+}
+
+// theirs: it is the ADAS unit's, which loses cars for a moment. Our own tracks have waited already
+static void cars_show(cars_show_t *w, bool seen, bool lead, bool theirs, bool moved, float x, float y, float vx, float dt) {
+  const bool same = w->on && (cars_abs(x - w->x) < CARS_SHOW_SAME);
+  const bool wait = seen && w->on && !same && !moved && (w->x > CARS_SHOW_BESIDE) && (w->other < CARS_SHOW_OTHER);
+  if (wait) {
+    w->other += dt;
+    w->x += w->vx * dt;
+  } else if (seen) {
+    w->other = 0.0f;
+    const float keep = 1.0f - cars_clip(CARS_SHOW_GAIN * dt, 0.0f, 1.0f);
+    // the way from the last icon, moved on, to where it is seen now: small while one and the same source goes on
+    const float next_x = w->x + (vx * dt);
+    w->x = x + (same ? ((next_x - x) * keep) : 0.0f);
+    w->y = y + (same ? ((w->y - y) * keep) : 0.0f);
+    w->vx = vx;
+    w->gone = 0.0f;
+    w->on = true;
+    w->theirs = theirs;
+  } else if (w->on) {
+    w->gone += dt;
+    w->x += w->vx * dt;
+    if (lead || !w->theirs || (w->gone > CARS_SHOW_HOLD) || (w->x < 0.0f)) {
+      w->on = false;
+    }
+  } else {
+    // still nobody
+  }
+}
+
 // The ADAS unit's 0x1EA on its way to the car. True: data was changed and needs a new checksum.
 static bool cars_fill(cars_state_t *s, uint8_t *dat, uint8_t len, uint32_t now) {
   // {distance: start, size}, {lateral: start, size}, {shown: start, 3 bits}
@@ -642,21 +727,64 @@ static bool cars_fill(cars_state_t *s, uint8_t *dat, uint8_t len, uint32_t now) 
     if (!ego) {
       cars_init(s);
     } else {
+      const float dt = s->stepped ? cars_clip((float)(now - s->step_t) * 1e-6f, 0.0f, 0.5f) : 0.0f;
+      int before[4];
+      for (int slot = 0; slot < 4; slot++) {
+        before[slot] = s->slots[slot].track;
+      }
       cars_step(s, now);
       changed = cars_lane(s, dat, now);
-      for (int slot = 0; slot < 4; slot++) {
+      for (int slot = 0; CARS_OURS && (slot < 4); slot++) {
         const uint8_t *f = FIELDS[slot];
-        const int track = s->slots[slot].track;
-        // A car that the ADAS unit shows itself stays as it is. With HDA on and hardly any speed it says 4 without a distance in all of them: nobody
-        const bool empty = (cars_bits(dat, f[4], 3U) == 0U) || (cars_bits(dat, f[0], f[1]) == 0U);
-        if (CARS_OURS && (track >= 0) && empty && !cars_is_lead(s, slot, now)) {
+        cars_show_t *w = &s->show[slot];
+        float x = 0.0f;
+        float y = 0.0f;
+        float vx = 0.0f;
+        bool seen = false;
+        bool own_only = true;
+        // a car that went on to the other one of the two on its side, or came from there
+        const int beside = (slot + 2) % 4;
+        const bool moved = ((before[slot] >= 0) && (s->slots[beside].track == before[slot])) ||
+                           ((before[beside] >= 0) && (s->slots[slot].track == before[beside]));
+        const int track = cars_cut_in(s, slot, before[slot], dt, now);
+        const bool lead = (s->slots[slot].track >= 0) && cars_is_lead(s, slot, now);
+        // The ADAS unit's own car. 4 is "hide", which it says of all four whenever we hardly move
+        const uint32_t own = cars_bits(dat, f[4], 3U);
+        const bool theirs = (own != 0U) && (own != 4U) && (cars_bits(dat, f[0], f[1]) != 0U);
+        const float their_x = (float)cars_bits(dat, f[0], f[1]) * 0.1f;
+        if (lead) {
+          // openpilot shows it as the one ahead
+        } else if (track >= 0) {
           const cars_track_t *k = &s->tracks[track];
-          const float distance = cars_clip(cars_abs(k->draw_x), 0.4f, (slot < 2) ? CARS_MAX_FRONT : 25.5f);
-          const float lateral = cars_clip(cars_abs(k->draw_y) - 0.5f, 2.7f, 6.3f);
-          cars_set_bits(dat, f[0], f[1], (uint32_t)((distance * 10.0f) + 0.5f));
-          cars_set_bits(dat, f[2], f[3], (uint32_t)((lateral * 10.0f) + 0.5f));
-          cars_set_bits(dat, f[4], 3U, 1U);
+          x = cars_clip(cars_abs(k->draw_x), 0.4f, (slot < 2) ? CARS_MAX_FRONT : 25.5f);
+          y = cars_clip(cars_abs(k->draw_y) - 0.5f, 2.7f, 6.3f);
+          vx = (slot < 2) ? k->draw_vx : -k->draw_vx;
+          seen = true;
+        } else {
+          // nobody
+        }
+        // One that only the ADAS unit sees, or that is nearer than ours
+        if (!lead && theirs && (!seen || (their_x < (x - CARS_SHOW_SAME)))) {
+          x = their_x;
+          y = (float)cars_bits(dat, f[2], f[3]) * 0.1f;
+          vx = 0.0f;
+          seen = true;
+        } else {
+          own_only = false;
+        }
+        cars_show(w, seen, lead, own_only, moved, x, y, vx, dt);
+        if (w->on) {
+          cars_set_bits(dat, f[0], f[1], (uint32_t)((cars_clip(w->x, 0.1f, (slot < 2) ? CARS_MAX_FRONT : 25.5f) * 10.0f) + 0.5f));
+          cars_set_bits(dat, f[2], f[3], (uint32_t)((cars_clip(w->y, 0.0f, 6.3f) * 10.0f) + 0.5f));
+          cars_set_bits(dat, f[4], 3U, (theirs && own_only) ? own : 1U);
           changed = true;
+        } else if (lead && theirs) {
+          cars_set_bits(dat, f[0], f[1], 0U);
+          cars_set_bits(dat, f[2], f[3], 0U);
+          cars_set_bits(dat, f[4], 3U, 0U);
+          changed = true;
+        } else {
+          // stays as it is
         }
       }
     }

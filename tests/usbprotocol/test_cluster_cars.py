@@ -253,6 +253,40 @@ int fill(uint8_t *d, uint8_t l, uint32_t t) { return cars_fill(&s, d, l, t); }
       mask |= ((1 << size) - 1) << start
     self.assertEqual((int.from_bytes(self.data, "little") ^ int.from_bytes(own, "little")) & ~mask, 0)
 
+  def test_from_the_adas_units_car_to_ours_it_slides(self):
+    own = put([(72, 3, 1), (46, 11, 235), (64, 7, 45)], 32)
+    out = []
+    for i in range(140):
+      self.ahead(0x180, 20.0, 3.4, 0.0)
+      # theirs is there from the start, ours after it has been seen driving; then theirs goes away and comes back
+      out.append(self.step(message=own if i % 50 < 40 else OWN)["LF"])
+    self.assertAlmostEqual(out[0][0], 23.5)
+    self.assertAlmostEqual(out[-1][0], 20.0, delta=0.2)
+    self.assertLess(max(abs(b[0] - a[0]) for a, b in zip(out, out[1:], strict=False)), 0.6)
+    self.assertLess(max(abs(b[1] - a[1]) for a, b in zip(out, out[1:], strict=False)), 0.3)
+
+  def test_what_the_adas_unit_loses_for_a_moment(self):
+    near, far = (put([(72, 3, 1), (46, 11, x), (64, 7, 30)], 32) for x in (123, 300))
+    self.assertEqual([self.step(message=near)["LF"][0] for _ in range(10)], [12.3] * 10)
+    self.assertEqual([self.step(message=far)["LF"][0] for _ in range(4)], [12.3] * 4)  # the one behind it
+    self.assertEqual([self.step().get("LF", (0,))[0] for _ in range(4)], [12.3] * 4)   # nobody
+    self.assertEqual([self.step(message=far)["LF"][0] for _ in range(20)][-1], 30.0)
+    self.assertEqual([self.step() for _ in range(12)][-1], {})
+
+  def test_a_car_that_moves_over_stays_until_openpilot_shows_it_ahead(self):
+    for sign, slot in ((1, "LF"), (-1, "RF")):
+      for takes in (True, False):
+        with self.subTest(slot=slot, takes=takes):
+          self.setUp()
+          out = []
+          for i in range(140):
+            y = sign * (3.4 if i < 60 else max(3.4 - (i - 60) * 0.06, 0.0))
+            self.ahead(0x180, 20.0, y, 0.0)
+            self.openpilot(lead=(20.0, 0.0) if takes and i >= 110 else None)
+            out.append(slot in self.step())
+          self.assertTrue(all(out[40:110 if takes else 105]))
+          self.assertFalse(any(out[112:] if takes else out[135:]))
+
   def test_the_radars_know_the_distance_better_than_the_camera(self):
     out = []
     for i in range(400):
