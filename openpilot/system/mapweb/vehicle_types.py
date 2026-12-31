@@ -75,7 +75,7 @@ TOO_FULL = 88            # % of memory
 MEASURED = {"scooter": (0.3, 1.1), "car": (1.4, 2.3), "large": (2.35, 3.2)}
 TIMES = {"scooter": 10, "car": 10, "large": 25}  # measurements, 25 a second at most, of which AGREE have to say the same
 AGREE, REMEMBERED = 0.8, 40
-TOLD = 5                  # times in a row, about 8 a second, that the object list of the car's own camera has to call it the same
+TOLD = 3                  # times in a row, 15 a second at most, that the object list of the car's own camera has to call it the same
 SIDEWAYS = 20.0, 0.06    # m and angle: nearer than this and beside our way, the side of a car makes it wide. It does not count as large
 
 

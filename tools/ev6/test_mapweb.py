@@ -292,7 +292,7 @@ class TestStockCamera(unittest.TestCase):
       self.camera.frame(10 + i / 8, 0x181, self.objects((5, 22.0, -2.3, 3), (6, 37.0, 0.2, 2)))
       self.camera.frame(10 + i / 8, 0x182, self.objects((7, 30.0, 3.5, 1), (8, 20.0, 2.0, 3)))  # a kind we do not use, and one that nobody has
       out = [self.camera.scooters(vehicles, 10 + i / 8 + k / 20) for k in range(2)]
-      self.assertEqual(out, [[0] if i >= 4 else []] * 2)
+      self.assertEqual(out, [[0] if i >= 2 else []] * 2)
     self.assertEqual(self.camera.kinds.now(), ["scooter", "car", None])
     self.assertEqual(self.camera.kinds.unknown()[0][2], 31.7)  # the picture is asked only for the third
 
@@ -306,7 +306,7 @@ class TestStockCamera(unittest.TestCase):
       out = self.camera.scooters(vehicles, now)
       if vehicles:
         shown.append(bool(out))
-    self.assertTrue(12 <= shown.index(True) <= 15 and all(shown[15:]))
+    self.assertTrue(6 <= shown.index(True) <= 9 and all(shown[9:]))
     self.camera.kinds.targets[-1].picture = "car"  # the picture of the C4 goes first
     self.assertEqual(self.camera.scooters([(-37.0, -2.5)], 35.05), [])
 
@@ -402,6 +402,22 @@ class TestStockCamera(unittest.TestCase):
     self.assertIsNone(run(-9, -15.0))        # it stands
     self.assertIsNone(run(-9, 0.0, state=4))  # guessed
     self.assertIsNone(run(-9, 0.0, state=0))
+
+  def test_what_drives_our_way_is_known_sooner(self):
+    raw = lambda motion, speed, angle: 5 << 24 | motion << 58 | 200 << 64 | 34 << 76 | round(speed * 10) << 128 | (angle & 511) << 138
+    for motion, speed, angle, wanted in ((2, 9.0, 5, 1), (1, 9.0, 5, 0), (2, 1.0, 5, 0), (2, 9.0, 178, 0)):
+      camera = stock_camera.StockCamera(1.52)
+      seen = []
+      for i in range(4):
+        camera.lengths.frame(10 + i / 10, 0x279, raw(motion, speed, angle))
+        seen.append(len(camera.drives(10 + i / 10)))
+      self.assertEqual(seen, [0, 0, wanted, wanted])
+    point = Obj(radarSource="corner430", trackId=2105, dRel=17.9, yRel=3.7, vRel=-1.0, trackState=0)
+    shown = []
+    for driving in ((), [(17.9, 3.7)], [(17.9, -3.7)]):
+      one = server.scene.VehicleFilter()
+      shown.append([len(one.update([point], [], 10.0, 0.0, 10 + i / 20, 0.0, driving)[0]) for i in range(4)])
+    self.assertEqual(shown, [[0] * 4, [1] * 4, [0] * 4])
 
   def test_other_messages_are_dropped_unread(self):
     self.camera.message(b"\x00" * 64)

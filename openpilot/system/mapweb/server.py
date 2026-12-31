@@ -384,7 +384,7 @@ class Snapshot:
     turn = turn_rate(cs.vEgo, cs.steeringAngleDeg)
     if out["alert"] and out["alert"][0] == "左側可超車":
       out["alert"][1] = car_behind(tracks, cs.vEgo, turn, scale)
-    vehicles, returns = self.filter.update(points, leads, cs.vEgo, age("radarTracks"), now, turn)
+    vehicles, returns = self.filter.update(points, leads, cs.vEgo, age("radarTracks"), now, turn, self.camera.drives(now) if self.camera is not None else ())
     angles = self.headings.update(vehicles, cs.vEgo, turn, now, path)
     out["vehicles"] = [[round(v.d, 1), round(v.lat, 2), v.kind, int(v.oncoming), round(a, 3)] for v, a in zip(vehicles, angles, strict=True)]
     out["speeds"] = vehicle_speeds(vehicles, tracks, cs.vEgo, turn, scale)

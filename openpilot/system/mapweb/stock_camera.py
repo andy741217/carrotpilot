@@ -32,8 +32,10 @@ KINDS = {2: "car", 3: "scooter", 5: "person"}
 TRUCK = 1
 LARGE = 6.0, 2.0     # m long and wide
 PEOPLE = 60.0, 8.0   # m ahead and aside
-SURE_PERSON = 4      # reports, about 8 a second
-ONE_IN = 4           # the list comes 33 times a second, this is enough
+SURE_PERSON = 4      # reports, about 15 a second
+WINDOWS = 20         # a second. Every other one is read: the lists come 20 and 33 times a second, half of that is enough
+DRIVES = 5           # motion, by the camera: our way
+SURE_DRIVES = 2, 3   # reports in a row, of the radars and of the camera, that say that it drives our way
 OBJECT_KEEP = 0.4    # s
 GOOD = (2, 3)        # quality of a line
 AT_LIMIT = 2.02      # m, a line further away than 2.025 m stays at that number
@@ -73,8 +75,8 @@ def read_vehicles(raw):
 
 
 def read_objects(raw):
-  """[number, forward from the bumper, left, kind, width] of the two objects of one frame, or None. See hyundai_canfd_corner_radar_180_generated.dbc"""
-  return [[bits(slot, 44, 7), bits(slot, 64, 13) * 0.05, bits(slot, 78, 12) * 0.05 - 102.4, bits(slot, 60, 3), bits(slot, 51, 7) * 0.025]
+  """[number, forward from the bumper, left, kind, width, motion] of the two objects of one frame, or None. See hyundai_canfd_corner_radar_180_generated.dbc"""
+  return [[bits(slot, 44, 7), bits(slot, 64, 13) * 0.05, bits(slot, 78, 12) * 0.05 - 102.4, bits(slot, 60, 3), bits(slot, 51, 7) * 0.025, bits(slot, 40, 4)]
           if bits(slot, 24, 7) else None for slot in (raw & (1 << 128) - 1, raw >> 128)]  # 0: empty
 
 
@@ -98,7 +100,8 @@ class Lengths:
   SMOOTH = 0.35            # s
 
   def __init__(self):
-    self.tracks = {}  # (list, number) -> [time, x, left, vx, end that is seen, drift, last reports (time, drift, end), (time, drift) of the change, length]
+    self.tracks = {}  # (list, number) -> [time, x, left, vx, end that is seen, drift, last reports (time, drift, end), (time, drift) of the change, length,
+                      # reports in a row that say that it drives our way]
     self.shifts = {}  # number of the vehicle on the map -> [m, time]
 
   def frame(self, t, address, raw):
@@ -113,10 +116,12 @@ class Lengths:
     k = self.tracks.get(key)
     if k is None or not 0 < t - k[0] < self.GAP or abs(x - k[1]) > self.JUMP:
       self.tracks = {n: o for n, o in self.tracks.items() if 0 <= t - o[0] < self.GAP}
-      self.tracks[key] = [t, x, left, vx, end, 0.0, deque([(t, 0.0, end)], maxlen=40), None, None]
+      self.tracks[key] = [t, x, left, vx, end, 0.0, deque([(t, 0.0, end)], maxlen=40), None, None, 0]
       return
     k[5] += x - k[1] - (vx + k[3]) / 2 * (t - k[0])
     k[:4] = t, x, left, vx
+    # seen moving, really measured, and within 30 degrees of our way
+    k[9] = k[9] + 1 if bits(raw, 58, 2) == 2 and not bits(raw, 61, 1) and bits(raw, 128, 10) * 0.1 > self.SLOWEST and angle < 30 else 0
     if end and end != k[4]:
       before = [d for at, d, e in k[6] if e == k[4] and t - at < 2.5]
       k[7] = (t, median(before[-4:]), end) if k[4] and len(before) >= 4 and self.WHERE[0] < x < self.WHERE[1] and abs(left) > self.ASIDE else None
@@ -208,8 +213,9 @@ class StockCamera:
     self.width = None          # of our lane, measured while both lines are nearer than the limit
     self.boxes, self.boxes_at, self.used = [], -1e9, -1e9
     self.kinds = Kinds()       # what is known of each vehicle, also from the picture of the C4
-    self.objects, self.news, self.skipped = {}, False, 0  # number -> (time, forward, left, kind)
+    self.objects, self.news = {}, False  # number -> (time, forward, left, kind)
     self.long = [0.0] * 10     # m, by the place in the list
+    self.driving = {}          # number -> [time, forward, left, reports in a row that it drives our way]
     self.persons = {}          # number -> [time, forward, left, reports]
     self.echoes = Echoes()
     self.lengths, self.shifts = Lengths(), {}  # the latter: as Lengths.places() returns
@@ -217,25 +223,23 @@ class StockCamera:
 
   def message(self, raw):
     """One serialized `can` event, dropped at once when no address is in it"""
-    if not any(a.to_bytes(4, "little") in raw for a in (LINES, VEHICLES)) and not any(a in raw for a in AROUND_RAW):
-      if not any(a in raw for a in NEXT):
-        return
-      self.skipped = (self.skipped + 1) % ONE_IN
-      if self.skipped:
-        return
+    lines = any(a.to_bytes(4, "little") in raw for a in (LINES, VEHICLES))
+    if not lines and not any(a in raw for a in (*NEXT, *AROUND_RAW)):
+      return
     from openpilot.cereal import messaging
     event = messaging.log_from_bytes(raw)
+    lists = not int(event.logMonoTime / 1e9 * WINDOWS) & 1
+    if not lines and not lists:
+      return
     for frame in event.can:
       if (frame.address in (LINES, VEHICLES, LENGTHS) or frame.address in OBJECTS) and frame.src in BUSES and len(frame.dat) == 32:
         self.frame(event.logMonoTime / 1e9, frame.address, bytes(frame.dat))
       elif frame.address in AROUND and frame.src in BUSES and len(frame.dat) == 24:
-        data = bytes(frame.dat)
-        if not data[2] & 1:  # the counter: every other report is enough
-          self.lengths.frame(event.logMonoTime / 1e9, frame.address, int.from_bytes(data, "little"))
+        if lists:
+          self.lengths.frame(event.logMonoTime / 1e9, frame.address, int.from_bytes(bytes(frame.dat), "little"))
       elif frame.address in FRONT and frame.src in BUSES and len(frame.dat) == 32:
-        data = bytes(frame.dat)
-        if not data[2] & 1:
-          self.echoes.frame(event.logMonoTime / 1e9, frame.address, int.from_bytes(data, "little"))
+        if lists:
+          self.echoes.frame(event.logMonoTime / 1e9, frame.address, int.from_bytes(bytes(frame.dat), "little"))
 
   def frame(self, t, address, data):
     raw = int.from_bytes(data, "little")
@@ -243,7 +247,10 @@ class StockCamera:
       for i, found in enumerate(read_objects(raw), 2 * (address - OBJECTS[0])):
         if found is None:
           continue
-        number, x, y, kind, width = found
+        number, x, y, kind, width, motion = found
+        before = self.driving.pop(number, None)
+        if motion == DRIVES and kind in (1, 2, 3):
+          self.driving[number] = [t, x, y, before[3] + 1 if before and t - before[0] < OBJECT_KEEP else 1]
         name = "large" if kind == TRUCK and self.long[i] >= LARGE[0] and width >= LARGE[1] else KINDS.get(kind)
         if name == "person":
           known = self.persons.get(number)
@@ -318,6 +325,12 @@ class StockCamera:
         out[i] = self.objects[n]
         taken.add(n)
     return [o and o[3] for o in out]
+
+  def drives(self, now) -> list:
+    """(forward, left) of what the radars around us or the camera say drives our way, sooner than its way can show it"""
+    self.driving = {n: o for n, o in self.driving.items() if -0.1 < now - o[0] < OBJECT_KEEP}
+    return [(k[1] - Lengths.OFFSET, k[2]) for k in self.lengths.tracks.values() if k[9] >= SURE_DRIVES[0] and -0.1 < now - k[0] < 0.2] + \
+           [(x, y) for t, x, y, seen in self.driving.values() if seen >= SURE_DRIVES[1] and now - t < 0.2]
 
   def people(self, vehicles, now) -> list:
     """[forward, left] of those on foot ahead. Not one that a vehicle of the map is as well: a rider"""

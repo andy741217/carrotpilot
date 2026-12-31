@@ -16,6 +16,7 @@ BEHIND, AHEAD, SIDE = -34.0, 190.0, 150.0
 REAR = -64.0              # m, cars this far behind are passed on, the phone can look at them from further away
 SURROUND_IDS = 2100       # first track id of the corner radars' object lists, SURROUND_FIRST_ID in opendbc's hyundai/rear_scan.py
 MAX_GUESSES = 5           # cycles the front radar may guess a target before it is no longer drawn, see _front_state in opendbc's hyundai/radar_interface.py
+DRIVES = 2.0              # m/s over ground, for those that another source knows to drive our way
 MAX_AGE = 0.25            # s radar may be extrapolated
 MAX_ACCURACY = 15.0       # m
 MAX_BEARING_ERROR = 25.0  # degrees
@@ -49,8 +50,8 @@ class VehicleFilter:
     self.front = Movers(standing=math.inf)  # a car that stops ahead of us stays
     self.corner = Movers()
 
-  def update(self, points, leads, v_ego, age, now, turn=0.0):
-    """points: radar rows. leads: (d, lat). turn: our own, rad/s to the left. Returns the vehicles and the leftover stationary returns."""
+  def update(self, points, leads, v_ego, age, now, turn=0.0, driving=()):
+    """points: radar rows. leads: (d, lat). turn: our own, rad/s to the left. driving: (d, lat) of what is known to drive our way. Returns the vehicles and the leftover stationary returns."""
     age = min(max(age, 0.0), MAX_AGE)
     vehicles = [Vehicle(d, lat, "lead", False) for d, lat in leads if math.isfinite(d) and math.isfinite(lat) and 0 < d < AHEAD]
     returns, tracks = [], []
@@ -67,6 +68,10 @@ class VehicleFilter:
       speed = ground_speed(p.vRel, p.yRel, v_ego, turn) if math.isfinite(p.vRel) else 0.0
       rows.append((p, key, speed))
       (corner if key[0].startswith("corner") else front).append((key, speed))
+    if driving:
+      for p, key, speed in rows:
+        if speed > DRIVES and any(abs(p.dRel - d) < 1.5 and abs(p.yRel - lat) < 0.8 for d, lat in driving):
+          (self.corner if key[0].startswith("corner") else self.front).known.setdefault(key, (now, 0.0))
     known = self.front.update(front, v_ego, now) | self.corner.update(corner, v_ego, now)
     for p, key, speed in rows:
       d = p.dRel + (p.vRel * age if math.isfinite(p.vRel) else 0.0)
