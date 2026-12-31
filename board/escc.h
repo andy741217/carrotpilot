@@ -68,6 +68,10 @@ static int escc_forward(int bus_number, CANPacket_t *msg) {
       (void)memcpy(&nav_frame, msg, sizeof(nav_frame));
       nav_frame_seen = true;
     }
+    nav_openpilot(&nav, msg->addr, len, msg->data, now);
+    if ((ret == ESCC_DRV_BUS) && nav_cruise(&nav, msg->addr, len, msg->data, now)) {
+      can_set_checksum(msg);
+    }
     if ((ret == ESCC_DRV_BUS) && nav_change(&nav, msg->addr, len, msg->data)) {
       can_set_checksum(msg);
     }

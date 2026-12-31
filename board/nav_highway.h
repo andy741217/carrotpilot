@@ -14,6 +14,10 @@
 // camera's wire is not cut here, so a press is a copy of the camera's last frame right behind it, with only the button set. It ends as soon as the
 // DRV shows its LFA, because the button is a toggle, and begins again when its LFA has gone off on the way.
 //
+// And it needs the DRV's own cruise control. openpilot goes on at any speed, the DRV only from 10 km/h on or behind a car, and then it stays off for the
+// whole drive. So while openpilot drives, the DRV hears a press of the cruise button that nobody made: in the button message (0x1CF) on its way to the
+// DRV, the car never hears it. Its main button is a toggle, so it is only pressed while the DRV says that its cruise is off.
+//
 // Only while openpilot sends steering and speed itself: then those of the DRV never reach the car. Without it the car drives with the DRV's, and must
 // not be told of a freeway in town.
 #ifndef NAV_HIGHWAY_H
@@ -35,6 +39,15 @@
 #define NAV_LFA_FRAMES 2U       // of the camera's 100 a second, for one press
 #define NAV_LFA_PAUSE 2000000U  // us between two presses, and before the first one. The DRV shows its LFA some 0.14 s after one
 #define NAV_LFA_FRESH 300000U   // us, the DRV sends 0x1E0 every 50 ms
+#define NAV_CRUISE_SPEED 4.2f       // m/s, 15 km/h
+#define NAV_CRUISE_FRAMES 6U        // 50 a second. As many as when the driver taps the button
+#define NAV_CRUISE_WAIT 1000000U    // us after the driver's own press and after openpilot went on: the DRV answers within 0.3 s
+#define NAV_CRUISE_PAUSE 3000000U   // us between two presses
+#define NAV_CRUISE_TRIES 3U         // each time that openpilot goes on: when it cannot, the car chimes
+#define NAV_CRUISE_FRESH 200000U    // us, both send 0x1A0 every 20 ms
+#define NAV_BUTTON_MASK 0xAFU       // all in byte 2 of 0x1CF: 0-2 (1 +, 2 -, 3 distance, 4 pause), 3 main, 5 the other main, 7 LFA
+#define NAV_BUTTON_MAIN 0x08U
+#define NAV_BUTTON_SET 0x02U
 // What the DRV itself would do while openpilot drives, for the log: some of the frames that are held back, unchanged under such an address, and
 // its cars as they were before we add ours
 #define NAV_MIRRORS 4
@@ -72,6 +85,14 @@ typedef struct {
   uint32_t hud_us;
   uint8_t presses;        // as many as it takes, counted up to 15 for the log
   uint8_t press_left;     // frames of the press that is going on
+  uint8_t op_acc;         // ACCMode of openpilot's 0x1A0
+  bool op_seen, acc_seen;
+  uint32_t op_us, acc_us;
+  uint8_t cruise_tries;   // since openpilot went on
+  uint8_t cruise_presses; // counted up to 255 for the log
+  uint8_t cruise_left;    // frames of the press that is going on
+  uint8_t cruise_button;
+  uint32_t cruise_us;     // not before this
   bool press_timed;
   uint8_t mirrored[NAV_MIRRORS];
   uint32_t press_us;      // since when we wait for the next press
@@ -103,6 +124,16 @@ static void nav_init(nav_state_t *n) {
   n->hud_us = 0U;
   n->presses = 0U;
   n->press_left = 0U;
+  n->op_acc = 0U;
+  n->op_seen = false;
+  n->acc_seen = false;
+  n->op_us = 0U;
+  n->acc_us = 0U;
+  n->cruise_tries = 0U;
+  n->cruise_presses = 0U;
+  n->cruise_left = 0U;
+  n->cruise_button = 0U;
+  n->cruise_us = 0U;
   n->press_timed = false;
   n->press_us = 0U;
   for (int i = 0; i < NAV_MIRRORS; i++) {
@@ -327,6 +358,8 @@ static void nav_listen(nav_state_t *n, uint32_t addr, uint8_t len, const uint8_t
     n->hud_us = now_us;
   } else if ((addr == 0x1A0U) && (len == 32U)) {
     n->acc = (uint8_t)nav_get(dat, 68U, 3U);
+    n->acc_seen = true;
+    n->acc_us = now_us;
   } else if ((addr == 0x1EAU) && (len == 32U)) {
     static const uint8_t SHOWN[4][3] = {{72U, 46U, 11U}, {96U, 75U, 11U}, {160U, 139U, 8U}, {184U, 163U, 8U}};  // and the distance: start, size
     n->cars = 0U;
@@ -385,9 +418,73 @@ static bool nav_press(nav_state_t *n, uint32_t addr, uint8_t len, uint8_t *dat, 
   return ret;
 }
 
+// openpilot's own SCC_CONTROL, on the car's side
+static void nav_openpilot(nav_state_t *n, uint32_t addr, uint8_t len, const uint8_t *dat, uint32_t now_us) {
+  if ((addr == 0x1A0U) && (len == 32U)) {
+    n->op_acc = (uint8_t)nav_get(dat, 68U, 3U);
+    n->op_seen = true;
+    n->op_us = now_us;
+  }
+}
+
+// CRC-8 of 0x1CF, fitted on 75 different frames of the EV6
+static uint8_t nav_button_checksum(const uint8_t *dat) {
+  uint32_t crc = 0U;
+  for (uint32_t i = 1U; i < 8U; i++) {
+    crc ^= dat[i];
+    for (uint32_t bit = 0U; bit < 8U; bit++) {
+      crc = ((crc & 0x80U) != 0U) ? (((crc << 1U) ^ 0x1DU) & 0xFFU) : (crc << 1U);
+    }
+  }
+  return (uint8_t)(crc ^ 0x97U);
+}
+
+// A frame of the other bus can come in between, and so be a bit newer than now_us
+static bool nav_fresh(uint32_t last_us, uint32_t now_us) {
+  return (int32_t)(now_us - last_us) < (int32_t)NAV_CRUISE_FRESH;
+}
+
+// For every frame on its way to the DRV. True: the buttons in dat were changed, the checksum in it is right again
+static bool nav_cruise(nav_state_t *n, uint32_t addr, uint8_t len, uint8_t *dat, uint32_t now_us) {
+  bool ret = false;
+  if ((addr == 0x1CFU) && (len == 8U)) {
+    const bool drives = n->on && n->op_seen && nav_fresh(n->op_us, now_us) && ((n->op_acc == 1U) || (n->op_acc == 2U));
+    const bool off = n->acc_seen && nav_fresh(n->acc_us, now_us) && ((n->acc == 0U) || (n->acc == 4U));
+    const bool driver = (dat[2] & NAV_BUTTON_MASK) != 0U;
+    if (!drives) {
+      n->cruise_tries = 0U;
+    }
+    if (!drives || driver) {
+      // the driver's own press goes to the DRV as it is, and it has to answer that one first
+      n->cruise_left = 0U;
+      n->cruise_us = now_us + NAV_CRUISE_WAIT;
+    } else if (!off || (n->v < NAV_CRUISE_SPEED)) {
+      n->cruise_left = 0U;
+    } else if (n->cruise_left == 0U) {
+      if (((int32_t)(now_us - n->cruise_us) >= 0) && (n->cruise_tries < NAV_CRUISE_TRIES)) {
+        n->cruise_tries++;
+        n->cruise_presses = (n->cruise_presses < 255U) ? (uint8_t)(n->cruise_presses + 1U) : 255U;
+        n->cruise_left = NAV_CRUISE_FRAMES;
+        // on standby (4) the main button would switch it off
+        n->cruise_button = (n->acc == 0U) ? NAV_BUTTON_MAIN : NAV_BUTTON_SET;
+        n->cruise_us = now_us + NAV_CRUISE_PAUSE;
+      }
+    } else {
+      // a press goes on
+    }
+    if (n->cruise_left > 0U) {
+      n->cruise_left--;
+      dat[2] |= n->cruise_button;
+      dat[0] = nav_button_checksum(dat);
+      ret = true;
+    }
+  }
+  return ret;
+}
+
 // For the log of the C4, twice a second: 'N', on (bit 0) and of the DRV its LFA (1-2), its LFA option (3-5) and whether its LFA ever was on (6),
 // HDA of the DRV, how often it came on, its cruise (0-2) and our presses of the LFA button (4-7, 15: or more), the cars it
-// shows itself (0-3)
+// shows itself (0-3), and our presses of its cruise button
 static void nav_status(const nav_state_t *n, uint8_t *dat) {
   dat[0] = (uint8_t)'N';
   dat[1] = (uint8_t)((n->on ? 1U : 0U) | (uint32_t)(n->lfa << 1U) | (uint32_t)(n->lfa_option << 3U) | (n->lfa_seen ? 0x40U : 0U));
@@ -395,7 +492,7 @@ static void nav_status(const nav_state_t *n, uint8_t *dat) {
   dat[3] = n->hda_seen;
   dat[4] = (uint8_t)(n->acc | (uint32_t)(n->presses << 4U));
   dat[5] = n->cars;
-  dat[6] = 0U;
+  dat[6] = n->cruise_presses;
   dat[7] = 0U;
 }
 #endif

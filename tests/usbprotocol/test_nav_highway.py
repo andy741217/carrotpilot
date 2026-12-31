@@ -36,6 +36,8 @@ int change(uint32_t a, uint8_t l, uint8_t *d) { return nav_change(&n, a, l, d); 
 uint32_t next(uint8_t *d) { return nav_next(&n, d); }
 void hear(uint32_t a, uint8_t l, const uint8_t *d, uint32_t t) { nav_listen(&n, a, l, d, t); }
 int press(uint32_t a, uint8_t l, uint8_t *d, uint32_t t) { return nav_press(&n, a, l, d, t); }
+void op(uint32_t a, uint8_t l, const uint8_t *d, uint32_t t) { nav_openpilot(&n, a, l, d, t); }
+int cruise(uint32_t a, uint8_t l, uint8_t *d, uint32_t t) { return nav_cruise(&n, a, l, d, t); }
 uint32_t mirror(uint32_t a) { return nav_mirror(&n, a); }
 void status(uint8_t *d) { nav_status(&n, d); }
 """
@@ -46,6 +48,9 @@ void status(uint8_t *d) { nav_status(&n, d); }
     cls.lib.drive.argtypes = [ctypes.c_bool, ctypes.c_float, ctypes.c_uint32]
     cls.lib.hear.argtypes = [ctypes.c_uint32, ctypes.c_uint8, ctypes.c_char_p, ctypes.c_uint32]
     cls.lib.press.argtypes = [ctypes.c_uint32, ctypes.c_uint8, ctypes.c_char_p, ctypes.c_uint32]
+
+    cls.lib.op.argtypes = cls.lib.hear.argtypes
+    cls.lib.cruise.argtypes = cls.lib.press.argtypes
 
   def setUp(self):
     self.lib.init()
@@ -248,6 +253,100 @@ void status(uint8_t *d) { nav_status(&n, d); }
       address, data = self.tick(v=v)
       out.setdefault(address, set()).add(data)
     return out
+
+  # recorded in the EV6: nothing, the main button, SET, + and LFA
+  REAL = [bytes.fromhex(x) for x in ("5c00082000000000", "8a30082000000000", "2bb0082000000000", "d270022000000000", "a160012000000000", "89c0802000000000")]
+
+  @staticmethod
+  def checksum(data):
+    crc = 0
+    for byte in data[1:]:
+      crc ^= byte
+      for _ in range(8):
+        crc = (crc << 1 ^ (0x1D if crc & 0x80 else 0)) & 0xFF
+    return crc ^ 0x97
+
+  def buttons(self, seconds, acc, op=1, v=10.0, button=0, on=True, answers=True):
+    """What the DRV gets in byte 2, 50 times a second. acc: its own cruise, which goes on at the end of a press as in the EV6"""
+    out = []
+    for i in range(round(seconds * 50)):
+      t = self.now % 2**32
+      self.lib.drive(on, v, t)
+      for hear, mode in ((self.lib.op, op), (self.lib.hear, self.acc if acc is None else acc)):
+        hear(0x1A0, 32, (mode << 68).to_bytes(32, "little"), t)
+      frame = bytearray([0, i % 16 << 4, button, 0x20, 0, 0, 0, 0])
+      frame[0] = self.checksum(frame)
+      buf = ctypes.create_string_buffer(bytes(frame), 8)
+      changed = bool(self.lib.cruise(0x1CF, 8, buf, t))
+      self.assertEqual(buf.raw[0], self.checksum(buf.raw))
+      self.assertEqual(buf.raw[1:2] + buf.raw[3:], bytes(frame[1:2] + frame[3:]))
+      self.assertEqual(changed, buf.raw[2] != button)
+      out.append(buf.raw[2])
+      if acc is None and answers and changed and out[-3:] == [out[-1]] * 3:
+        self.acc = {(0, 8): 1, (1, 8): 0, (4, 8): 0, (4, 2): 1}.get((self.acc, out[-1]), self.acc)
+      self.now += 20_000
+    return out
+
+  def test_checksum_of_the_buttons(self):
+    for data in self.REAL:
+      self.assertEqual(data[0], self.checksum(data))
+
+  def test_the_cruise_control_of_the_adas_unit_goes_on_by_one_press(self):
+    for acc, button in ((0, 8), (4, 2)):
+      self.lib.init()
+      self.acc = acc
+      self.assertEqual(set(self.buttons(3, None, op=0)), {0})  # openpilot is off
+      self.assertEqual(set(self.buttons(0.9, None)), {0})
+      self.assertIn(button, self.buttons(1, None))
+      self.assertEqual(self.acc, 1)
+      self.assertEqual(set(self.buttons(30, None)), {0})  # and stays on: main is a toggle
+
+  def test_no_press_below_15_kph_and_then_it_comes(self):
+    self.assertEqual(set(self.buttons(20, 0, v=3.0)), {0})
+    self.assertEqual(self.buttons(1, 0, v=5.0).count(8), 6)  # as long as a tap of the driver
+
+  def test_it_gives_up_until_openpilot_goes_on_again(self):
+    self.assertEqual(self.buttons(60, 0).count(8), 3 * 6)
+    self.assertEqual(set(self.buttons(1, 0, op=0)), {0})
+    self.assertEqual(self.buttons(60, 0).count(8), 3 * 6)
+
+  def test_a_frame_from_the_other_bus_in_between(self):
+    """Its time is a bit later than ours, which is not an openpilot that is gone"""
+    presses = 0
+    for i in range(3000):
+      t = self.now
+      self.lib.drive(True, 10.0, t % 2**32)
+      self.lib.op(0x1A0, 32, (1 << 68).to_bytes(32, "little"), (t + 300 * (i % 3 == 0)) % 2**32)
+      self.lib.hear(0x1A0, 32, bytes(32), (t + 200) % 2**32)
+      presses += bool(self.lib.cruise(0x1CF, 8, ctypes.create_string_buffer(8), t % 2**32))
+      self.now += 20_000
+    self.assertEqual(presses, 3 * 6)
+
+  def test_no_press_without_openpilot_or_an_answer(self):
+    for kwargs in ({"op": 0}, {"op": 4}, {"on": False}):
+      self.lib.init()
+      self.assertEqual(set(self.buttons(10, 0, **kwargs)), {0})
+    for acc in (1, 2, 3):
+      self.assertEqual(set(self.buttons(10, acc)), {0})
+    self.lib.init()  # it says nothing
+    for _ in range(500):
+      self.lib.drive(True, 10.0, self.now % 2**32)
+      self.lib.op(0x1A0, 32, (1 << 68).to_bytes(32, "little"), self.now % 2**32)
+      self.assertFalse(self.lib.cruise(0x1CF, 8, ctypes.create_string_buffer(8), self.now % 2**32))
+      self.now += 20_000
+
+  def test_the_drivers_own_press_wins(self):
+    self.buttons(1, 0)
+    for button in (1, 2, 3, 4, 8, 0x20, 0x80):
+      self.assertEqual(set(self.buttons(2, 0, button=button)), {button})
+      self.assertEqual(set(self.buttons(0.9, 0)), {0})
+
+  def test_only_the_buttons_are_changed(self):
+    self.buttons(0.9, 0)
+    for address in range(0x800):
+      for size in (8, 16, 32):
+        if (address, size) != (0x1CF, 8):
+          self.assertFalse(self.lib.cruise(address, size, ctypes.create_string_buffer(size), self.now % 2**32))
 
   def test_the_map_that_worked(self):
     out = self.drive(20)
