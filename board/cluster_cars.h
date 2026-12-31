@@ -13,12 +13,6 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// With ESCC_DRV_CARS only the ADAS unit's own cars are shown, and we add none
-#ifdef ESCC_DRV_CARS
-#define CARS_OURS false
-#else
-#define CARS_OURS true
-#endif
 #define CARS_ALL_SLOTS 40      // 0x279-0x287, 0x241-0x24F: radars, all around us, center of a car. 0x180-0x184, two each: the car's camera, its rear bumper
 #define CARS_BANK_SIZE 15
 #define CARS_AHEAD_FIRST 30
@@ -734,7 +728,7 @@ static bool cars_fill(cars_state_t *s, uint8_t *dat, uint8_t len, uint32_t now) 
       }
       cars_step(s, now);
       changed = cars_lane(s, dat, now);
-      for (int slot = 0; CARS_OURS && (slot < 4); slot++) {
+      for (int slot = 0; slot < 4; slot++) {
         const uint8_t *f = FIELDS[slot];
         cars_show_t *w = &s->show[slot];
         float x = 0.0f;

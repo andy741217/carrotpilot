@@ -18,7 +18,6 @@ CURVE = {"Offset": (0, 13), "PathIndex": (13, 10), "Distance": (23, 10), "Value0
 BEGIN = {"Offset": (0, 13), "PathIndex": (13, 8), "SubPathIndex": (21, 6), "FuncRoadClass": (32, 3), "FormOfWay": (48, 4), "CyclicCounter": (56, 3)}
 EMPTY = b"\xff" * 8
 FULL = 64  # ticks for all messages once
-TRIALS = 2
 
 
 def read(data, fields):
@@ -160,8 +159,8 @@ void status(uint8_t *d) { nav_status(&n, d); }
     self.lib.hear(0x1EA, 32, (1 << 72 | 200 << 46 | 4 << 96 | 4 << 160 | 1 << 184 | 50 << 163).to_bytes(32, "little"), 0)  # 4 without a distance: nobody
     buf = ctypes.create_string_buffer(8)
     self.lib.status(buf)
-    self.assertEqual(buf.raw[:6], bytes((ord("N"), 1, 2, 2, 1, 0x10 | 0b1001)))
-    self.assertEqual(buf.raw[6:], bytes((TRIALS, 1)))
+    self.assertEqual(buf.raw[:6], bytes((ord("N"), 1, 2, 2, 1, 0b1001)))
+    self.assertEqual(buf.raw[6:], bytes(2))
 
   # a frame of the EV6's camera, as recorded
   CAMERA = bytes.fromhex("000000" "02400008006400010000000000")
@@ -250,48 +249,15 @@ void status(uint8_t *d) { nav_status(&n, d); }
       out.setdefault(address, set()).add(data)
     return out
 
-  def trial(self):
-    buf = ctypes.create_string_buffer(8)
-    self.lib.status(buf)
-    return buf.raw[7]
-
-  def test_trials_in_turn_only_while_all_else_is_there(self):
-    for missing in ({"lfa": 0}, {"acc": 0}, {"acc": 4}, {"v": 3.0}):
-      self.drive(100, **missing)
-      self.assertEqual(self.trial(), 1, missing)
-    seen = set()
-    for i in range(TRIALS):
-      self.assertEqual(self.trial(), i + 1)
-      out = self.drive(23.5)
-      meta = [read(d, META | {"OptADAS": (40, 5)}) for d in out[0x4B8] if d != EMPTY]
-      route = {read(d, SEG)["CalculatedRoute"] for a in (0x4B9, 0x4C1) for d in out[a] if d != EMPTY}
-      self.assertEqual(route, {0})
-      if 0x4BF in out:
-        self.assertEqual({read(d, {"CalculatedRoute": (35, 3)})["CalculatedRoute"] for d in out[0x4BF] if d != EMPTY}, route)
-      what = {(m["CountryCode"], m["OptADAS"], 0x4BF in out, *route) for m in meta}
-      self.assertEqual(len(what), 1)
-      self.assertEqual({m["CountryCode"] for m in meta}, {read(self.change(0x4A3)[1], INFO)["CountryCode"]})
-      seen |= what
-      self.drive(0.5)
-    self.assertEqual(len(seen), TRIALS)
-    self.assertEqual(self.trial(), 1)  # and again
-
-  def test_the_one_that_worked_comes_first(self):
+  def test_the_map_that_worked(self):
     out = self.drive(20)
     self.assertEqual({(read(d, META)["CountryCode"], read(d, {"OptADAS": (40, 5)})["OptADAS"]) for d in out[0x4B8] if d != EMPTY}, {(276, 1)})
     self.assertTrue({0x4B9, 0x4BA, 0x4BF, 0x4C1} <= set(out))
 
-  def test_stays_where_hda_comes_on(self):
-    self.drive(24 + 10)
-    self.assertEqual(self.trial(), 2)
-    self.drive(1, hda=2)
-    self.drive(200)
-    self.assertEqual(self.trial(), 2)
-
   def test_what_the_adas_unit_would_do_is_repeated(self):
-    for address, ours, every in ((0x12A, 0x18DAF1E7, 5), (0x1A0, 0x18DAF1E8, 5), (0x1E0, 0x18DAF1E9, 4)):
+    for address, ours, every in ((0x12A, 0x18DAF1E7, 5), (0x1A0, 0x18DAF1E8, 5), (0x1E0, 0x18DAF1E9, 4), (0x1EA, 0x18DAF1EA, 1)):
       self.assertEqual([self.lib.mirror(address) for _ in range(2 * every)], ([0] * (every - 1) + [ours]) * 2)
-    for address in (0x160, 0x1EA, 0x200, 0x1DA, 0x345):
+    for address in (0x160, 0x200, 0x1DA, 0x345):
       self.assertFalse(any(self.lib.mirror(address) for _ in range(20)))
 
   def test_lfa_option_in_the_log(self):

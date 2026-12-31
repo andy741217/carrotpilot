@@ -91,7 +91,9 @@ static int escc_forward(int bus_number, CANPacket_t *msg) {
     bool changed = false;
     #ifdef ESCC_NAV
     nav_listen(&nav, msg->addr, len, msg->data, now);
-    const uint32_t mirror = (ret == ESCC_BLOCK) ? nav_mirror(&nav, msg->addr) : 0U;
+    // before cars_fill below: the cars as the DRV sent them
+    const bool own_cars = nav.on && (ret == ESCC_CAR_BUS) && (msg->addr == 0x1EAU);
+    const uint32_t mirror = ((ret == ESCC_BLOCK) || own_cars) ? nav_mirror(&nav, msg->addr) : 0U;
     if (mirror != 0U) {
       CANPacket_t copy;
       (void)memcpy(&copy, msg, sizeof(copy));
