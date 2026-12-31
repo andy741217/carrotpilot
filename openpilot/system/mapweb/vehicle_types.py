@@ -87,10 +87,11 @@ class Target:
     self.d, self.lat, self.speed, self.t, self.lead = d, lat, 0.0, t, False
     self.scores, self.picture = {}, None
     self.widths, self.measured = deque(maxlen=REMEMBERED), None
+    self.radar = None  # by its length, see RadarSizes in server.py
 
   @property
   def kind(self):
-    return self.picture or self.measured
+    return self.picture or self.measured or self.radar
 
   def measure(self, width):
     """The kind stays until enough measurements say something else"""
@@ -175,6 +176,12 @@ class Kinds:
     for (_, _, x), width in zip(self.history[-1][1], widths, strict=True):
       if width is not None:
         x.measure(width)
+
+  def sized(self, sizes):
+    """sizes: {place in the last update: "scooter" or None}, what the corner radars say. Beside and behind us only, but the vehicle keeps it: a scooter
+    that has passed us is still one when the front radar follows it"""
+    for i, kind in sizes.items():
+      self.history[-1][1][i][2].radar = kind
 
   def forget_pictures(self):
     for x in self.targets:

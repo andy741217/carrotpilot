@@ -123,9 +123,11 @@ class StockCamera:
         out[i] = 2 * (vehicles[i][0] + CAMERA_BACK) * math.tan(math.radians(right - left) / 2) if out[i] is None else math.nan
     return [None if w is None or math.isnan(w) else w for w in out]
 
-  def scooters(self, vehicles, now) -> list[int]:
-    """vehicles: (forward from the bumper, left, ...). Which of them are scooters, by their place in the list. Also finds self.large"""
+  def scooters(self, vehicles, now, sizes=None) -> list[int]:
+    """vehicles: (forward from the bumper, left, ...). Which of them are scooters, by their place in the list. Also finds self.large.
+    sizes: what the corner radars say, for Kinds.sized"""
     self.kinds.update(vehicles, now)
+    self.kinds.sized(sizes or {})
     if self.boxes_at != self.used and abs(now - self.boxes_at) < 0.15:
       self.kinds.measure(self.widths(vehicles))
     self.used = self.boxes_at

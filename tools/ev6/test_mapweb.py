@@ -91,11 +91,32 @@ class TestSnapshot(unittest.TestCase):
       for i in range(reports):
         out = sizes.update(cars, points, 10.0, 0.0, 5 + i / 20)
       return out
-    self.assertEqual(after(2.2, 1.0, 10), [0])
-    self.assertEqual(after(2.2, 1.0, 9), [])     # not after one glimpse
-    self.assertEqual(after(2.2, -10.0, 40), [])  # it stands
-    for length in (4.4, 5.0, 12.0, 0.0):
-      self.assertEqual(after(length, 1.0, 40), [])
+    self.assertEqual(after(2.2, 1.0, 10), {0: "scooter"})
+    self.assertEqual(after(2.2, 1.0, 9), {})     # not after one glimpse
+    self.assertEqual(after(2.2, -10.0, 40), {})  # it stands
+    for length, want in ((4.4, {}), (0.0, {}), (5.0, {0: None}), (12.0, {0: None})):
+      self.assertEqual(after(length, 1.0, 40), want)
+
+  def test_a_scooter_that_passes_us_stays_one(self):
+    car, camera = server.scene.Vehicle, server.StockCamera(1.5)
+    for side in (3.0, -3.0):
+      sizes, shown = server.RadarSizes(), []
+      for i in range(300):
+        d = -30.0 + i * 0.2  # 4 m/s faster than us, ahead the front radar has it, with another number, 2 m further on and without a length
+        behind = d < 3.0
+        points = [Obj(radarSource="corner430", trackId=2100, dRel=d, yRel=side, vRel=4.0, trackState=22 if 40 < i else 44)] if behind else []
+        vehicles = [car(d if behind else d + 2.0, side, "corner" if behind else "front", False)]
+        if 160 < i < 170:  # for half a second no radar has it
+          points, vehicles = [], []
+        now = 1000 - 100 * side + i / 20
+        out = camera.scooters(vehicles, now, sizes.update(vehicles, points, 10.0, 0.0, now))
+        if vehicles:
+          shown.append(bool(out))
+      self.assertEqual(shown.index(True), 50)
+      self.assertTrue(all(shown[50:]))
+    # the picture of the camera goes first
+    camera.kinds.targets[-1].picture = "car"
+    self.assertEqual(camera.scooters([car(31.8, -3.0, "front", False)], now + 0.05), [])
 
   def test_speeds(self):
     car = server.scene.Vehicle

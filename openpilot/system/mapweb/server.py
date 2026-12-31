@@ -389,13 +389,11 @@ class Snapshot:
     angles = self.headings.update(vehicles, cs.vEgo, turn, now, path)
     out["vehicles"] = [[round(v.d, 1), round(v.lat, 2), v.kind, int(v.oncoming), round(a, 3)] for v, a in zip(vehicles, angles, strict=True)]
     out["speeds"] = vehicle_speeds(vehicles, tracks, cs.vEgo, turn, scale)
-    small = self.sizes.update(vehicles, points, cs.vEgo, turn, now)
+    sizes = self.sizes.update(vehicles, points, cs.vEgo, turn, now)
     if self.camera is not None:
       try:
         self.recognise(self.camera.kinds, now)
-        out["camera"] = {"lines": self.camera.lines(now, cs.vEgo), "scooters": self.camera.scooters(vehicles, now), "large": self.camera.large}
-        known = self.camera.kinds.now()  # what the picture shows goes first
-        out["camera"]["scooters"] += [i for i in small if known[i] is None]
+        out["camera"] = {"lines": self.camera.lines(now, cs.vEgo), "scooters": self.camera.scooters(vehicles, now, sizes), "large": self.camera.large}
       except Exception as e:
         if not self.camera_failed:
           self.log(f"mapweb camera: {e!r}")
@@ -521,22 +519,26 @@ class RadarSizes:
   def __init__(self):
     self.seen = {}  # track id -> [reports in favour of a scooter, last time]
 
-  def update(self, vehicles, points, v_ego, turn, now) -> list[int]:
-    """Which of the vehicles are scooters, by their place in the list. points: radarTracks, trackState is the length in 0.1 m there"""
+  def update(self, vehicles, points, v_ego, turn, now) -> dict:
+    """{place in the list of vehicles: "scooter", or None when it is longer than that}, only for those where the radars are sure.
+    points: radarTracks, trackState is the length in 0.1 m there"""
     self.seen = {number: track for number, track in self.seen.items() if now - track[1] < self.KEEP}
-    small = []
+    sure = []
     for p in points:
       if str(p.radarSource) != "corner430" or p.trackId < scene.SURROUND_IDS or not p.trackState:
         continue
       track = self.seen.setdefault(p.trackId, [0, now])
       track[1] = now
-      if p.trackState > self.CAR * 10 - 1:
+      size = p.trackState - self.CAR * 10  # 4.4 itself says nothing: the radar starts with it, also for a scooter that it has lost and found again
+      if abs(size) < 1:
         track[0] = 0
+      elif size > 0:
+        track[0] = max(min(track[0], 0) - 1, -self.TIMES)
       elif abs(ground_speed(p.vRel, p.yRel, v_ego, turn)) > 1.5:  # nothing that stands
-        track[0] = min(track[0] + 1, self.TIMES)
-      if track[0] >= self.TIMES:
-        small.append((p.dRel, p.yRel))
-    return [i for i, v in enumerate(vehicles) if any(abs(v.d - d) < 3.0 and abs(v.lat - lat) < 1.0 for d, lat in small)]
+        track[0] = min(max(track[0], 0) + 1, self.TIMES)
+      if abs(track[0]) >= self.TIMES:
+        sure.append((p.dRel, p.yRel, "scooter" if track[0] > 0 else None))
+    return {i: kind for i, v in enumerate(vehicles) for d, lat, kind in sure if abs(v.d - d) < 3.0 and abs(v.lat - lat) < 1.0}
 
 
 def car_behind(tracks, v_ego, turn, scale) -> str:
