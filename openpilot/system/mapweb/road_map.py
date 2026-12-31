@@ -21,6 +21,9 @@ JOINT = 5.0          # m between the ends of two roads that belong together. Eac
 LONGER = 1.5         # m that each road runs past its ends, see OVERLAP in map_tiles.py
 BEND = 0.5           # cos: up to 60 degrees between two roads that go on in each other
 CUT = 1.5            # m that a rounded road may leave the map in a bend. Sharper bends stay as they are
+NO_MIDDLE = 5.0      # m from edge to edge: a road that is less wide has no line in its middle
+ONE, TWO, THREE = 6.0, 7.5, 9.5  # m of one direction: less than the first is one lane, from the second on two, from the third on three
+HALVES = 25.0        # m between the middles of the two halves of a road
 NARROW = 2.6         # m between two lines that have no lane between them
 COUNT_OTHER = 1.0    # s on another road until its lanes are counted
 COUNT_TIME, COUNT_LEAST, COUNT_SURE = 6.0, 2.0, 0.7  # s that what is seen of the lanes counts, s of it at least, and which part has to agree
@@ -34,6 +37,7 @@ VEHICLE = 2.3        # m from the end of a vehicle that the radar sees to its mi
 WIDE = 7.4           # m to each side on the plain road that is drawn without a map
 LAMP_GAP = 35.0      # m between street lamps, which stand LAMP_ASIDE m beside the road, on both sides of wide ones
 LAMP_ASIDE, WIDE_ROAD, MAX_LAMPS = 0.9, 6.0, 160
+PARTED = 0.9         # m between the yellow lines of the two directions, where each has two lanes or more
 ISLAND = 1.0         # m between two halves of a road, from when on they have a median between them that shows
 MEDIAN, DIVIDED = 4.6, 30.0  # m: two halves of a road whose lanes are nearer than the first meet at a double yellow line, up to the second they have a median
 WRONG_WAY = 8.0      # m that a road where a vehicle would drive against the traffic counts as further away
@@ -84,20 +88,27 @@ def rounded_corners(points, reach) -> np.ndarray:
   return np.column_stack([np.convolve(long[:, k], kernel / kernel.sum(), "valid") for k in (0, 1)])
 
 
+def parted(count, one_way) -> float:
+  """m between the two directions of a road with two lanes or more each"""
+  return PARTED if count >= 4 and not one_way else 0.0
+
+
 def lines_across(count, kind, one_way, lane) -> list[tuple[int, float]]:
-  """[(what it looks like, m to the left of the middle)] of a road"""
+  """[(what it looks like, m to the left of the middle)] of a road. One of 4 m has no line but those at its sides"""
+  gap = parted(count, one_way) / 2
   half = count * lane / 2
   # traffic keeps to the right: of three lanes two go our way
-  middle = None if one_way or count < 2 else -half + (count + 1) // 2 * lane
+  middle = None if one_way or count < 2 else (count + 1) // 2
   out = []
   for i in range(1, count):
     at = -half + i * lane
-    out.append(((MIDDLE if kind and kind <= MAJOR else SMALL) if middle is not None and abs(at - middle) < 0.1 else DASHED, at))
-  if 1 <= kind <= MAJOR:
-    out += [(EDGE, half), (EDGE, -half)]
-  else:
-    out += [(HIDDEN, half), (HIDDEN, -half)]
-  return out
+    if i != middle:
+      out.append((DASHED, at + (0.0 if middle is None else gap if i > middle else -gap)))
+    elif gap:
+      out += [(YELLOW, at - gap), (YELLOW, at + gap)]
+    else:
+      out.append((MIDDLE if kind and kind <= MAJOR else SMALL, at))
+  return out + [(EDGE, half + gap), (EDGE, -half - gap)]
 
 
 LOOKS = {("dashed", False): DASHED, ("dashed", True): SMALL,
@@ -108,7 +119,7 @@ def repaint(look, seen) -> int:
   """What a line of the map looks like where the car sees one. What divides us from the oncoming traffic is yellow, the car often calls it white.
   Where both cannot be true the map stays as it is: yellow between two lanes that go our way, or white dashes towards the oncoming traffic"""
   kind, yellow = seen
-  if (look == DASHED and yellow) or (look in (MIDDLE, YELLOW) and seen == ("dashed", False)):
+  if look == YELLOW or (look == DASHED and yellow) or (look == MIDDLE and seen == ("dashed", False)):
     return look
   return LOOKS[kind, yellow or look in (MIDDLE, SMALL, YELLOW)]
 
@@ -289,9 +300,9 @@ def markings(roads, lane) -> list[list]:
       close = apart < half * 2 + (0.0 if kind <= MOTORWAY else MEDIAN)  # a motorway always has a barrier
       meet, divided = close, ~close & (apart < half * 2 + DIVIDED)
       lines = [(look, line, near & ~meet & ~divided) if at == half else (look, line, near) for (look, at), (_, line, _) in zip(wanted, lines, strict=True)]
-      lines.append((YELLOW, points + left * half, near & divided))
-      if way[len(way) // 2] @ (1.0, 0.01) > 0:  # one of the two halves draws it
-        lines.append((MIDDLE, points + left * (np.where(meet, apart, 0.0) / 2)[:, None], near & meet))
+      # each half has its own yellow line, and where they are near there is PARTED between the two
+      aside = np.where(meet, np.where(meet, apart, 0.0) / 2 - PARTED / 2, half)
+      lines.append((YELLOW, points + left * aside[:, None], near & (meet | divided)))
     for look, line, shown in lines:
       free = shown
       if len(s):
@@ -393,13 +404,13 @@ def street_lamps(roads, edges) -> list[list[float]]:
   return kept
 
 
-def recount(roads, pieces, count, lane):
+def recount(roads, pieces, count, half_width):
   """The same roads with `count` lanes on some of their pieces. Where a road runs stays as the map has it"""
   left, right, half, kinds = roads.left.copy(), roads.right.copy(), roads.half.copy(), list(roads.kinds)
   for i in pieces:
     a, b = roads.spans[i]
     before, kind, one_way = kinds[i]
-    new = half[a:b] + (count - before) * lane / 2
+    new = half[a:b] + half_width(count, kind, one_way) - half_width(before, kind, one_way)
     grow = (new / half[a:b])[:, None]
     center = roads.center[a:b]
     off = left[a:b] - center
@@ -413,37 +424,64 @@ def recount(roads, pieces, count, lane):
 
 class LaneCount:
   """How many lanes our road has, from what the car sees of it: the map often does not know. It holds as long as the map says the same of the road"""
-  def __init__(self, lane):
-    self.lane = lane
+  def __init__(self, lane, half_width):
+    self.lane, self.half_width = lane, half_width  # half_width: (lanes, class, one way) -> m, as the map is drawn
     self.road, self.votes, self.count = None, {}, None
     self.base, self.pieces, self.made = None, [], None
     self.other = 0.0
 
   def look(self, lines, edges, paint, outer, one_way) -> int | None:
     """lines, edges, outer: m to the left of us of the lines beside us, of the edges of the road and of the next lines further out, None when not sure.
-    None: it cannot be told"""
-    if None in (*lines, *edges) or not 2.4 < lines[0] - lines[1] < 4.4:
+    None: it cannot be told. How wide the road is says it: 4 m have no line in the middle, 6 m one lane each way, 8 m in one direction are two lanes with a
+    shoulder, 10 m three. In between the lines say it"""
+    if edges[1] is None:
+      return None
+    whole = None if edges[0] is None else edges[0] - edges[1]
+    if not one_way and whole is not None and 2.5 < whole < NO_MIDDLE and lines == [None, None]:
+      return 1
+    if None in lines or not 2.4 < lines[0] - lines[1] < 4.4:
       return None
     beside = []
-    for i, (line, edge, out, look) in enumerate(zip(lines, edges, outer, paint, strict=True)):
+    for line, edge, out, look in zip(lines, edges, outer, paint, strict=True):
       away = abs(out - line) if out is not None else 0.0
       if 1.0 < away < NARROW:  # a strip that is too narrow for a car, for scooters or parking, is no lane
         line, away = out, 0.0
-      room = int((abs(edge - line) + 0.1) / 3.1)
-      if room == 1 and away < NARROW and (i == 1 or one_way):  # as wide as a lane, but nothing divides it: a lane begins at dashes, a shoulder at a solid line
-        if look is None:
-          return None
-        room = int(look[0] == "dashed")
+      room = 0 if edge is None else int((abs(edge - line) + 0.1) / 3.1)
+      if room == 1 and away < NARROW:  # as wide as a lane, but nothing divides it: a lane begins at dashes, a shoulder at a solid line
+        room = int(look is not None and look[0] == "dashed")
       beside.append(room)
-    count = 1 + sum(beside)
     if one_way:
-      return min(count, 6)
+      return None if whole is None else self.wide(whole, 1 + sum(beside))
     if paint[0] is None:
       return None
-    if paint[0] != ("dashed", False) or count == 2:  # the middle of the road is right beside us
-      ours = 1 + beside[1]
-      return min(2 * ours, 8)
-    return min(count, 8) if count % 2 == 0 else None
+    middle = lines[0]
+    if paint[0] == ("dashed", False) and whole is not None and whole > 13.0 and edges[0] - middle > 9.0:  # there is another lane that goes our way
+      middle += self.lane
+      beside[1] += 1
+    return 2 * self.wide(middle - edges[1], 1 + beside[1])
+
+  @staticmethod
+  def wide(width, lines) -> int:
+    """Lanes in one direction that is so many m wide. lines: how many there are by the lines"""
+    return 3 if width >= THREE else 2 if width >= TWO else 1 if width < ONE else min(lines, 2)
+
+  def other_half(self, roads, own, ours) -> list[int]:
+    """The pieces of the other direction of our road: it is as wide as ours"""
+    def lay(i):
+      a, b = roads.spans[i]
+      return roads.center[a:b], direction(roads.center[a:b])
+    out = []
+    points, ways = (np.vstack(v) for v in zip(*(lay(i) for i in ours), strict=True))
+    for i, kinds in enumerate(roads.kinds):
+      if i in ours or kinds != roads.kinds[own]:
+        continue
+      p, w = lay(i)
+      away = p[:, None] - points[None]
+      left = away[..., 1] * ways[None, :, 0] - away[..., 0] * ways[None, :, 1]
+      close = (np.hypot(away[..., 0], away[..., 1]) < HALVES) & (left > 0) & (w @ ways.T < -0.9)
+      if close.any(axis=1).mean() > 0.5:
+        out.append(i)
+    return out
 
   def update(self, roads, own, seen, dt):
     """The roads with the lanes that are seen. own: the piece we are on. seen: (lines, edges, paint, outer) for look(), or None"""
@@ -459,6 +497,10 @@ class LaneCount:
       self.road, self.votes, self.count = roads.kinds[own], {}, None
     self.other = 0.0
     look = self.look(*seen, self.road[2]) if seen is not None else None
+    if look is not None and 1 <= self.road[1] <= MOTORWAY:
+      look = None  # the map knows them
+    if look is not None and look >= (3 if self.road[2] else 6) and self.road[0] > look:
+      look = self.road[0]
     if look is not None:
       self.votes = {n: v * math.exp(-dt / COUNT_TIME) for n, v in self.votes.items()}
       self.votes[look] = self.votes.get(look, 0.0) + dt
@@ -466,10 +508,12 @@ class LaneCount:
       if self.votes[best] > COUNT_SURE * max(sum(self.votes.values()), COUNT_LEAST):
         self.count = best
     pieces = next((s for s in self.strands if own in s), [own])
+    if self.road[2]:
+      pieces = pieces + self.other_half(roads, own, pieces)
     want = self.count if self.count not in (None, self.road[0]) else None
     if self.made is None or (want, pieces) != self.pieces:
       self.pieces = want, pieces
-      self.made = roads if want is None else recount(roads, pieces, want, self.lane)
+      self.made = roads if want is None else recount(roads, pieces, want, self.half_width)
     return self.made
 
 
@@ -505,9 +549,9 @@ class OwnRoad:
     """How many lanes go our way, from the right on. Of three lanes two go the way of the map"""
     return count if one_way else count // 2 if against else (count + 1) // 2
 
-  def lanes(self, count, ours) -> list[float]:
+  def lanes(self, count, ours, one_way) -> list[float]:
     """m from the middle of the road to the middle of each lane that goes our way, to our left"""
-    return [(k + 0.5 - count / 2) * self.lane for k in range(ours)]
+    return [(k + 0.5 - count / 2) * self.lane - parted(count, one_way) / 2 for k in range(ours)]
 
   @staticmethod
   def painted(k, ours, paint) -> float:
@@ -541,7 +585,7 @@ class OwnRoad:
     for i, side in enumerate((1, -1)):
       off = np.abs(aside - at - side * self.lane / 2)
       if side == 1 and most:  # both halves of a road may leave some room between them
-        off = np.where((self.look_of == MIDDLE) & (aside > at) & (off < MEDIAN), 0.5, off)
+        off = np.where(np.isin(self.look_of, (MIDDLE, YELLOW)) & (aside > at) & (off < MEDIAN), 0.5, off)
       off = np.where(near, off, np.inf)
       j = int(np.argmin(off))
       if off[j] < 0.9:
@@ -550,7 +594,7 @@ class OwnRoad:
 
   def misfits(self, at, count, ours, beside) -> int:
     """How many vehicles beside us would have no lane that goes their way if ours were the one `at` m to the left of the middle"""
-    half, middle = count * self.lane / 2, (ours - count / 2) * self.lane
+    half, middle = (count * self.lane + parted(count, False)) / 2, (ours - count / 2) * self.lane
     return sum(at + lat < middle if oncoming else not -half < at + lat < middle for lat, oncoming in beside)
 
   def place(self, vehicles) -> list[tuple[float, float]]:
@@ -643,9 +687,9 @@ class OwnRoad:
     def cost(move):
       m, at = move
       seen = 0.0 if self.edge is None else EDGE_WEIGHT * min(abs(at + half - self.edge), 4.0)
-      k = round(at / self.lane - 0.5 + count / 2)
+      k = round((at + parted(count, one_way) / 2) / self.lane - 0.5 + count / 2)
       return self.painted(k, ours, paint) + abs(m - self.shift) + MISFIT * self.misfits(at, count, ours, beside) + seen
-    moves = [] if lane is None or (count < 2 and not one_way) else [(m, at) for at in self.lanes(count, ours) if abs(m := lane - y - at) < FARTHEST]
+    moves = [] if lane is None or (count < 2 and not one_way) else [(m, at) for at in self.lanes(count, ours, one_way) if abs(m := lane - y - at) < FARTHEST]
     if moves:  # the lane that fits to the vehicles beside us and to how the map lies already, also while we change from one to the next
       (goal, at), time = min(moves, key=cost), LANE_TIME
       self.seen = count, int(one_way), int(against), at

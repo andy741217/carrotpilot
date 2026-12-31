@@ -51,7 +51,7 @@ NORTH, CROSS = [(0, -200), (0, 200)], [(-200, 0), (200, 0)]
 class TestRoadMap(unittest.TestCase):
   def test_lines(self):
     looks = sorted({m[0] for m in markings(roads((4, 5, False, NORTH)), LANE)})
-    self.assertEqual(looks, [DASHED, EDGE, MIDDLE])
+    self.assertEqual(looks, [DASHED, EDGE, road_map.YELLOW])
     for _, *line in markings(roads((4, 5, False, NORTH), (4, 5, False, CROSS)), LANE):
       p = np.array(line).reshape(-1, 2)
       self.assertFalse(np.any((abs(p) < LANE).all(axis=1)))  # none through the junction
@@ -103,7 +103,7 @@ class TestRoadMap(unittest.TestCase):
       self.assertEqual([m[0] for m in kept], [m[0] for m in later])
 
   def test_lanes_are_counted_by_what_the_car_sees(self):
-    count = road_map.LaneCount(LANE)
+    count = road_map.LaneCount(LANE, tiles.half_width)
     double, white = ("double", True), ("dashed", False)
     # one lane each way with a narrow shoulder: what is beside the line is no lane
     self.assertEqual(count.look((1.6, -1.5), (5.7, -2.8), (double, ("solid", False)), (None, None), False), 2)
@@ -118,13 +118,14 @@ class TestRoadMap(unittest.TestCase):
     self.assertEqual(count.look((1.6, -1.5), (6.6, -5.0), (double, white), (4.7, None), False), 4)
     self.assertEqual(count.look((1.6, -1.7), (8.0, -6.0), (double, solid), (4.8, -4.7), False), 4)  # solid before a junction, but the lane has its other line
     seen = (1.6, -1.6), (8.8, -6.3), (double, white), (4.8, -4.8)
-    self.assertEqual(count.look((1.6, -1.6), (5.7, -6.0), (double, white), (4.8, -3.5), False), 2)  # a strip for scooters
+    self.assertEqual(count.look((1.6, -1.6), (5.7, -6.0), (double, white), (4.8, -3.5), False), 4)  # 7.6 m on our side
+    self.assertEqual(count.look((1.6, -1.6), (5.7, -5.4), (double, white), (4.8, -3.5), False), 2)  # a strip for scooters
     for _ in range(20):
       self.assertIs(count.update(r, 0, seen, 0.05), r)  # not at once
     for _ in range(60):
       wide = count.update(r, 0, seen, 0.05)
     self.assertEqual([k[0] for k in wide.kinds], [4, 2])  # only the road that we are on
-    self.assertAlmostEqual(np.hypot(*(wide.left[0] - wide.right[0])), 4 * LANE)
+    self.assertAlmostEqual(np.hypot(*(wide.left[0] - wide.right[0])), 2 * float(r.half[0]) + 2 * LANE + tiles.PARTED + 0.0)
     np.testing.assert_array_equal(wide.center, r.center)  # the map says where it runs
     self.assertIs(count.update(r, 0, None, 0.05), wide)  # and it stays while nothing is seen
     again = roads((2, 5, False, NORTH))
@@ -132,6 +133,28 @@ class TestRoadMap(unittest.TestCase):
     count.update(r, 0, None, 0.05)
     self.assertEqual(count.update(r, 1, None, 0.05).kinds[0][0], 4)  # past a junction
     self.assertEqual(count.update(r, 1, None, 1.0).kinds, r.kinds)  # another road
+
+  def test_lanes_by_the_width_of_the_road(self):
+    """4 m: only lines at the sides. 6 m: a lane each way with shoulders. 8 m in one direction: two lanes and a shoulder, 0.9 m from the others. 10 m: three"""
+    look = road_map.LaneCount(LANE, tiles.half_width).look
+    none, solid, double = (None, None), ("solid", False), ("double", True)
+    self.assertEqual(look([None, None], [2.0, -2.0], none, none, False), 1)
+    self.assertEqual(look([1.6, -1.6], [4.6, -4.4], (double, solid), none, False), 2)
+    self.assertEqual(look([1.6, -1.6], [9.5, -6.4], (double, solid), none, False), 4)
+    self.assertEqual(look([1.6, -1.6], [11.5, -8.5], (double, solid), none, False), 6)
+    self.assertEqual([look([1.6, -1.6], [2.0, 2.0 - w], (double, solid), none, True) for w in (5.0, 8.0, 10.0, 11.5)], [1, 2, 3, 3])
+    self.assertEqual([round(2 * tiles.half_width(*k), 1) for k in ((1, 12, False), (4, 5, False), (2, 5, True), (3, 5, True))], [4.0, 17.3, 10.0, 13.2])
+    lines = {n: road_map.lines_across(n, 5, False, LANE) for n in (1, 2, 4)}
+    self.assertEqual([k for k, _ in lines[1]], [EDGE, EDGE])
+    self.assertEqual([k for k, _ in lines[2]], [MIDDLE, EDGE, EDGE])
+    yellow = [at for k, at in lines[4] if k == road_map.YELLOW]
+    self.assertAlmostEqual(yellow[1] - yellow[0], 0.9)
+    for ours, (count, one_way) in ((2, (4, False)), (3, (3, True))):  # in the middle between its lines
+      at = OwnRoad(LANE, 1.5).lanes(count, ours, one_way)
+      sides = [a for _, a in road_map.lines_across(count, 5, one_way, LANE)]
+      for x in at:
+        self.assertAlmostEqual(min(abs(x + LANE / 2 - a) for a in sides), 0.0)
+        self.assertAlmostEqual(min(abs(x - LANE / 2 - a) for a in sides), 0.0)
 
   def test_we_drive_on_the_right(self):
     """A road in two halves: GPS puts us onto the half of the oncoming traffic, but we are on ours, and they on theirs"""
@@ -148,9 +171,8 @@ class TestRoadMap(unittest.TestCase):
       for (_, lat), before in zip(own.place([(d, lat, True, 0.0) for d in (10, 40) for lat in (2.0, 6.6, 20.0)]), (2.0, 6.6, 20.0) * 2, strict=True):
         self.assertTrue(-9.6 < 4.5 + LANE / 2 - lat < -0.0, (before, lat))
     lines = markings(r, LANE)
-    self.assertEqual(sum(m[0] == MIDDLE for m in lines), 1)
-    middle = next(np.array(m[1:]).reshape(-1, 2) for m in lines if m[0] == MIDDLE)
-    self.assertLess(np.abs(middle[:, 0]).max(), 0.05)
+    yellow = sorted(float(np.mean(m[1::2])) for m in lines if m[0] == road_map.YELLOW)
+    np.testing.assert_allclose(yellow, (-0.45, 0.45), atol=0.05)
     self.assertEqual(sum(m[0] == EDGE for m in lines), 2)  # white only at the outer sides
     motorway = markings(roads((2, 1, True, [(4.5, -200), (4.5, 200)]), (2, 1, True, south)), LANE)
     self.assertEqual(sorted(m[0] for m in motorway), [DASHED] * 2 + [EDGE] * 2 + [road_map.YELLOW] * 2)
@@ -201,10 +223,11 @@ class TestRoadMap(unittest.TestCase):
       own = OwnRoad(LANE, 1.5)
       for _ in range(100):
         own.update(r, place(east, -50), 0.05, 0.0, paint=paint)
-      self.assertAlmostEqual(east + own.shift, x * LANE, delta=0.1)
+      x = x * LANE + tiles.PARTED / 2
+      self.assertAlmostEqual(east + own.shift, x, delta=0.1)
       left, right = own.beside(lines)
-      self.assertAlmostEqual(lines[left][1], (x - 0.5) * LANE, delta=0.1)
-      self.assertAlmostEqual(lines[right][1], (x + 0.5) * LANE, delta=0.1)
+      self.assertAlmostEqual(lines[left][1], x - LANE / 2, delta=0.1)
+      self.assertAlmostEqual(lines[right][1], x + LANE / 2, delta=0.1)
     self.assertEqual(road_map.repaint(MIDDLE, ("double", False)), MIDDLE)  # towards the oncoming traffic it stays yellow
     self.assertEqual(road_map.repaint(MIDDLE, ("dashed", True)), road_map.SMALL)
     self.assertEqual(road_map.repaint(MIDDLE, ("dashed", False)), MIDDLE)  # these cannot both be true

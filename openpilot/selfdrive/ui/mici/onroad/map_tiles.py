@@ -24,7 +24,9 @@ LANE = 3.2
 CLASS_LANES = {1: 4, 2: 1, 3: 4, 4: 1, 5: 4, 6: 1, 7: 3, 8: 1, 9: 2, 10: 1, 11: 2, 12: 2, 13: 1}
 ONE_WAY_LANES = {1: 3, 3: 2, 5: 2, 7: 2}  # one carriageway of a divided road, otherwise a single lane
 SHOULDER = 1.8  # m beyond the lanes on each side. Tainan main roads: model road edges about 5 m from the center of 2 lanes
-MINOR_SHOULDER = 0.4
+MINOR_SHOULDER = 1.0
+NARROW_SHOULDER = 0.4  # a road of some 4 m without a line in its middle
+PARTED = 0.9  # m between the two directions of a road with two lanes or more each
 MAX_MEDIAN = 9.0  # m between the two directions of a divided road that are drawn as one surface
 OVERLAP = 1.5  # m each road runs past its ends, closing the wedge where two meet at an angle
 
@@ -176,6 +178,11 @@ def close_medians(center, left, half, one_way):
   return left
 
 
+def half_width(count: int, kind: int, one_way: bool) -> float:
+  shoulder = NARROW_SHOULDER if count < 2 and not one_way else SHOULDER if 1 <= kind <= 9 else MINOR_SHOULDER
+  return count * LANE / 2 + shoulder + (PARTED / 2 if count >= 4 and not one_way else 0.0)
+
+
 def gather(tiles, lat: float, lon: float, radius: float = RADIUS) -> Roads:
   north = math.radians(1) * EARTH
   east = north * math.cos(math.radians(lat))
@@ -189,7 +196,7 @@ def gather(tiles, lat: float, lon: float, radius: float = RADIUS) -> Roads:
       seen.add(key)
       guess = ONE_WAY_LANES.get(kind, 1) if one_way else CLASS_LANES.get(kind, 2)
       count = min(lanes, 8) or guess
-      width = count * LANE / 2 + (SHOULDER if 1 <= kind <= 9 else MINOR_SHOULDER)
+      width = half_width(count, kind, one_way)
       points = np.column_stack(((nodes[:, 1] - lon) * east, (nodes[:, 0] - lat) * north))
       if not (np.abs(points) < 1e5).all():  # damaged: also catches NaN
         continue

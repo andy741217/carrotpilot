@@ -280,7 +280,7 @@ class Snapshot:
     self.camera_to_bumper = camera_to_bumper
     self.metric = metric
     self.roads, self.marks = None, []
-    self.lanes = LaneCount(tiles.LANE)
+    self.lanes = LaneCount(tiles.LANE, tiles.half_width)
     self.roads_id = 0
     self.roads_json = b""
     self.geo_json = b""
