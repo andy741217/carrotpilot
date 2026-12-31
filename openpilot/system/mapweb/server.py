@@ -35,7 +35,7 @@ import numpy as np
 from openpilot.selfdrive.car.moving import STEER_TO_CURVE, ground_speed, turn_rate
 from openpilot.selfdrive.navigation import google_guide, offline_route
 from openpilot.system.mapweb.lane_log import LaneLog
-from openpilot.system.mapweb.road_map import OwnRoad, markings, repaint, street_lamps
+from openpilot.system.mapweb.road_map import OwnRoad, markings, repaint, street_lamps, surfaces
 from openpilot.system.mapweb.stock_camera import StockCamera
 from openpilot.system.mapweb.vehicle_types import Recogniser
 
@@ -460,7 +460,7 @@ class Snapshot:
       self.roads, self.wider = roads, dict(self.own.wider)
       self.roads_id += 1
       edges, self.marks = self.own.edges(roads), markings(roads, tiles.LANE)
-      self.roads_json = dumps({"id": self.roads_id, "roads": [[rounded(edge.ravel(), 1) for edge in both] for both in edges],
+      self.roads_json = dumps({"id": self.roads_id, "roads": [[rounded(edge.ravel(), 1) for edge in both] for both in surfaces(roads, edges)],
                                 "lamps": street_lamps(roads, edges),
                                 "marks": self.marks})
     # The two lines beside us as the car sees them: [place in marks, look] of the left and the right one

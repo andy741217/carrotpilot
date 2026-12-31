@@ -17,6 +17,10 @@ MAJOR = 9            # up to this class roads have a line at the side, and end t
 CROSSING = 0.87      # cos: a road that runs less than some 30 degrees across goes on with ours
 AHEAD, BESIDE = 90.0, 15.0  # m
 JOINT = 5.0          # m between the ends of two roads that belong together. Each is drawn 1.5 m too long
+LONGER = 1.5         # m that each road runs past its ends, see OVERLAP in map_tiles.py
+BEND = 0.5           # cos: up to 60 degrees between two roads that go on in each other
+CUT = 1.5            # m that a rounded road may leave the map in a bend. Sharper bends stay as they are
+BORROW = 24.0        # m of the road that comes next, which shape the end of a line
 PACE = 3.0           # m between the places of the way ahead
 LANE_TIME, ROAD_TIME, EDGE_TIME = 0.6, 1.5, 2.0  # s
 FARTHEST = 14.0      # m that GPS may be beside the road
@@ -123,6 +127,116 @@ def opposite(points, way, left, starts, ways, long, which, widths) -> np.ndarray
   return out
 
 
+def strands(roads) -> list[tuple[np.ndarray, int, list[int], float, float]]:
+  """The map cuts a road into many pieces. Drawn one by one, their lines have a step wherever two of them meet, so they are put together again:
+  [(places, the piece that says what it looks like, all its pieces, from where to where along the places it is this road)]"""
+  pieces, nodes, out = [], [], []
+  for a, b in roads.spans:
+    piece = roads.center[a:b].copy()
+    pieces.append(piece)
+    for end, before in ((0, 1), (-1, -2)):
+      way = piece[end] - piece[before]
+      way = way / max(math.hypot(*way), 1e-6)
+      nodes.append(piece[end] - way * LONGER)
+      out.append(way)
+  nodes, out = np.array(nodes), np.array(out)
+  # the end of a road is number 2 * road + (0 at its start, 1 at its end)
+  turn = -(out @ out.T)
+  close = (np.abs(nodes[:, None] - nodes[None]) < 1.0).all(axis=2) & (turn > BEND)
+
+  def alike(i, j):
+    (count, kind, one_way), (count2, kind2, one_way2) = roads.kinds[i], roads.kinds[j]
+    return count == count2 and one_way == one_way2 and (1 <= kind <= MOTORWAY) == (1 <= kind2 <= MOTORWAY) and (1 <= kind <= MAJOR) == (1 <= kind2 <= MAJOR)
+
+  pairs = []
+  for e, f in zip(*np.nonzero(np.triu(close, 1)), strict=True):
+    i, j = int(e) // 2, int(f) // 2
+    if i == j or roads.kinds[i][2] != roads.kinds[j][2] or (roads.kinds[i][2] and e % 2 == f % 2):  # one way roads go on forward only
+      continue
+    pairs.append((float(turn[e, f]) + 0.2 * alike(i, j), int(e), int(f)))
+  after = {}
+  for _, e, f in sorted(pairs, reverse=True):
+    if e not in after and f not in after:
+      after[e], after[f] = f, e
+
+  def places(e):
+    """The piece whose end e is, from there on, without what it is too long"""
+    piece = pieces[e // 2].copy()
+    for end in (0, 1):
+      if e // 2 * 2 + end in after:
+        piece[-end] = nodes[e // 2 * 2 + end]
+    return piece[::-1] if e % 2 else piece
+
+  done, result = set(), []
+  for i in range(len(pieces)):
+    if i in done:
+      continue
+    first = 2 * i  # back to where this road begins
+    while first in after and alike(after[first] // 2, i) and after[first] // 2 != i:
+      first = after[first] ^ 1
+      if first // 2 == i:  # a ring
+        break
+    if first % 2 and roads.kinds[i][2]:
+      first = 2 * i
+    line, members, end = [], [], first
+    while True:
+      line.append(places(end) if not line else places(end)[1:])
+      members.append(end // 2)
+      done.add(end // 2)
+      last = end ^ 1
+      if last not in after or not alike(after[last] // 2, i) or after[last] // 2 in done:
+        break
+      end = after[last]
+    line = np.vstack(line)
+    size, begin = float(np.hypot(*np.diff(line, axis=0).T).sum()), 0.0
+    more = [None, None]
+    for k, e in enumerate((first, last)):
+      if e in after and after[e] // 2 not in members:
+        piece = places(after[e])
+        s = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(piece, axis=0).T))))
+        at = np.append(s[(s > 0) & (s < BORROW)], min(BORROW, s[-1]))
+        more[k] = np.column_stack((np.interp(at, s, piece[:, 0]), np.interp(at, s, piece[:, 1])))
+        if k == 0:
+          begin = float(at[-1])
+    line = np.vstack([p for p in (more[0][::-1] if more[0] is not None else None, line, more[1]) if p is not None])
+    result.append((line, i, members, begin, begin + size))
+  return result
+
+
+def evenly(line, begin, end) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+  """Even places along one of the strands() with its bends rounded, how far along each is, and which are on the road itself"""
+  even = spread(line, STEP)
+  along = np.linspace(0.0, float(np.hypot(*np.diff(line, axis=0).T).sum()), len(even))
+  return rounded_corners(even, 6), along, (along > begin - STEP) & (along < end + STEP)
+
+
+def surfaces(roads, edges) -> list[tuple[np.ndarray, np.ndarray]]:
+  """The left and the right edge of the roads as they are drawn: gentle bends are round like the lines on them, `edges` has all the others"""
+  out = []
+  for line, _, members, begin, end in strands(roads):
+    points, along, mine = evenly(line, begin, end)
+    off = np.hypot(*(points - spread(line, STEP)).T).max()
+    if len(points) < 3 or not 0.02 < off < CUT:
+      out += [edges[i] for i in members]
+      continue
+    way = direction(points)
+    left = np.column_stack((-way[:, 1], way[:, 0]))
+    # how wide it is at the places of the map
+    s = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(line, axis=0).T))))
+    at, wide = [], []
+    for i in members:
+      a, b = roads.spans[i]
+      center = roads.center[a:b]
+      near = np.argmin(np.hypot(*(center[:, None] - line[None]).transpose(2, 0, 1)), axis=1)
+      at.append(s[near])
+      wide.append(np.column_stack([np.hypot(*(edge - center).T) for edge in edges[i]]))
+    at, wide = np.concatenate(at), np.vstack(wide)
+    order = np.argsort(at, kind="stable")
+    to_left, to_right = (np.interp(along, at[order], wide[order, k])[:, None] for k in (0, 1))
+    out.append(((points + left * to_left)[mine], (points - left * to_right)[mine]))
+  return out
+
+
 def markings(roads, lane) -> list[list]:
   """[[what it looks like, x, y, x, y, ...]] in the frame of the roads. No line runs through a junction"""
   out = []
@@ -137,18 +251,19 @@ def markings(roads, lane) -> list[list]:
   starts, ways, halves, owner = np.vstack(starts), np.vstack(ways), np.concatenate(halves), np.concatenate(owner)
   long = np.maximum(np.hypot(ways[:, 0], ways[:, 1]), 1e-6)
   kinds = np.array([kind for _, kind, _ in roads.kinds])[owner]
-  for i, (a, b) in enumerate(roads.spans):
+  for line, i, members, begin, end in strands(roads):
     count, kind, one_way = roads.kinds[i]
     wanted = lines_across(count, kind, one_way, lane)
-    points = rounded_corners(spread(roads.center[a:b], STEP), 6)
-    near = np.hypot(points[:, 0], points[:, 1]) < RADIUS
+    points, _, mine = evenly(line, begin, end)
+    near = (np.hypot(points[:, 0], points[:, 1]) < RADIUS) & mine
     if not wanted or not near.any():
       continue
     way = direction(points)
     left = np.column_stack((-way[:, 1], way[:, 0]))
     low, high = points.min(axis=0) - 25, points.max(axis=0) + 25
     ends = starts + ways
-    others = (owner != i) & (np.maximum(starts, ends) > low).all(axis=1) & (np.minimum(starts, ends) < high).all(axis=1)
+    foreign = ~np.isin(owner, members)
+    others = foreign & (np.maximum(starts, ends) > low).all(axis=1) & (np.minimum(starts, ends) < high).all(axis=1)
     if 1 <= kind <= MOTORWAY:
       others[:] = False
     else:
@@ -159,7 +274,7 @@ def markings(roads, lane) -> list[list]:
     if one_way and 1 <= kind <= MAJOR:
       # We drive on the right, so what comes towards us is on the left: a double yellow line where both halves meet, one yellow line at a median
       half = count * lane / 2
-      apart = opposite(points, way, left, starts, ways, long, np.array([o and 1 <= k <= MAJOR for _, k, o in roads.kinds])[owner] & (owner != i),
+      apart = opposite(points, way, left, starts, ways, long, np.array([o and 1 <= k <= MAJOR for _, k, o in roads.kinds])[owner] & foreign,
                        np.array([c for c, _, _ in roads.kinds])[owner] * lane / 2 + half)
       close = apart < half * 2 + (0.0 if kind <= MOTORWAY else MEDIAN)  # a motorway always has a barrier
       meet, divided = close, ~close & (apart < half * 2 + DIVIDED)
@@ -179,7 +294,8 @@ def markings(roads, lane) -> list[list]:
       runs = np.flatnonzero(free)
       for run in np.split(runs, np.flatnonzero(np.diff(runs) > 1) + 1):
         if len(run) * STEP >= SHORTEST:
-          keep = np.unique(np.append(run[::2], run[-1]))
+          straight = (way[run] @ way[run[0]]).min() > 0.9998  # 1 degree
+          keep = np.unique(np.append(run[::2], run[-1])) if straight else run
           out.append([look, *(round(float(v), 2) for v in line[keep].ravel())])
   return out
 

@@ -36,6 +36,15 @@ def roads(*ways):
   return tiles.Roads(LAT, LON, np.array(left), np.array(right), np.array(center), np.array(half), spans, kinds)
 
 
+class Cut:
+  """A tile of [(lat / lon nodes, lanes, class, one way)]"""
+  def __init__(self, ways):
+    self.ways = ways
+
+  def near(self, *_):
+    return self.ways
+
+
 NORTH, CROSS = [(0, -200), (0, 200)], [(-200, 0), (200, 0)]
 
 
@@ -115,6 +124,44 @@ class TestRoadMap(unittest.TestCase):
     self.assertEqual(sum(m[0] == EDGE for m in lines), 2)  # white only at the outer sides
     motorway = markings(roads((2, 1, True, [(4.5, -200), (4.5, 200)]), (2, 1, True, south)), LANE)
     self.assertEqual(sorted(m[0] for m in motorway), [DASHED] * 2 + [EDGE] * 2 + [road_map.YELLOW] * 2)
+
+  def test_a_road_in_pieces_is_drawn_as_one(self):
+    """The map cuts roads into pieces, here at a bend: no step in the lines, nothing painted twice, and the surface goes round with them"""
+    self.assertEqual(road_map.LONGER, tiles.OVERLAP)
+    whole = [(0.0, -150.0), (0.0, 0.0), (40.0, 140.0)]
+    pieces = {"joined": [whole[:2], whole[1:]], "against": [whole[:2], whole[:0:-1]]}
+    for kind, one_way in ((5, False), (7, False), (12, False), (5, True)):
+      for name, parts in pieces.items():
+        if one_way and name == "against":
+          continue
+        way = tiles.gather([Cut([(np.array([place(*q)[:2] for q in part]), 4, kind, one_way) for part in parts])], LAT, LON)
+        one = tiles.gather([Cut([(np.array([place(*q)[:2] for q in whole]), 4, kind, one_way)])], LAT, LON)
+        lines, expected = markings(way, LANE), markings(one, LANE)
+        self.assertEqual(sorted(m[0] for m in lines), sorted(m[0] for m in expected), (kind, name))
+        for m in lines:
+          p = np.array(m[1:]).reshape(-1, 2)
+          near = min(np.abs(np.array(q[1:]).reshape(-1, 2)[:, None] - p[None]).sum(axis=2).min(axis=0).max() for q in expected if q[0] == m[0])
+          self.assertLess(near, 3.2)
+          turn = road_map.direction(p)
+          self.assertGreater((turn[1:] * turn[:-1]).sum(axis=1).min(), 0.99)
+        own = OwnRoad(LANE, 1.5)
+        (left, right), = road_map.surfaces(way, own.edges(way))
+        width = np.hypot(*(left - right).T)
+        self.assertLess(np.abs(width - 2 * way.half[0]).max(), 0.3)
+
+  def test_roads_that_only_cross_stay_apart(self):
+    cross = [((0, -100), (0, 0)), ((0, 0), (0, 100)), ((-100, 0), (0, 0)), ((0, 0), (100, 0))]
+    way = tiles.gather([Cut([(np.array([place(*q)[:2] for q in part]), 4, 5, False) for part in cross])], LAT, LON)
+    self.assertEqual(sorted(sorted(s[2]) for s in road_map.strands(way)), [[0, 1], [2, 3]])
+    for _, *line in markings(way, LANE):
+      p = np.array(line).reshape(-1, 2)
+      self.assertGreater(np.abs(p).max(axis=1).min(), 4.0)  # none through the junction
+    lanes = tiles.gather([Cut([(np.array([place(*q)[:2] for q in part]), n, 5, True) for part, n in zip(cross[:2], (3, 2), strict=True)])], LAT, LON)
+    self.assertEqual(sorted(s[2] for s in road_map.strands(lanes)), [[0], [1]])  # another number of lanes
+    ring = [[(0, 0), (30, 0), (30, 30)], [(30, 30), (0, 30), (0, 0)]]
+    round_ = tiles.gather([Cut([(np.array([place(*q)[:2] for q in part]), 1, 9, True) for part in ring])], LAT, LON)
+    self.assertEqual(sum(len(s[2]) for s in road_map.strands(round_)), 2)
+    markings(round_, LANE)
 
   def test_painted_lines(self):
     """How the car sees the lines beside us tells the lane, and goes to the lines of the map there"""
