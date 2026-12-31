@@ -34,6 +34,7 @@ import numpy as np
 
 from openpilot.selfdrive.car.moving import STEER_TO_CURVE, ground_speed, turn_rate
 from openpilot.selfdrive.navigation import google_guide, offline_route
+from openpilot.system.mapweb.lane_log import LaneLog
 from openpilot.system.mapweb.road_map import OwnRoad, markings, repaint, street_lamps
 from openpilot.system.mapweb.stock_camera import StockCamera
 from openpilot.system.mapweb.vehicle_types import Recogniser
@@ -275,6 +276,7 @@ class Snapshot:
     self.filter = scene.VehicleFilter()
     self.headings = scene.Headings()
     self.brakes = Brakes()
+    self.lane_log = None  # keeps what the car sees of the lanes, by place
     self.camera_to_bumper = camera_to_bumper
     self.metric = metric
     self.roads, self.wider, self.marks = None, {}, []
@@ -450,7 +452,10 @@ class Snapshot:
       self.own.lost()
       return
     paint = self.camera.paint.lines(now) if self.camera is not None else [None, None]
-    way = self.own.update(roads, pose, dt, self.lane(model, now, cs.vEgo), beside, self.edge(model), paint)
+    lane, edge = self.lane(model, now, cs.vEgo), self.edge(model)
+    way = self.own.update(roads, pose, dt, lane, beside, edge, paint)
+    if self.lane_log is not None:
+      self.lane_log.add(pose, speed, lane, paint, edge, self.own, out["road"])
     if roads is not self.roads or self.own.wider != self.wider:
       self.roads, self.wider = roads, dict(self.own.wider)
       self.roads_id += 1
@@ -1010,6 +1015,7 @@ def main():
     sm = messaging.SubMaster(SERVICES)
     params = Params()
     snapshot = Snapshot(Paths.mapd_root(), 1.52, params.get_bool("IsMetric"), cloudlog.warning)
+    snapshot.lane_log = LaneLog(log=cloudlog.warning)
 
     snapshot.recogniser = recogniser
     camera, can = StockCamera(1.52), []

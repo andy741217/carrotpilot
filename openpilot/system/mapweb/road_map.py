@@ -235,6 +235,7 @@ class OwnRoad:
   def __init__(self, lane, bumper):
     self.lane, self.bumper = lane, bumper  # m: the width of a lane, from the GPS position to the front bumper
     self.shift, self.edge = 0.0, None
+    self.seen = None  # (lanes of our road, one way, we drive against its direction on the map, m from its middle to our lane)
     self.settled = False  # not while the map still moves over to the right lane
     self.roads, self.own, self.spot, self.marks = None, None, None, None
     self.wider = {}    # {(road, side): m}, side: 1 to the left of its points, -1 to the right
@@ -407,7 +408,7 @@ class OwnRoad:
     return way
 
   def follow(self, roads, center, own, dt, lane, beside, edge, paint):
-    self.spot = None
+    self.spot = self.seen = None
     if own is None or abs(own[1]) > BESIDE + roads.half[roads.spans[own[0]][0]]:
       self.shift += -self.shift * min(1.0, dt / ROAD_TIME)
       return None
@@ -424,6 +425,7 @@ class OwnRoad:
     moves = [] if lane is None or (count < 2 and not one_way) else [(m, at) for at in self.lanes(count, ours) if abs(m := lane - y - at) < FARTHEST]
     if moves:  # the lane that fits to the vehicles beside us and to how the map lies already, also while we change from one to the next
       (goal, at), time = min(moves, key=cost), LANE_TIME
+      self.seen = count, int(one_way), int(against), at
       self.spot = y + at, at > (ours - count / 2 - 1) * self.lane
     else:
       room = max(half - 1.33, 0.0)
