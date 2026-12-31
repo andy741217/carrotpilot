@@ -379,9 +379,17 @@ class LaneCount:
     None: it cannot be told"""
     if None in (*lines, *edges) or not 2.4 < lines[0] - lines[1] < 4.4:
       return None
-    # a strip that is too narrow for a car, for scooters or parking, is no lane
-    lines = [o if o is not None and 1.0 < abs(o - line) < NARROW else line for line, o in zip(lines, outer, strict=True)]
-    beside = [int((abs(edge - line) + 0.1) / 3.1) for edge, line in zip(edges, lines, strict=True)]
+    beside = []
+    for i, (line, edge, out, look) in enumerate(zip(lines, edges, outer, paint, strict=True)):
+      away = abs(out - line) if out is not None else 0.0
+      if 1.0 < away < NARROW:  # a strip that is too narrow for a car, for scooters or parking, is no lane
+        line, away = out, 0.0
+      room = int((abs(edge - line) + 0.1) / 3.1)
+      if room == 1 and away < NARROW and (i == 1 or one_way):  # as wide as a lane, but nothing divides it: a lane begins at dashes, a shoulder at a solid line
+        if look is None:
+          return None
+        room = int(look[0] == "dashed")
+      beside.append(room)
     count = 1 + sum(beside)
     if one_way:
       return min(count, 6)

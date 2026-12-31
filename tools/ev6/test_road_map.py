@@ -101,6 +101,10 @@ class TestRoadMap(unittest.TestCase):
     self.assertIsNone(count.look((1.6, None), (5.7, -2.8), (double, None), (None, None), False))
     self.assertIsNone(count.look((1.6, -1.6), (5.7, -2.8), (None, None), (None, None), False))
     r = roads((2, 5, False, NORTH), (2, 9, False, CROSS))
+    solid = ("solid", False)
+    self.assertEqual(count.look((1.6, -1.5), (6.6, -5.0), (double, solid), (4.7, None), False), 2)  # a wide shoulder
+    self.assertEqual(count.look((1.6, -1.5), (6.6, -5.0), (double, white), (4.7, None), False), 4)
+    self.assertEqual(count.look((1.6, -1.7), (8.0, -6.0), (double, solid), (4.8, -4.7), False), 4)  # solid before a junction, but the lane has its other line
     seen = (1.6, -1.6), (8.8, -6.3), (double, white), (4.8, -4.8)
     self.assertEqual(count.look((1.6, -1.6), (5.7, -6.0), (double, white), (4.8, -3.5), False), 2)  # a strip for scooters
     for _ in range(20):
