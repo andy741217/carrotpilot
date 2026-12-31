@@ -276,6 +276,45 @@ int fill(uint8_t *d, uint8_t l, uint32_t t) { return cars_fill(&s, d, l, t); }
     out = self.drive(5, [("around", 20.0, 3.4, 0.0), ("ahead", 23.0, 3.4, 0.0), ("around", 33.0, 3.4, 0.0), ("ahead", 36.0, 3.4, 0.0)])
     self.assertTrue(all(abs(o["LF"][0] - 20) < 0.5 for o in out[40:]))
 
+  def pass_by(self, vx, length, kind):
+    """What the radars really give: 2.2 m from the end that they see. [place, where the rear of the icon is against that of the vehicle]"""
+    out, guess, start = [], None, 24.0 if vx < 0 else -20.0
+    for i in range(round(44 / abs(vx) * 20)):
+      middle = start + vx * i * 0.05
+      ahead = middle > -2
+      want = middle + (2.2 - length / 2) * (1 if ahead else -1)
+      guess = want if guess is None else guess + vx * 0.05 + 0.15 * (want - guess - vx * 0.05)
+      raw = [(49, 4, 7 if ahead else 1), (64, 12, guess * 10), (76, 11, 31), (87, 11, vx * 10), (98, 10, 0), (138, 9, 0)]
+      self.lib.radar(0x241, 24, put(raw, 24), self.now % 2**32)
+      if middle - length / 2 > 3:
+        self.lib.radar(0x180, 32, put([(24, 7, 35), (60, 3, kind), (64, 13, (middle - length / 2) * 20), (78, 12, (3.4 + 102.4) * 20),
+                                       (91, 12, (vx + 100) * 20), (104, 10, 500)], 32), self.now % 2**32)
+      icons = self.step()
+      for slot, sign in (("LF", 1), ("LR", -1)):
+        if slot in icons and icons[slot][0] > 0.5:
+          out.append((middle, sign * icons[slot][0] - (middle - length / 2)))
+    return out
+
+  def test_the_icon_of_a_scooter_stays_on_it(self):
+    for vx in (-3.0, -6.0):
+      self.setUp()
+      off = [o for _, o in self.pass_by(vx, 1.9, 3)][20:]
+      self.assertGreater(len(off), 80)
+      self.assertLess(max(map(abs, off)), 1.0, vx)
+      self.assertLess(abs(off[-1]), 0.4)
+      self.setUp()
+      plain = [o for _, o in self.pass_by(vx, 1.9, 2)][20:]  # called a car: as before
+      self.assertGreater(max(plain) - min(plain), 2.0)
+
+  def test_a_scooter_that_overtakes_us(self):
+    off = self.pass_by(3.0, 1.9, 3)  # known only once it is ahead
+    self.assertLess(abs(off[-1][1]), 0.4)
+
+  def test_a_car_is_not_moved(self):
+    for vx in (-4.0, 4.0):
+      self.setUp()
+      self.assertLess(max(abs(o) for _, o in self.pass_by(vx, 4.4, 2)[10:]), 0.6)
+
   def test_any_data(self):
     rng = random.Random(1)
     addresses = [*range(0x180, 0x185), *range(0x241, 0x250), *range(0x279, 0x288)]

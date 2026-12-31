@@ -55,6 +55,12 @@
 #define CARS_CAMERA_OFF 8.0f   // m that the camera can be off
 #define CARS_CAMERA_GAIN 0.1f
 #define CARS_DRAW_JUMP_FAR 9.0f
+// The radars take 2.2 m from the end of a vehicle that they see to its middle, and we 2.1 m from there to its rear bumper. A scooter is about 1.9 m
+// long. Ahead they see its rear and that is right. Behind us they see its front, and its rear is 2.5 m nearer. When it goes by it moves by as much
+#define CARS_SCOOTER_SHIFT 2.5f
+#define CARS_SCOOTER_SURE 8    // reports of the camera, 33 a second
+#define CARS_SCOOTER_MOST 16
+#define CARS_SHIFT_GAIN 3.0f   // 1/s, the radars need about half a second for it too
 #define CARS_SURE 0.25f        // s in the next lane before a car is shown
 #define CARS_STAY_IN 0.3f      // m that a car that is shown may come closer to us to the side than a new one
 #define CARS_STAY_OUT 0.5f     // m farther to the side
@@ -68,6 +74,8 @@ typedef struct {
   bool valid;
   uint32_t t;
   float x, y, vx, vy;
+  int end;          // that is seen: 1 the one further ahead, -1 the one nearer to our back, 0 its side
+  int kind;         // the camera's word: 2 car, 3 scooter, 0 nothing
 } cars_object_t;
 
 typedef struct {
@@ -82,6 +90,10 @@ typedef struct {
   bool front;       // quarter, with hysteresis
   float radar;      // s since the radars saw it
   float camera_off; // m that the camera sees it too far away
+  int end;          // as above
+  int scooter;      // reports in favour of it
+  bool is_scooter;
+  float shift;      // m from what is measured to where the icon belongs
 } cars_track_t;
 
 typedef struct {
@@ -90,6 +102,7 @@ typedef struct {
   float rival_time;
   float x, y, vx;   // the last icon here
   float gone;       // s since then
+  bool is_scooter;
 } cars_slot_t;
 
 typedef struct {
@@ -163,6 +176,7 @@ static void cars_init(cars_state_t *s) {
     s->slots[i].rival = -1;
     s->slots[i].rival_time = 0.0f;
     s->slots[i].gone = CARS_AGAIN;
+    s->slots[i].is_scooter = false;
   }
   s->v_seen = false;
   s->steer_seen = false;
@@ -189,6 +203,16 @@ static void cars_radar(cars_state_t *s, uint32_t addr, uint8_t len, const uint8_
     o->y = cars_signed(dat, 76U, 11U, 0.1f) + CARS_LATERAL_OFFSET;
     o->vx = cars_signed(dat, 87U, 11U, 0.1f);
     o->vy = cars_signed(dat, 98U, 10U, 0.1f);
+    const uint32_t side = cars_bits(dat, 49U, 4U);  // from 1, its front left corner, clockwise to 8, its left side
+    const bool towards = cars_abs(cars_signed(dat, 138U, 9U, 1.0f)) > 90.0f;
+    if ((side >= 1U) && (side <= 3U)) {
+      o->end = towards ? -1 : 1;
+    } else if ((side >= 5U) && (side <= 7U)) {
+      o->end = towards ? 1 : -1;
+    } else {
+      o->end = 0;
+    }
+    o->kind = 0;
     o->valid = (x < (CARS_MAX_FRONT + 12.0f)) && (x > -40.0f) && ((x < -1.0f) || (cars_abs(o->y) > CARS_MIN_Y));
   }
   if ((addr >= 0x180U) && (addr <= 0x184U) && (len == 32U)) {
@@ -200,6 +224,8 @@ static void cars_radar(cars_state_t *s, uint32_t addr, uint8_t len, const uint8_
       o->y = ((float)cars_bits(dat, 78U + b, 12U) * 0.05f) - 102.4f;
       o->vx = ((float)cars_bits(dat, 91U + b, 12U) * 0.05f) - 100.0f;
       o->vy = ((float)cars_bits(dat, 104U + b, 10U) * 0.05f) - 25.0f;
+      o->end = -1;
+      o->kind = (int)cars_bits(dat, 60U + b, 3U);
       o->valid = (cars_bits(dat, 24U + b, 7U) > 0U) && (o->x < (CARS_MAX_FRONT + 10.0f)) && (o->vx > -99.0f) &&
                  ((o->x > 0.2f) || (cars_abs(o->y) > CARS_MIN_Y));
     }
@@ -294,6 +320,17 @@ static bool cars_same(float dx, float dy, float dv) {
   return cars_near(dx, dy, dv, 4.0f);
 }
 
+static void cars_kind(cars_track_t *k, int kind) {
+  if ((kind == 3) && (k->scooter < CARS_SCOOTER_MOST)) {
+    k->scooter++;
+  } else if ((kind == 2) && (k->scooter > 0)) {
+    k->scooter--;
+  } else {
+    // the camera does not know, or is sure already
+  }
+  k->is_scooter = k->scooter >= (k->is_scooter ? 1 : CARS_SCOOTER_SURE);
+}
+
 static void cars_measure(cars_state_t *s, const cars_object_t *o, float age, bool camera, bool taken[CARS_TRACKS]) {
   const float x = o->x + (o->vx * age);
   const float y = o->y + (o->vy * age);
@@ -326,9 +363,11 @@ static void cars_measure(cars_state_t *s, const cars_object_t *o, float age, boo
     if (camera && (first >= 0)) {
       cars_track_t *k = &s->tracks[first];
       k->camera_off += CARS_CAMERA_GAIN * (x - k->x - k->camera_off);
+      cars_kind(k, o->kind);
     }
   } else if ((best >= 0) && camera && (s->tracks[best].radar <= CARS_RADAR_HOLD) && (x > CARS_BESIDE)) {
     s->tracks[best].missing = 0.0f;  // still there, and the radars know better where
+    cars_kind(&s->tracks[best], o->kind);
     taken[best] = true;
   } else if (best >= 0) {
     cars_track_t *k = &s->tracks[best];
@@ -339,6 +378,10 @@ static void cars_measure(cars_state_t *s, const cars_object_t *o, float age, boo
     if (!camera) {
       k->radar = 0.0f;
     }
+    if (o->end != 0) {
+      k->end = o->end;
+    }
+    cars_kind(k, o->kind);
     k->x += 0.5f * (x - (camera ? k->camera_off : 0.0f) - k->x);
     k->y += 0.3f * (y - k->y);
     k->vx += 0.5f * (o->vx - k->vx);
@@ -359,6 +402,10 @@ static void cars_measure(cars_state_t *s, const cars_object_t *o, float age, boo
     k->front = x > 0.0f;
     k->radar = camera ? 1.0f : 0.0f;
     k->camera_off = 0.0f;
+    k->end = o->end;
+    k->scooter = 0;
+    k->is_scooter = false;
+    k->shift = 0.0f;
     k->draw_x = x;
     k->draw_vx = o->vx;
     k->draw_y = y;
@@ -409,16 +456,20 @@ static void cars_draw(cars_state_t *s, float dt) {
   for (int i = 0; i < CARS_TRACKS; i++) {
     cars_track_t *k = &s->tracks[i];
     if (k->used) {
-      const float off = k->x - k->draw_x;
+      const float shift = k->is_scooter ? ((float)(k->end + 1) * 0.5f * CARS_SCOOTER_SHIFT) : 0.0f;
+      k->shift += cars_clip(CARS_SHIFT_GAIN * dt, 0.0f, 0.3f) * (shift - k->shift);
+      const float x = k->x + k->shift;
+      const float off = x - k->draw_x;
       const bool beside = cars_abs(k->draw_x) < CARS_BESIDE;
       k->draw_vx += CARS_DRAW_SPEED_GAIN * (k->vx - k->draw_vx);
       k->draw_x += k->draw_vx * dt;
       k->draw_x += beside ? cars_clip(CARS_DRAW_GAIN_BESIDE * off, -CARS_DRAW_CATCH_UP * dt, CARS_DRAW_CATCH_UP * dt) : (CARS_DRAW_GAIN * off);
-      if (cars_abs(k->x - k->draw_x) > ((k->draw_x > CARS_BESIDE) ? CARS_DRAW_JUMP_FAR : CARS_DRAW_JUMP)) {
-        k->draw_x = k->x;
+      if (cars_abs(x - k->draw_x) > ((k->draw_x > CARS_BESIDE) ? CARS_DRAW_JUMP_FAR : CARS_DRAW_JUMP)) {
+        k->draw_x = x;
       }
       if (!k->car) {
-        k->draw_x = k->x;  // not shown yet
+        k->shift = shift;
+        k->draw_x = k->x + shift;  // not shown yet
         k->draw_vx = k->vx;
         k->side = k->y;
         k->draw_y = k->y;
@@ -459,6 +510,11 @@ static void cars_go_on(cars_state_t *s, const cars_slot_t *q) {
   cars_track_t *k = &s->tracks[q->track];
   const float x = q->x + (q->vx * q->gone);
   if ((q->gone < CARS_AGAIN) && cars_same(k->x - x, k->y - q->y, k->vx - q->vx)) {
+    if (q->is_scooter && !k->is_scooter) {  // behind us the camera cannot say it again
+      k->is_scooter = true;
+      k->scooter = CARS_SCOOTER_SURE;
+      k->shift = (float)(k->end + 1) * 0.5f * CARS_SCOOTER_SHIFT;
+    }
     k->draw_x = x;
     k->draw_y = q->y;
     k->side = q->y;
@@ -519,6 +575,7 @@ static void cars_choose(cars_state_t *s, float dt) {
       q->x = k->draw_x;
       q->y = k->draw_y;
       q->vx = k->vx;
+      q->is_scooter = k->is_scooter;
       q->gone = 0.0f;
     }
   }
