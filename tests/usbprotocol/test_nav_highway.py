@@ -97,7 +97,7 @@ void status(uint8_t *d) { nav_status(&n, d); }
       else:
         curve = read(data, CURVE)
         self.assertEqual((curve["PathIndex"], curve["Value0"], curve["Value1"], curve["ProfileType"]), (position["PathIndex"], 511, 511, 1))
-    self.assertEqual(seen, {0, 0x4B8, 0x4B9, 0x4BA, 0x4C1})  # the first trial is without 0x4BF
+    self.assertEqual(seen, {0, 0x4B8, 0x4B9, 0x4BA, 0x4BF, 0x4C1})
 
   def test_three_times_then_three_times_empty_and_counters_go_up_by_one(self):
     last, block = {}, []

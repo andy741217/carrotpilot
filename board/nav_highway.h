@@ -47,7 +47,7 @@ typedef struct {
 } nav_trial_t;
 
 static const nav_trial_t NAV_TRIALS[] = {
-  {276U, 0U, true, false}, {276U, 0U, true, true},
+  {276U, 0U, true, true}, {276U, 0U, true, false},
   {276U, 1U, true, true}, {276U, 2U, true, true}, {276U, 3U, true, true}, {276U, 4U, true, true}, {276U, 7U, true, true}, {276U, 8U, true, true},
   {276U, 16U, true, true}, {276U, 31U, true, true},
   {410U, 0U, true, true}, {410U, 1U, true, true}, {804U, 0U, true, true}, {804U, 1U, true, true}, {616U, 0U, true, true}, {616U, 1U, true, true},
