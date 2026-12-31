@@ -16,6 +16,7 @@ body{background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,"PingFang
 #speed{font-size:76px;font-weight:600;line-height:.95;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
 #hud p{margin:4px 0 0;color:var(--dim);font-size:15px}#set.on{color:var(--blue);font-weight:600}
 #notes{color:#b26a00;font-size:13px;margin-top:4px}.night #notes{color:#ffb83c}
+#drv{margin-top:6px;font-size:13px;line-height:1.45;white-space:nowrap}#drv div{display:flex;gap:8px}#drv span{color:var(--dim);width:44px}#drv b{font-weight:600}#drv .on b{color:#1f9d4d}.night #drv .on b{color:#46d670}
 #nav{position:fixed;right:calc(14px + env(safe-area-inset-right));top:calc(14px + env(safe-area-inset-top));max-width:min(56vw,330px);display:flex;gap:10px;align-items:center;background:var(--card);border-radius:16px;padding:9px 14px 9px 9px;pointer-events:none;z-index:2}
 #nav svg{width:38px;height:38px;flex:none;fill:none;stroke:currentColor;stroke-width:5;stroke-linecap:round;stroke-linejoin:round}
 #nav b{display:block;font-size:21px;line-height:1.15;font-variant-numeric:tabular-nums}#nav span{display:block;font-size:14px;line-height:1.3;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -45,7 +46,7 @@ button{font:inherit;font-size:15px;color:var(--ink);border:0;background:none;min
 </style></head><body>
 <canvas id="c"></canvas>
 <div id="pane" hidden><div id="map"></div><svg id="me" viewBox="-19 -19 38 38"><circle r="17" fill="#fff" stroke="#0003"/><path d="M0-11 8.5 9 0 4.5-8.5 9Z" fill="#2f7bf6"/></svg><div id="wait">等待 GPS</div><div id="zoom"><button id="in" aria-label="放大">＋</button><button id="out" aria-label="縮小">－</button></div></div>
-<div id="hud"><div id="speed">--</div><p><span id="unit">km/h</span>　<span id="set"></span></p><div id="notes"></div></div>
+<div id="hud"><div id="speed">--</div><p><span id="unit">km/h</span>　<span id="set"></span></p><div id="notes"></div><div id="drv" hidden></div></div>
 <div id="nav" hidden><svg viewBox="0 0 48 48"><path/></svg><div><b></b><span></span><em hidden></em></div></div>
 <div id="cover">連線中…</div><div id="alert" hidden></div>
 <div id="deck"><button id="back">原地圖</button><button id="top">俯視</button><button id="split" hidden>地圖</button><button id="dark">夜間</button><button id="style">車款</button><button id="full" aria-label="全螢幕"><svg viewBox="0 0 24 24"><path d="M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15"/></svg></button></div>
@@ -348,8 +349,21 @@ function accept(m){
   $("speed").textContent=m.live?m.speed:"--";$("unit").textContent=m.metric?"km/h":"mph";
   $("set").textContent=m.live&&m.set!=null?"設定 "+m.set:"";$("set").className=m.engaged?"on":"";
   $("notes").replaceChildren(...m.notes.filter(n=>!token||!n.startsWith("MAP ")).map(n=>Object.assign(document.createElement("div"),{textContent:n})));
+  showDrv(m.live?m.drv:null);
   const a=$("alert");a.hidden=!m.alert;if(m.alert)a.replaceChildren(m.alert[0],Object.assign(document.createElement("small"),{textContent:m.alert[1]}));
   tour(m);guide(m);
+}
+// The ADAS unit's own LFA and HDA, only with the HDA test firmware in the red panda. The icons in the car's cluster are ours, not its
+function drvRows(d){
+  const times=n=>n>14?"15 次以上":n+" 次";
+  return[["DRV",d.cruise?"巡航開":"巡航關",d.cruise],["LFA",d.lfa?"亮了":"沒亮"+(d.presses?"，按了 "+times(d.presses):""),d.lfa],
+    ["HDA",(d.hda>1?"啟動":d.hda?"待命":"沒亮")+(d.count?"，亮過 "+d.count+" 次":""),d.hda],...(d.map?[]:[["假高速","沒在送",0]])];
+}
+function showDrv(d){
+  const box=$("drv");box.hidden=!d;if(!d)return;
+  box.replaceChildren(...drvRows(d).map(([name,value,on])=>{
+    const row=document.createElement("div"),a=document.createElement("span"),b=document.createElement("b");
+    a.textContent=name;b.textContent=value;if(on)row.className="on";row.append(a,b);return row}));
 }
 const ARROWS={straight:"M24 42V8M13 19 24 8 35 19","slight left":"M30 42V26L14 10M14 23V10H27","slight right":"M18 42V26L34 10M34 23V10H21",left:"M35 42V20H10M21 9 10 20 21 31",right:"M13 42V20H38M27 9 38 20 27 31",
   "sharp left":"M34 42V10L12 30M12 16V30H26","sharp right":"M14 42V10L36 30M36 16V30H22",uturn:"M34 42V18A10 10 0 0 0 14 18V34M5 25 14 34 23 25",round:"M24 44V34M24 34A11 11 0 1 1 35 23M29 17 35 23 41 17",arrive:"M24 42S38 27 38 18A14 14 0 0 0 10 18C10 27 24 42 24 42ZM24 18V18.1"};

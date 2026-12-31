@@ -91,6 +91,29 @@ class TestSnapshot(unittest.TestCase):
     self.assertEqual(server.vehicle_speeds(cars[1:2], [(-15.0, -3.5 + 7.0, 0.0)], 10.0, 0.1, 3.6), [35])
 
 
+class TestDrvStatus(unittest.TestCase):
+  def test_what_the_red_panda_repeats(self):
+    drv = server.DrvStatus()
+    self.assertIsNone(drv.show(10.0))
+    drv.frame(10.0, bytes.fromhex("4e0100000100b20d"))  # as recorded: cruise on, no HDA
+    self.assertEqual(drv.show(10.5), {"map": 1, "lfa": 0, "hda": 0, "count": 0, "cruise": 1, "presses": 0})
+    drv.frame(11.0, bytes((ord("N"), 1 | 2 << 1 | 0x40, 2, 1, 1 | 3 << 4, 0, 0, 0)))
+    self.assertEqual(drv.show(11.5), {"map": 1, "lfa": 2, "hda": 2, "count": 1, "cruise": 1, "presses": 3})
+    for data in (b"N" * 7, b"M" + bytes(7)):
+      drv.frame(12.0, data)
+    self.assertIsNone(drv.show(13.1))
+
+  def test_in_the_feed(self):
+    with tempfile.TemporaryDirectory() as root:
+      snapshot = server.Snapshot(root, 1.52, True)
+      self.assertNotIn("drv", json.loads(snapshot.update(Sm(carState=car_state()), 10.0)))
+      snapshot.drv.frame(10.0, bytes.fromhex("4e0100000400fc0d"))
+      self.assertEqual(json.loads(snapshot.update(Sm(carState=car_state()), 10.1))["drv"]["cruise"], 0)
+
+  def test_other_messages_are_dropped_unread(self):
+    server.DrvStatus().message(bytes(64))
+
+
 class TestSteering(unittest.TestCase):
   """The numbers of the steering on the page, for an EV6 with the harness"""
   def setUp(self):

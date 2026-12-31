@@ -253,6 +253,37 @@ class Steering:
     return out
 
 
+class DrvStatus:
+  """What the ADAS unit (DRV) says of its own LFA and HDA. The HDA test firmware of the red panda (panda-nav-test, board/nav_highway.h) repeats it
+  twice a second, because we never hear the unit itself. Nothing is shown without that firmware."""
+  ADDRESS = 0x18DAF1E6
+  RAW = ADDRESS.to_bytes(4, "little")
+  FRESH = 2.0  # s
+
+  def __init__(self):
+    self.t, self.data = -math.inf, b""
+
+  def message(self, raw):
+    """One serialized `can` event, dropped unread when the address is not in it"""
+    if self.RAW not in raw:
+      return
+    from openpilot.cereal import messaging
+    event = messaging.log_from_bytes(raw)
+    for frame in event.can:
+      if frame.address == self.ADDRESS and frame.src == 0:
+        self.frame(event.logMonoTime / 1e9, bytes(frame.dat))
+
+  def frame(self, t, data):
+    if len(data) == 8 and data[:1] == b"N":
+      self.t, self.data = t, data
+
+  def show(self, now) -> dict | None:
+    if not 0 <= now - self.t < self.FRESH:
+      return None
+    d = self.data
+    return {"map": d[1] & 1, "lfa": d[1] >> 1 & 3, "hda": d[2], "count": d[3], "cruise": int(d[4] & 7 in (1, 2)), "presses": d[4] >> 4}
+
+
 class Snapshot:
   """Turns the latest messages into what the page draws."""
   def __init__(self, map_root, camera_to_bumper, metric, log=lambda message: None, steering=None):
@@ -261,6 +292,7 @@ class Snapshot:
     self.steering_failed = False
     self.camera = None  # the car's own camera, while a phone shows what it sees
     self.camera_failed = False
+    self.drv = DrvStatus()
     self.recogniser = None  # what the picture of the C4 shows, see vehicle_types.py
     self.loader = tiles.RoadLoader(Path(map_root) / "offline", log)
     self.placer = scene.RoadPlacer()
@@ -350,6 +382,10 @@ class Snapshot:
         if not self.steering_failed:
           self.log(f"mapweb steering: {e!r}")
         self.steering_failed = True
+
+    drv = self.drv.show(now)
+    if drv is not None:
+      out["drv"] = drv
 
     out["lamps"] = [int(cs.brakePressed or cs.aEgo < BRAKING), int(cs.leftBlinker), int(cs.rightBlinker)]
     signals = fresh("customReservedRawData2")
@@ -898,17 +934,19 @@ def main():
     camera, can = StockCamera(1.52), []
 
     def look():
-      """All of `can`: one message in five has the lines, one in three the objects. A socket is made once and kept, like the others"""
-      if not feed.watching:
-        snapshot.camera = None
-        return
+      """All of `can`: one message in five has the lines, one in three the objects, one in fifty the DRV. A socket is made once and kept, like the
+      others"""
       if not can:
         can.append(messaging.sub_sock("can"))
-      if snapshot.camera is None:  # what waited in the queue is old
+      if not feed.watching:
+        snapshot.camera = None
+      elif snapshot.camera is None:  # what waited in the queue is old
         messaging.drain_sock_raw(can[0])
         snapshot.camera = camera
       for raw in messaging.drain_sock_raw(can[0]):
-        camera.message(raw)
+        snapshot.drv.message(raw)
+        if snapshot.camera is not None:
+          camera.message(raw)
 
     def source():
       sm.update(0)
