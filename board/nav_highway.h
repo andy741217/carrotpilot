@@ -36,6 +36,13 @@
 #define NAV_LFA_FRAMES 2U       // of the camera's 100 a second, for one press
 #define NAV_LFA_PAUSE 2000000U  // us between two presses, and before the first one. The DRV shows its LFA some 0.14 s after one
 #define NAV_LFA_FRESH 300000U   // us, the DRV sends 0x1E0 every 50 ms
+// What the DRV itself would do while openpilot drives, for the log: some of the frames that are held back, unchanged under such an address
+#define NAV_MIRRORS 3
+static const uint32_t NAV_MIRROR[NAV_MIRRORS][3] = {  // address, our address, one in so many
+  {0x12AU, 0x18DAF1E7U, 5U},   // LFA, its steering, 20 Hz
+  {0x1A0U, 0x18DAF1E8U, 5U},   // SCC_CONTROL, its speed and the car ahead, 10 Hz
+  {0x1E0U, 0x18DAF1E9U, 4U},   // LFAHDA_CLUSTER, 5 Hz
+};
 #define NAV_STEPS 64U         // of 125 ms: every 8 s all again
 #define NAV_TRIAL_TICKS 192U  // of 125 ms, 24 s: three times all of it
 
@@ -78,6 +85,7 @@ typedef struct {
   uint8_t presses;        // as many as it takes, counted up to 15 for the log
   uint8_t press_left;     // frames of the press that is going on
   bool press_timed;
+  uint8_t mirrored[NAV_MIRRORS];
   uint32_t press_us;      // since when we wait for the next press
 } nav_state_t;
 
@@ -111,6 +119,9 @@ static void nav_init(nav_state_t *n) {
   n->press_left = 0U;
   n->press_timed = false;
   n->press_us = 0U;
+  for (int i = 0; i < NAV_MIRRORS; i++) {
+    n->mirrored[i] = 0U;
+  }
 }
 
 static void nav_put(uint8_t *dat, uint32_t start, uint32_t size, uint32_t value) {
@@ -354,6 +365,21 @@ static void nav_listen(nav_state_t *n, uint32_t addr, uint8_t len, const uint8_t
   } else {
     // not for us
   }
+}
+
+// For every frame of the DRV: the address under which it goes to the log, 0 for not at all
+static uint32_t nav_mirror(nav_state_t *n, uint32_t addr) {
+  uint32_t ret = 0U;
+  for (int i = 0; i < NAV_MIRRORS; i++) {
+    if (addr == NAV_MIRROR[i][0]) {
+      n->mirrored[i]++;
+      if (n->mirrored[i] >= NAV_MIRROR[i][2]) {
+        n->mirrored[i] = 0U;
+        ret = NAV_MIRROR[i][1];
+      }
+    }
+  }
+  return ret;
 }
 
 // For every frame of the A-CAN. True: dat, the camera's 0x50, is now a press of the LFA button to send right behind it, without a checksum yet

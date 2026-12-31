@@ -37,6 +37,7 @@ int change(uint32_t a, uint8_t l, uint8_t *d) { return nav_change(&n, a, l, d); 
 uint32_t next(uint8_t *d) { return nav_next(&n, d); }
 void hear(uint32_t a, uint8_t l, const uint8_t *d, uint32_t t) { nav_listen(&n, a, l, d, t); }
 int press(uint32_t a, uint8_t l, uint8_t *d, uint32_t t) { return nav_press(&n, a, l, d, t); }
+uint32_t mirror(uint32_t a) { return nav_mirror(&n, a); }
 void status(uint8_t *d) { nav_status(&n, d); }
 """
     with tempfile.TemporaryDirectory() as d:
@@ -286,6 +287,12 @@ void status(uint8_t *d) { nav_status(&n, d); }
     self.drive(1, hda=2)
     self.drive(200)
     self.assertEqual(self.trial(), 2)
+
+  def test_what_the_adas_unit_would_do_is_repeated(self):
+    for address, ours, every in ((0x12A, 0x18DAF1E7, 5), (0x1A0, 0x18DAF1E8, 5), (0x1E0, 0x18DAF1E9, 4)):
+      self.assertEqual([self.lib.mirror(address) for _ in range(2 * every)], ([0] * (every - 1) + [ours]) * 2)
+    for address in (0x160, 0x1EA, 0x200, 0x1DA, 0x345):
+      self.assertFalse(any(self.lib.mirror(address) for _ in range(20)))
 
   def test_lfa_option_in_the_log(self):
     self.tick()

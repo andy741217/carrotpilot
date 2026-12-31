@@ -91,6 +91,15 @@ static int escc_forward(int bus_number, CANPacket_t *msg) {
     bool changed = false;
     #ifdef ESCC_NAV
     nav_listen(&nav, msg->addr, len, msg->data, now);
+    const uint32_t mirror = (ret == ESCC_BLOCK) ? nav_mirror(&nav, msg->addr) : 0U;
+    if (mirror != 0U) {
+      CANPacket_t copy;
+      (void)memcpy(&copy, msg, sizeof(copy));
+      copy.addr = mirror;
+      copy.extended = 1U;
+      can_set_checksum(&copy);
+      can_send(&copy, ESCC_CAR_BUS, true);
+    }
     #endif
     if ((ret == ESCC_CAR_BUS) && (msg->addr == 0x1EAU)) {
       changed = cars_fill(&cars, msg->data, len, now);
