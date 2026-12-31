@@ -206,13 +206,16 @@ void status(uint8_t *d) { nav_status(&n, d); }
       self.assertEqual(ours[2], (sent[2] + 1) % 256)
       self.assertEqual(int.from_bytes(ours[3:], "little") ^ int.from_bytes(sent[3:], "little"), 1 << 56 - 24)
 
-  def test_lfa_presses_are_few(self):
-    out = self.camera(120)
-    self.assertEqual(len(out), 10)
+  def test_lfa_pressed_until_it_is_on(self):
+    out = self.camera(600)
     starts = [t for t, *_ in out[::2]]
-    self.assertTrue(all(b - a > 1.9 for a, b in zip(starts, starts[1:], strict=False)), starts)
-    self.assertEqual(self.status()["presses"], 5)
-    self.assertEqual(self.camera(5, on=False) + self.camera(60), [])  # nor after openpilot comes back
+    self.assertEqual(len(out), 2 * len(starts))
+    self.assertGreater(len(starts), 290)
+    self.assertTrue(all(1.9 < b - a < 2.1 for a, b in zip(starts, starts[1:], strict=False)))
+    self.assertEqual((self.status()["presses"], self.status()["acc"]), (15, 0))
+    self.assertEqual(self.camera(5, on=False), [])
+    self.assertEqual(len(self.camera(60, answers_after=1)), 2)  # it answers at last
+    self.assertEqual(self.camera(60), [])  # and never again
 
   def test_no_lfa_press_is_wasted_in_p(self):
     self.assertEqual(self.camera(300, v=0.0), [])

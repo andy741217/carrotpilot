@@ -34,7 +34,6 @@
 #define NAV_LFA_SPEED 5.6f      // m/s: openpilot sends from the start on, and presses in P would be wasted
 #define NAV_LFA_FRAMES 2U       // of the camera's 100 a second, for one press
 #define NAV_LFA_PAUSE 2000000U  // us between two presses, and before the first one. The DRV shows its LFA some 0.14 s after one
-#define NAV_LFA_PRESSES 5U      // at most, until the car is switched off
 #define NAV_LFA_FRESH 300000U   // us, the DRV sends 0x1E0 every 50 ms
 #define NAV_STEPS 40U         // of 125 ms: every 5 s all again
 
@@ -57,7 +56,7 @@ typedef struct {
   bool lfa_seen;          // its LFA was on: no more presses
   bool hud_seen;
   uint32_t hud_us;
-  uint8_t presses;
+  uint8_t presses;        // as many as it takes, counted up to 15 for the log
   uint8_t press_left;     // frames of the press that is going on
   bool press_timed;
   uint32_t press_us;      // since when we wait for the next press
@@ -306,9 +305,9 @@ static bool nav_press(nav_state_t *n, uint32_t addr, uint8_t len, uint8_t *dat, 
       n->press_us = now_us;
       n->press_left = 0U;
     } else {
-      if ((n->press_left == 0U) && (n->presses < NAV_LFA_PRESSES) && ((now_us - n->press_us) >= NAV_LFA_PAUSE)) {
+      if ((n->press_left == 0U) && ((now_us - n->press_us) >= NAV_LFA_PAUSE)) {
         n->press_left = NAV_LFA_FRAMES;
-        n->presses++;
+        n->presses = (n->presses < 15U) ? (uint8_t)(n->presses + 1U) : 15U;
         n->press_us = now_us;
       }
       if (n->press_left > 0U) {
@@ -332,7 +331,7 @@ static bool nav_show(const nav_state_t *n, uint8_t *dat) {
 }
 
 // For the log of the C4, twice a second: 'N', on (bit 0) and of the DRV its LFA (1-2), its LFA option (3-5) and whether its LFA ever was on (6),
-// HDA of the DRV, how often it came on, its cruise (0-2) and our presses of the LFA button (4-6), the cars it shows itself, m on the path
+// HDA of the DRV, how often it came on, its cruise (0-2) and our presses of the LFA button (4-7, 15: or more), the cars it shows itself, m on the path
 static void nav_status(const nav_state_t *n, uint8_t *dat) {
   const uint32_t way = (uint32_t)n->way;
   dat[0] = (uint8_t)'N';
