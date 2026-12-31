@@ -21,7 +21,8 @@ FOLLOWING = 4.0          # s, further ahead it does not hold us up yet
 SLOW_FOR, FREE_FOR = 5.0, 1.5  # s
 REST = 30.0              # s between two hints
 STRAIGHT = 1 / 500       # 1/m, in a sharper bend the lanes behind us are somewhere else
-CLEAR_BEHIND = 60.0      # m without any car in the left lane
+# A car behind in the left lane may be there when it is no faster than we are, or takes long enough to reach us. Only not right at our bumper:
+BEHIND = 1.0             # s of our own speed between the two cars
 REACHES = 10.0           # s in which no car from behind may reach us
 CLEAR_AHEAD = 2.5        # s, a car there that is no faster than the one ahead of us
 LANE = 1.6, 5.4          # m to the left
@@ -60,7 +61,7 @@ def left_free(points, v_ego, lead_speed, steering_deg) -> bool:
     if p.dRel >= 0.0:
       if p.dRel < 10.0 or (p.dRel < CLEAR_AHEAD * v_ego and speed < lead_speed + 2.0):
         return False
-    elif p.dRel > -CLEAR_BEHIND or (p.vRel > 0.0 and -p.dRel - CARS < REACHES * p.vRel):
+    elif -p.dRel - CARS < max(BEHIND * v_ego, REACHES * p.vRel):
       return False
   return True
 

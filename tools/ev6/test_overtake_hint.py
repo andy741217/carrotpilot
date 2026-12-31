@@ -65,7 +65,9 @@ class TestHint(unittest.TestCase):
 
   def test_cars_behind(self):
     #      m behind, m left, km/h faster: hint?
-    for d, y, faster, hint in ((-40, 3.3, -5, 0), (-59, 3.3, 0, 0), (-65, 3.3, 0, 1), (-80, 3.3, 20, 1), (-80, 3.3, 30, 0), (-100, 3.3, 30, 1),
+    # at 90 km/h: 25 m between the cars, and 10 s until it is here
+    for d, y, faster, hint in ((-30, 3.3, -5, 0), (-30, 3.3, 0, 0), (-36, 3.3, 0, 1), (-36, 3.3, -10, 1), (-36, 3.3, 8, 1), (-36, 3.3, 12, 0),
+                               (-60, 3.3, 15, 1), (-60, 3.3, 20, 0), (-80, 3.3, 20, 1), (-80, 3.3, 30, 0), (-100, 3.3, 30, 1),
                                (-100, 3.3, 40, 0), (-80, 6.5, 40, 0), (-40, 0.0, 0, 1), (-40, -3.3, 30, 1), (-5, 3.3, 0, 0), (-30, 3.3, -90, 1)):
       with self.subTest(d=d, y=y, faster=faster):
         self.assertEqual(Drive(points=[point(d, y, faster)]).go(8), hint)

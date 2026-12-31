@@ -42,6 +42,7 @@ SERVICES = ["carState", "modelV2", "radarTracks", "radarState", "gpsLocationSP",
             "controlsState", "carOutput", "vehicleParameters", "customReservedRawData1", "customReservedRawData2"]
 WHEELBASE = 2.9
 MAX_NOSE = 0.35  # rad
+CARS = 8.9  # m that a car behind us is nearer than its rear bumper from our front bumper, see overtake_hint.py
 BRAKING = -0.7  # m/s^2: our brake lamps on the page, also when openpilot slows down
 SHOW_STATIONARY = False  # radar returns that never moved: guard rails, signs, parked cars
 RADAR_ERRORS = ("canError", "radarFault", "wrongConfig", "radarUnavailableTemporary")
@@ -333,7 +334,7 @@ class Snapshot:
     out["engaged"] = bool(state is not None and state.enabled)
     out["alert"] = [state.alertText1, state.alertText2] if state is not None and str(state.alertStatus) != "normal" else None
     if out["alert"] and str(getattr(state, "alertType", "")).startswith("overtakeLeft"):
-      out["alert"] = ["左側可超車", "前車比較慢，請自己再確認後方"]
+      out["alert"] = ["左側可超車", ""]
     out["blind"] = [int(cs.leftBlindspot), int(cs.rightBlindspot)]
 
     # Our own nose points where the front wheels go, not while standing with the wheel turned
@@ -379,6 +380,8 @@ class Snapshot:
       if len(leads) == 2 and abs(leads[0][0] - leads[1][0]) < 3.0:
         leads.pop()
     turn = turn_rate(cs.vEgo, cs.steeringAngleDeg)
+    if out["alert"] and out["alert"][0] == "左側可超車":
+      out["alert"][1] = car_behind(tracks, cs.vEgo, turn, scale)
     vehicles, returns = self.filter.update(points, leads, cs.vEgo, age("radarTracks"), now, turn)
     angles = self.headings.update(vehicles, cs.vEgo, turn, now, path)
     out["vehicles"] = [[round(v.d, 1), round(v.lat, 2), v.kind, int(v.oncoming), round(a, 3)] for v, a in zip(vehicles, angles, strict=True)]
@@ -498,6 +501,18 @@ def vehicle_speeds(vehicles, tracks, v_ego, turn, scale) -> list:
     speed = ground_speed(*min(near)[1:], v_ego, turn) if near and not v.oncoming else None
     out.append(None if speed is None or speed < -1.0 else round(max(speed, 0.0) * scale))
   return out
+
+
+def car_behind(tracks, v_ego, turn, scale) -> str:
+  """For the hint to overtake: the car behind in the left lane that is here first. tracks as in vehicle_speeds"""
+  cars = [(-d - CARS, v_rel, ground_speed(v_rel, lat, v_ego, turn)) for d, lat, v_rel in tracks
+          if d < -CARS and 1.6 < lat < 5.4 and math.isfinite(v_rel)]
+  cars = [car for car in cars if car[2] > 5.0]  # slower things are the roadside
+  if not cars:
+    return "左後方沒看到車，請自己再確認"
+  gap, v_rel, speed = min(cars, key=lambda car: (car[0] / car[1] if car[1] > 0.3 else math.inf, car[0]))
+  after = "沒有比我們快" if v_rel <= 0.3 else f"約 {round(gap / v_rel)} 秒後追上" if gap / v_rel < 60 else "一分鐘以上才會追上"
+  return f"後車 {round(speed * scale)} {'km/h' if scale > 3 else 'mph'}，{after}，請自己再確認"
 
 
 def clean_place(data) -> dict:

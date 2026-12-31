@@ -75,6 +75,12 @@ class TestSnapshot(unittest.TestCase):
     self.assertEqual(out["returns"], [])  # the stationary one is not sent
     self.assertEqual(out["speeds"], [36])  # as fast as we are, 10 m/s
 
+  def test_the_car_behind_when_the_left_lane_is_clear(self):
+    say = lambda *tracks: server.car_behind(tracks, 25.0, 0.0, 3.6)
+    self.assertEqual(say((-20.0, 7.0, -25.0), (-40.0, 0.0, 0.0), (-20.0, 3.5, -25.0)), "左後方沒看到車，請自己再確認")  # rails, our own lane
+    self.assertEqual(say((-50.0, 3.5, -2.0)), "後車 83 km/h，沒有比我們快，請自己再確認")
+    self.assertEqual(say((-50.0, 3.5, -2.0), (-68.9, 3.5, 5.0)), "後車 108 km/h，約 12 秒後追上，請自己再確認")
+
   def test_speeds(self):
     car = server.scene.Vehicle
     cars = [car(20.0, 0.0, "lead", False), car(-15.0, 3.5, "corner", False), car(40.0, 7.0, "front", True), car(30.0, -3.5, "corner", False),
