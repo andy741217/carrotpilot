@@ -1,0 +1,378 @@
+"""The road on the page, from the offline map alone: the lines painted on it, our lane, and where the road goes on ahead of us.
+
+The map says how many lanes a road has and whether it is one way, but not how it is painted: the lines are where they usually are. The driving model
+draws nothing here. Only which part of a lane we are in is measured, by the car's camera or the model, because GPS is some metres wrong.
+"""
+import math
+
+import numpy as np
+
+DASHED, EDGE, MIDDLE, SMALL = 0, 1, 2, 3  # white dashes, the white line at the side, the double yellow line, yellow dashes on small roads
+RADIUS = 170.0       # m around the place where the roads were gathered
+STEP = 3.0           # m between the places that are looked at
+SHORTEST = 6.0       # m of line between two junctions
+MOTORWAY = 2         # up to this class roads cross on bridges
+MAJOR = 9            # up to this class roads have a line at the side, and end the lines of those that they cross
+CROSSING = 0.87      # cos: a road that runs less than some 30 degrees across goes on with ours
+AHEAD, BESIDE = 90.0, 15.0  # m
+JOINT = 5.0          # m between the ends of two roads that belong together. Each is drawn 1.5 m too long
+PACE = 3.0           # m between the places of the way ahead
+LANE_TIME, ROAD_TIME = 0.6, 1.5  # s
+FARTHEST = 12.0      # m that GPS may be beside the road
+LOOK, TIGHTEST = 6.0, 6.0  # m: how far ahead the wheel looks on the drawn way, and the smallest bend that a car can drive
+KERB = 1.0           # m from the middle of a vehicle to the edge of the road
+VEHICLE = 2.3        # m from the end of a vehicle that the radar sees to its middle
+MISSING, SEEN = 0.7, 0.5  # m that a vehicle is beside the road, and for how many s, before the road gets a lane more there
+WIDE = 7.4           # m to each side on the plain road that is drawn without a map
+LAMP_GAP = 35.0      # m between street lamps, which stand LAMP_ASIDE m beside the road, on both sides of wide ones
+LAMP_ASIDE, WIDE_ROAD, MAX_LAMPS = 0.9, 6.0, 160
+MISFIT = 5.0         # m: what a vehicle beside us without a lane counts against a place on the road
+
+
+def drive(line) -> list[tuple[float, float]]:
+  """What a car drives that follows the places of `line`, 1 m apart, from (0, 0) on and pointing forward: one place per m"""
+  x = y = heading = 0.0
+  places, out, j = [(float(a), float(b)) for a, b in line], [(0.0, 0.0)], 0
+  for _ in range(int(AHEAD)):
+    while j < len(places) - 1 and math.hypot(places[j][0] - x, places[j][1] - y) < LOOK:
+      j += 1
+    dx, dy = places[j][0] - x, places[j][1] - y
+    far = math.hypot(dx, dy)
+    off = math.atan2(dy, dx) - heading
+    if j == len(places) - 1 and (far < 1.0 or math.cos(off) < 0):
+      break
+    bend = 2 * math.sin(off) / max(far, LOOK) if math.cos(off) > 0 else math.copysign(1.0, math.sin(off))
+    heading += min(max(bend, -1 / TIGHTEST), 1 / TIGHTEST)
+    x, y = x + math.cos(heading), y + math.sin(heading)
+    out.append((x, y))
+  return out
+
+
+def direction(points) -> np.ndarray:
+  """Unit vectors along a line, one per point"""
+  way = np.gradient(points, axis=0) if len(points) > 1 else np.array([[1.0, 0.0]])
+  return way / np.maximum(np.hypot(way[:, 0], way[:, 1]), 1e-6)[:, None]
+
+
+def spread(points, step) -> np.ndarray:
+  s = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(points, axis=0).T))))
+  at = np.linspace(0.0, s[-1], max(round(s[-1] / step), 1) + 1)
+  return np.column_stack((np.interp(at, s, points[:, 0]), np.interp(at, s, points[:, 1])))
+
+
+def rounded_corners(points, reach) -> np.ndarray:
+  """Even points with their corners rounded over `reach` points to each side. What is straight stays straight"""
+  if len(points) < 3:
+    return points
+  first, last = points[0] - points[1], points[-1] - points[-2]
+  more = np.arange(reach, 0, -1)[:, None]
+  long = np.vstack((points[0] + first * more, points, points[-1] + last * more[::-1]))
+  kernel = np.bartlett(2 * reach + 3)[1:-1]
+  return np.column_stack([np.convolve(long[:, k], kernel / kernel.sum(), "valid") for k in (0, 1)])
+
+
+def lines_across(count, kind, one_way, lane) -> list[tuple[int, float]]:
+  """[(what it looks like, m to the left of the middle)] of a road"""
+  half = count * lane / 2
+  # traffic keeps to the right: of three lanes two go our way
+  middle = None if one_way or count < 2 else -half + (count + 1) // 2 * lane
+  out = []
+  for i in range(1, count):
+    at = -half + i * lane
+    out.append(((MIDDLE if kind and kind <= MAJOR else SMALL) if middle is not None and abs(at - middle) < 0.1 else DASHED, at))
+  if 1 <= kind <= MAJOR:
+    out += [(EDGE, half), (EDGE, -half)]
+  return out
+
+
+def markings(roads, lane) -> list[list]:
+  """[[what it looks like, x, y, x, y, ...]] in the frame of the roads. No line runs through a junction"""
+  out = []
+  if not roads.kinds:
+    return out
+  starts, ways, halves, owner = [], [], [], []
+  for i, (a, b) in enumerate(roads.spans):
+    starts.append(roads.center[a:b - 1])
+    ways.append(np.diff(roads.center[a:b], axis=0))
+    halves.append(roads.half[a:b - 1])
+    owner.append(np.full(b - a - 1, i))
+  starts, ways, halves, owner = np.vstack(starts), np.vstack(ways), np.concatenate(halves), np.concatenate(owner)
+  long = np.maximum(np.hypot(ways[:, 0], ways[:, 1]), 1e-6)
+  kinds = np.array([kind for _, kind, _ in roads.kinds])[owner]
+  for i, (a, b) in enumerate(roads.spans):
+    count, kind, one_way = roads.kinds[i]
+    wanted = lines_across(count, kind, one_way, lane)
+    points = rounded_corners(spread(roads.center[a:b], STEP), 6)
+    near = np.hypot(points[:, 0], points[:, 1]) < RADIUS
+    if not wanted or not near.any():
+      continue
+    way = direction(points)
+    left = np.column_stack((-way[:, 1], way[:, 0]))
+    low, high = points.min(axis=0) - 25, points.max(axis=0) + 25
+    ends = starts + ways
+    others = (owner != i) & (np.maximum(starts, ends) > low).all(axis=1) & (np.minimum(starts, ends) < high).all(axis=1)
+    if 1 <= kind <= MOTORWAY:
+      others[:] = False
+    else:
+      others &= ~((kinds >= 1) & (kinds <= MOTORWAY))
+    s, w, h, n, small = starts[others], ways[others], halves[others], long[others], (kinds[others] == 0) | (kinds[others] > MAJOR)
+    crossing = np.abs(way @ (w / n[:, None]).T) < CROSSING
+    for look, at in wanted:
+      line = points + left * at
+      free = near
+      if len(s):
+        away = line[:, None] - s[None]
+        t = np.clip((away * w).sum(axis=2) / n ** 2, 0.0, 1.0)
+        inside = np.hypot(*(away - t[..., None] * w).transpose(2, 0, 1)) < h - 0.2
+        # a lane into a yard or a small street opens only the line at the side of a big road
+        counts = crossing if look == EDGE or not 1 <= kind <= MAJOR else crossing & ~small
+        free = near & ~(inside & counts).any(axis=1)
+      runs = np.flatnonzero(free)
+      for run in np.split(runs, np.flatnonzero(np.diff(runs) > 1) + 1):
+        if len(run) * STEP >= SHORTEST:
+          keep = np.unique(np.append(run[::2], run[-1]))
+          out.append([look, *(round(float(v), 2) for v in line[keep].ravel())])
+  return out
+
+
+def street_lamps(roads, edges) -> list[list[float]]:
+  """[[x, y, x and y of the direction towards the road]]. The map knows none: they stand at even places, and at the same ones when the roads are
+  gathered again further on. None stands on another road"""
+  if not roads.spans:
+    return []
+  k = math.radians(1) * 6378137.0
+  origin = np.array([math.fmod(roads.lon * k * math.cos(math.radians(round(roads.lat))), LAMP_GAP), math.fmod(roads.lat * k, LAMP_GAP)])
+  out, owner = [], []
+  for i, ((a, b), both) in enumerate(zip(roads.spans, edges, strict=True)):
+    center = roads.center[a:b]
+    if b - a < 2:
+      continue
+    size = np.abs(center[-1] - center[0])
+    axis = int(size[1] > size[0])
+    for side, edge in enumerate(both):  # left, right
+      if side == 0 and roads.half[a] < WIDE_ROAD:
+        continue
+      along = center[:, axis] + origin[axis] + side * LAMP_GAP / 2
+      last = np.full(2, 1e9)
+      for j in np.flatnonzero(np.floor(along[1:] / LAMP_GAP) != np.floor(along[:-1] / LAMP_GAP)):
+        step = along[j + 1] - along[j]
+        t = (max(math.floor(along[j] / LAMP_GAP), math.floor(along[j + 1] / LAMP_GAP)) * LAMP_GAP - along[j]) / step
+        c, e = center[j] + (center[j + 1] - center[j]) * t, edge[j] + (edge[j + 1] - edge[j]) * t
+        inward = (c - e) / max(math.hypot(*(c - e)), 1e-6)
+        p = e - inward * LAMP_ASIDE
+        if math.hypot(*(p - last)) > LAMP_GAP / 2:
+          out.append([*p, *inward])
+          owner.append(i)
+          last = p
+  if not out:
+    return []
+  index = np.concatenate([np.arange(a, b - 1) for a, b in roads.spans])
+  road = np.concatenate([np.full(b - a - 1, i) for i, (a, b) in enumerate(roads.spans)])
+  start, w = roads.center[index], roads.center[index + 1] - roads.center[index]
+  long2, half = np.maximum((w ** 2).sum(axis=1), 1e-9), roads.half[index]
+  kept = []
+  for i, lamp in sorted(zip(owner, out, strict=True), key=lambda x: math.hypot(*x[1][:2])):
+    v = np.array(lamp[:2]) - start
+    t = np.clip((v * w).sum(axis=1) / long2, 0.0, 1.0)
+    if not np.any((road != i) & (np.hypot(*(v - w * t[:, None]).T) < half + 0.4)):
+      kept.append([round(float(lamp[0]), 1), round(float(lamp[1]), 1), round(float(lamp[2]), 2), round(float(lamp[3]), 2)])
+    if len(kept) == MAX_LAMPS:
+      break
+  return kept
+
+
+class OwnRoad:
+  """Which road we are on, how far the map has to move sideways, and the way ahead"""
+  def __init__(self, lane, bumper):
+    self.lane, self.bumper = lane, bumper  # m: the width of a lane, from the GPS position to the front bumper
+    self.shift = 0.0
+    self.roads, self.own = None, None
+    self.wider = {}    # {(road, side): m}, side: 1 to the left of its points, -1 to the right
+    self.waiting = {}  # {(road, side): s that a vehicle has been there without a lane}
+
+  @staticmethod
+  def nearest(center, spans):
+    """(road, m to its left where we are, whether it runs against us) of the nearest road along our way. center: forward, left"""
+    best = None
+    for i, (a, b) in enumerate(spans):
+      p = center[a:b]
+      for j in np.flatnonzero((p[:-1, 0] <= 0) != (p[1:, 0] <= 0)):
+        (d0, y0), (d1, y1) = p[j], p[j + 1]
+        if abs(d1 - d0) < 0.93 * math.hypot(d1 - d0, y1 - y0):  # more than about 20 degrees off
+          continue
+        y = float(y0 + (y1 - y0) * -d0 / (d1 - d0))
+        if best is None or abs(y) < abs(best[1]):
+          best = i, y, bool(d1 < d0)
+    return best
+
+  def lanes(self, count, one_way) -> list[float]:
+    """m from the middle of the road to the middle of each lane that goes our way, to our left"""
+    ours = count if one_way else (count + 1) // 2
+    return [(k + 0.5 - count / 2) * self.lane for k in range(ours)]
+
+  def misfits(self, at, count, one_way, beside) -> int:
+    """How many vehicles right beside us would have no lane if ours were the one `at` m to the left of the middle"""
+    half, middle = count * self.lane / 2, count * self.lane / 2 if one_way else ((count + 1) // 2 - count / 2) * self.lane
+    return sum(not -half < at + lat < middle for lat in beside)
+
+  def place(self, vehicles, dt) -> list[tuple[float, float]]:
+    """[(d, lat)] of vehicles, the same ones moved onto the road. Where a lane is missing beside ours the road gets one, see `wider`"""
+    if self.roads is None or not len(self.center):
+      return [(d, min(max(lat, -WIDE), WIDE)) for d, lat in vehicles]
+    p, w = self.start, self.along_
+    out, missing = [], set()
+    for d, lat in vehicles:
+      at = np.array([d + VEHICLE + self.bumper, lat])
+      t = np.clip(((at - p) * w).sum(axis=1) / self.long2, 0.0, 1.0)
+      foot = p + w * t[:, None]
+      off = at - foot
+      left = w[:, 0] * off[:, 1] - w[:, 1] * off[:, 0] > 0
+      room = np.maximum(self.room + np.where(left, self.more[:, 0], self.more[:, 1]), 0.0)
+      away = np.hypot(off[:, 0], off[:, 1])
+      over = away - room
+      k = int(np.argmin(over))
+      if over[k] > 0:
+        side = 1 if left[k] else -1
+        if self.road[k] == self.own and over[k] > MISSING and over[k] < self.lane + 1.5 and -20.0 < d < 60.0 and not self.wider.get((self.own, side)):
+          missing.add((self.own, side))
+        x, y = foot[k] + off[k] / away[k] * room[k]
+        out.append((float(x) - VEHICLE - self.bumper, float(y)))
+      else:
+        out.append((d, lat))
+    self.waiting = {key: self.waiting.get(key, 0.0) + dt for key in missing}
+    for key, waited in self.waiting.items():
+      if waited > SEEN:
+        self.wider[key] = self.lane
+    return out
+
+  def edges(self, roads) -> list[tuple[np.ndarray, np.ndarray]]:
+    """The left and the right edge of every road, with the lanes that the map did not know"""
+    out = []
+    for i, (a, b) in enumerate(roads.spans):
+      sides = []
+      for side, edge in ((1, roads.left), (-1, roads.right)):
+        line, more = edge[a:b], self.wider.get((i, side), 0.0) if roads is self.roads else 0.0
+        if more:
+          across = line - roads.center[a:b]
+          line = line + across / np.maximum(np.hypot(across[:, 0], across[:, 1]), 1e-6)[:, None] * more
+        sides.append(line)
+      out.append((sides[0], sides[1]))
+    return out
+
+  def lay(self, roads, center):
+    """The roads as pieces in our frame, moved sideways like the drawn ones"""
+    self.center = center.reshape(-1, 2) + (0.0, self.shift)
+    index = np.concatenate([np.arange(a, b - 1) for a, b in roads.spans]) if roads.spans else np.zeros(0, int)
+    road = np.concatenate([np.full(max(b - a - 1, 0), i) for i, (a, b) in enumerate(roads.spans)]) if roads.spans else index
+    near = np.hypot(*(self.center[index]).T) < 170.0
+    index, self.road = index[near], road[near]
+    self.start, self.along_ = self.center[index], self.center[index + 1] - self.center[index]
+    self.long2 = np.maximum((self.along_ ** 2).sum(axis=1), 1e-9)
+    self.room = roads.half[index] - KERB
+    self.more = np.array([[self.wider.get((i, 1), 0.0), self.wider.get((i, -1), 0.0)] for i in self.road.tolist()]).reshape(-1, 2)
+    if not len(index):
+      self.center = self.center[:0]
+
+  def lost(self):
+    """No map or no GPS: vehicles only stay on the plain road that is drawn then"""
+    self.roads = None
+
+  def update(self, roads, pose, dt, lane=None, beside=()):
+    """beside: m to the left of us, of each vehicle right beside us that goes our way.
+    lane: m from us to the middle of the lane that we are in, to the left, or None. Returns the way ahead, see trace()"""
+    lat, lon, bearing = pose
+    degree = math.radians(1) * 6378137.0
+    east, north = (lon - roads.lon) * degree * math.cos(math.radians(roads.lat)), (lat - roads.lat) * degree
+    s, c = math.sin(bearing), math.cos(bearing)
+    turn = np.array([[s, -c], [c, s]])  # east, north -> forward, left
+    center = (roads.center - (east, north)) @ turn if len(roads.center) else roads.center
+    if roads is not self.roads:
+      self.roads, self.wider, self.waiting = roads, {}, {}
+    own = self.nearest(center, roads.spans)
+    self.own = None if own is None else own[0]
+    way = self.follow(roads, center, own, dt, lane, beside)
+    self.lay(roads, center)
+    return way
+
+  def follow(self, roads, center, own, dt, lane, beside):
+    if own is None or abs(own[1]) > BESIDE + roads.half[roads.spans[own[0]][0]]:
+      self.shift += -self.shift * min(1.0, dt / ROAD_TIME)
+      return None
+    i, y, against = own
+    count, _, one_way = roads.kinds[i] if roads.kinds else (0, 0, False)
+    moves = [] if lane is None or (count < 2 and not one_way) else [(m, at) for at in self.lanes(count, one_way) if abs(m := lane - y - at) < FARTHEST]
+    if moves:  # the lane that fits to the vehicles beside us and to how the map lies already, also while we change from one to the next
+      goal, time = min(moves, key=lambda m: abs(m[0] - self.shift) + MISFIT * self.misfits(m[1], count, one_way, beside))[0], LANE_TIME
+    else:
+      room = max(float(roads.half[roads.spans[i][0]]) - 1.33, 0.0)
+      goal, time = min(max(y, -room), room) - y, ROAD_TIME
+      goal = goal if abs(goal) < FARTHEST else 0.0
+    self.shift += (goal - self.shift) * min(1.0, dt / time)
+    return self.ahead(center, roads.spans, i, against, -y)
+
+  def ahead(self, center, spans, i, against, aside):
+    """Along our road and on into the one that goes on most straight, `aside` to the left of its middle"""
+    a, b = spans[i]
+    p = center[a:b][::-1] if against else center[a:b]
+    first = int(np.argmax(p[:, 0] > 0))
+    before = max(first - 1, 0)
+    d0, d1 = p[before, 0], p[first, 0]
+    here = p[before] + (p[first] - p[before]) * (min(max(-d0 / (d1 - d0), 0.0), 1.0) if d1 > d0 else 0.0)
+    way, used = [here, *p[first:]], {i}
+    while math.hypot(*(way[-1] - here)) < AHEAD and len(way) > 1:
+      end, out = way[-1], way[-1] - way[-2]
+      out = out / max(math.hypot(*out), 1e-6)
+      best = None
+      for j, (a, b) in enumerate(spans):
+        if j in used or b - a < 2:
+          continue
+        for q in (center[a:b], center[a:b][::-1]):
+          if math.hypot(*(q[0] - end)) < JOINT:
+            go = q[1] - q[0]
+            straight = float(go @ out) / max(math.hypot(*go), 1e-6)
+            if straight > 0.64 and (best is None or straight > best[0]):  # up to 50 degrees
+              best = straight, j, q
+      if best is None:
+        break
+      used.add(best[1])
+      way.extend(q for q in best[2][1:] if (q - end) @ out > 0.5)
+      if way[-1] is end:
+        break
+    return self.trace(way, aside)
+
+  def trace(self, points, aside):
+    """The way from our bumper on, as places every PACE m: [forward], [left]. It leaves in the direction we point to and also goes around corners"""
+    points = np.asarray(points, dtype=float)
+    if len(points) < 2 or np.hypot(*np.diff(points, axis=0).T).sum() < 5.0:
+      return None
+    points = rounded_corners(spread(points, 1.0), 9)
+    way = direction(points)
+    line = points + np.column_stack((-way[:, 1], way[:, 0])) * aside - (self.bumper, 0.0)
+    line = spread(line, 1.0)[int(round(self.bumper)):][:int(AHEAD)]
+    out = drive(line)[::int(PACE)] if len(line) > 1 else []
+    return ([round(x, 1) for x, _ in out], [round(y, 2) for _, y in out]) if len(out) > 1 else None
+
+  def along(self, route, pose):
+    """The same for the route: [(lon, lat)]. None where we are not on it"""
+    lat, lon, bearing = pose
+    k = math.radians(1) * 6378137.0
+    p = (np.asarray(route, dtype=float) - (lon, lat)) * (k * math.cos(math.radians(lat)), k)
+    s, c = math.sin(bearing), math.cos(bearing)
+    p = p @ np.array([[s, -c], [c, s]])
+    w = np.diff(p, axis=0)
+    n = np.maximum((w * w).sum(axis=1), 1e-9)
+    t = np.clip(-(p[:-1] * w).sum(axis=1) / n, 0.0, 1.0)
+    foot = p[:-1] + w * t[:, None]
+    away = np.hypot(foot[:, 0], foot[:, 1]) + 1e3 * (w[:, 0] <= 0)  # not the way back
+    j = int(np.argmin(away))
+    if away[j] > BESIDE:
+      return None
+    way = [foot[j]]
+    for q in p[j + 1:]:
+      if math.hypot(*(q - way[-1])) > 0.3:
+        way.append(q)
+      if math.hypot(*q) > AHEAD + 20:
+        break
+    if len(way) < 2:
+      return None
+    return self.trace(way, -float(foot[j, 1]))

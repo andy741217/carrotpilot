@@ -37,6 +37,7 @@ class Roads(NamedTuple):
   center: np.ndarray
   half: np.ndarray         # (n,) half widths
   spans: list[tuple[int, int]]  # one slice per road
+  kinds: list[tuple[int, int, bool]] = []  # for each of them: how many lanes, its class, one way
 
 
 def tile_path(root: Path, lat: float, lon: float) -> Path:
@@ -178,7 +179,7 @@ def close_medians(center, left, half, one_way):
 def gather(tiles, lat: float, lon: float, radius: float = RADIUS) -> Roads:
   north = math.radians(1) * EARTH
   east = north * math.cos(math.radians(lat))
-  center, left, right, half, single, spans, seen = [], [], [], [], [], [], set()
+  center, left, right, half, single, spans, kinds, seen = [], [], [], [], [], [], [], set()
   total = 0
   for tile in tiles:
     for nodes, lanes, kind, one_way in tile.near(lat, lon, radius / north, radius / east):
@@ -187,7 +188,8 @@ def gather(tiles, lat: float, lon: float, radius: float = RADIUS) -> Roads:
         continue
       seen.add(key)
       guess = ONE_WAY_LANES.get(kind, 1) if one_way else CLASS_LANES.get(kind, 2)
-      width = (min(lanes, 8) or guess) * LANE / 2 + (SHOULDER if 1 <= kind <= 9 else MINOR_SHOULDER)
+      count = min(lanes, 8) or guess
+      width = count * LANE / 2 + (SHOULDER if 1 <= kind <= 9 else MINOR_SHOULDER)
       points = np.column_stack(((nodes[:, 1] - lon) * east, (nodes[:, 0] - lat) * north))
       if not (np.abs(points) < 1e5).all():  # damaged: also catches NaN
         continue
@@ -207,13 +209,14 @@ def gather(tiles, lat: float, lon: float, radius: float = RADIUS) -> Roads:
         half.append(np.full(len(run), width))
         single.append(np.full(len(run), one_way))
         spans.append((total, total + len(run)))
+        kinds.append((count, kind, one_way))
         total += len(run)
   if not spans:
     empty = np.empty((0, 2))
     return Roads(lat, lon, empty, empty, empty, np.empty(0), [])
   middle, width = np.vstack(center), np.concatenate(half)
   edge = close_medians(middle, np.vstack(left), width, np.concatenate(single))
-  return Roads(lat, lon, edge, np.vstack(right), middle, width, spans)
+  return Roads(lat, lon, edge, np.vstack(right), middle, width, spans, kinds)
 
 
 class RoadLoader:

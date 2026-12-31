@@ -4,73 +4,93 @@
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <link rel="icon" href="data:,">
-<title>視覺</title>
+<title>行車畫面</title>
 <style>
-:root{--bg:#eef0f1;--ink:#15191d;--dim:#59636d;--card:#fffffff0;--blue:#1f5fe8}
-:root.night{--bg:#111417;--ink:#f3f6f8;--dim:#a3adb6;--card:#1d2227f0;--blue:#5a90ff}
+/* Laid out for a wide screen, 1920 x 720. 1rem is 16 px there and follows the height of the screen, see resize() */
+:root{--bg:#e9ecee;--ink:#14181c;--dim:#5c666f;--card:#ffffffe6;--blue:#1f6fe8;--good:#1f9d4d;--warn:#b86200}
+:root.night{--bg:#040506;--ink:#f1f4f6;--dim:#8b949c;--card:#15191de6;--blue:#4c94ff;--good:#46d670;--warn:#ffb020}
 *{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
 html,body{height:100%;margin:0;overflow:hidden}
-body{background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,"PingFang TC","Noto Sans TC",Roboto,sans-serif;-webkit-user-select:none;user-select:none}
-#c{position:fixed;inset:0;width:100%;height:100%;touch-action:none;display:block}
-#hud{position:fixed;left:calc(20px + env(safe-area-inset-left));top:calc(14px + env(safe-area-inset-top));pointer-events:none}
-#speed{font-size:76px;font-weight:600;line-height:.95;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
-#hud p{margin:4px 0 0;color:var(--dim);font-size:15px}#set.on{color:var(--blue);font-weight:600}
-#notes{color:#b26a00;font-size:13px;margin-top:4px}.night #notes{color:#ffb83c}
-#drv{margin-top:6px;font-size:13px;line-height:1.45;white-space:nowrap}#drv div{display:flex;gap:8px}#drv span{color:var(--dim);width:44px}#drv b{font-weight:600}#drv .on b{color:#1f9d4d}#drv .warn b{color:#c25e00}.night #drv .warn b{color:#ffb020}.night #drv .on b{color:#46d670}
-#nav{position:fixed;right:calc(14px + env(safe-area-inset-right));top:calc(14px + env(safe-area-inset-top));max-width:min(56vw,330px);display:flex;gap:10px;align-items:center;background:var(--card);border-radius:16px;padding:9px 14px 9px 9px;pointer-events:none;z-index:2}
-#nav svg{width:38px;height:38px;flex:none;fill:none;stroke:currentColor;stroke-width:5;stroke-linecap:round;stroke-linejoin:round}
-#nav b{display:block;font-size:21px;line-height:1.15;font-variant-numeric:tabular-nums}#nav span{display:block;font-size:14px;line-height:1.3;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#nav em{display:block;font-style:normal;font-size:13px;font-weight:700;color:#b26a00}.night #nav em{color:#ffcf5c}
-#pane{position:fixed;overflow:hidden;background:var(--card);z-index:1}#map{position:absolute;inset:0}
-#me{position:absolute;left:50%;top:66%;width:38px;height:38px;margin:-19px;pointer-events:none}
-#wait{position:absolute;left:8px;top:6px;font-size:13px;background:var(--card);border-radius:8px;padding:2px 8px}
-#zoom{position:absolute;right:8px;bottom:34px;display:grid;background:var(--card);border-radius:12px}#zoom button{width:44px;font-size:22px;padding:0}
-#deck{position:fixed;left:calc(12px + env(safe-area-inset-left));bottom:calc(12px + env(safe-area-inset-bottom));display:flex;gap:8px;z-index:2}
-button{font:inherit;font-size:15px;color:var(--ink);border:0;background:none;min-height:44px;border-radius:12px;padding:0 13px;-webkit-tap-highlight-color:transparent;touch-action:manipulation;white-space:nowrap}
-#deck button{background:var(--card)}#deck .on{background:var(--ink);color:var(--bg);font-weight:600}
-#seen{width:100%;aspect-ratio:1;border-radius:10px;background:#8883}#model{max-height:calc(100dvh - 140px);overflow:auto;position:fixed;left:calc(12px + env(safe-area-inset-left));bottom:calc(118px + env(safe-area-inset-bottom));width:min(300px,86vw);background:var(--card);border-radius:16px;padding:10px;display:grid;gap:6px;z-index:3;box-shadow:0 2px 12px #0004}#model button{border:1px solid #8886}#credit div{margin:4px;font-size:13px;line-height:1.4;color:var(--dim)}#credit b{color:var(--ink)}#model p{margin:2px 4px;font-size:14px;color:var(--dim)}
-#go{position:fixed;left:calc(12px + env(safe-area-inset-left));bottom:calc(66px + env(safe-area-inset-bottom));background:var(--card);font-weight:600;border-radius:22px;padding:0 18px;z-index:2;font-variant-numeric:tabular-nums}#go.new{background:#2f7bf6;color:#fff}
-#trip{position:fixed;left:calc(12px + env(safe-area-inset-left));bottom:calc(118px + env(safe-area-inset-bottom));width:min(310px,calc(100vw - 24px));background:var(--card);border-radius:16px;padding:12px;z-index:3;box-shadow:0 2px 12px #0004}
-#trip b,#trip span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#trip span{color:var(--dim);font-size:14px}
-#seg{display:flex;border:1px solid #8886;border-radius:12px;overflow:hidden;margin:10px 0}#seg button{flex:1 1 auto;padding:0 6px;border-radius:0}#seg .on{background:#2f7bf6;color:#fff;font-weight:600}
+body{background:var(--bg);color:var(--ink);font:1rem/1.4 -apple-system,"PingFang TC","Noto Sans TC",Roboto,sans-serif;-webkit-user-select:none;user-select:none}
+button{font:inherit;color:inherit;border:0;background:none;min-height:3rem;border-radius:.75rem;padding:0 1rem;-webkit-tap-highlight-color:transparent;touch-action:manipulation;white-space:nowrap}
+#c{position:fixed;left:0;top:0;width:var(--sw,100vw);height:var(--sh,100dvh);touch-action:none;display:block}
+#hud{position:fixed;left:calc(1.75rem + env(safe-area-inset-left));top:calc(1.1rem + env(safe-area-inset-top));pointer-events:none;z-index:1}
+#hud::before{content:"";position:fixed;left:0;top:0;width:min(24rem,var(--sw));height:var(--sh);background:linear-gradient(90deg,var(--bg) 25%,transparent);opacity:.85;z-index:-1}
+#speed{font-size:5.6rem;font-weight:500;line-height:.92;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+#hud p{margin:.35rem 0 0;color:var(--dim);font-size:1rem}#set.on{color:var(--blue);font-weight:600}
+#where{margin-top:.8rem;max-width:min(17rem,calc(var(--sw) - 2rem))}#where b{display:block;font-size:1.3rem;font-weight:600;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#where span{color:var(--dim);font-size:.95rem;font-variant-numeric:tabular-nums}
+#notes{color:var(--warn);font-size:.9rem;margin-top:.3rem}
+#drv{margin-top:.9rem;font-size:.92rem;line-height:1.55;white-space:nowrap}#drv div{display:flex;gap:.6rem}#drv span{color:var(--dim);width:3.2em}#drv b{font-weight:500}#drv .on b{color:var(--good)}#drv .warn b{color:var(--warn);font-weight:700}
+#nav{position:fixed;left:calc(13.5rem + env(safe-area-inset-left));top:calc(1.1rem + env(safe-area-inset-top));max-width:min(26rem,calc(var(--sw) - 15rem));display:flex;gap:.8rem;align-items:center;background:var(--card);border-radius:1rem;padding:.7rem 1.2rem .7rem .7rem;pointer-events:none;z-index:2}
+#nav svg{width:3rem;height:3rem;flex:none;fill:none;stroke:currentColor;stroke-width:5;stroke-linecap:round;stroke-linejoin:round}
+#nav b{display:block;font-size:1.6rem;line-height:1.15;font-variant-numeric:tabular-nums;font-weight:600}#nav span{display:block;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#nav{transition:background .3s}#nav.near{background:#1c63e6;color:#fff;padding:1rem 1.8rem 1rem 1.1rem}#nav.near svg{width:4.4rem;height:4.4rem}#nav.near b{font-size:2.4rem}#nav.near span{color:#dbe7ff;font-size:1.15rem}#nav.near em{color:#ffe08a;font-size:1rem}
+#sign{position:fixed;left:0;top:0;width:4.2rem;height:4.2rem;border-radius:50%;background:#1c63e6;color:#fff;display:grid;place-items:center;pointer-events:none;box-shadow:0 0 0 .2rem #ffffffd0,0 .4rem 1.2rem #0008}#sign svg{width:2.7rem;height:2.7rem;fill:none;stroke:currentColor;stroke-width:6;stroke-linecap:round;stroke-linejoin:round}
+#nav em{display:block;font-style:normal;font-size:.9rem;font-weight:700;color:var(--warn)}
+/* The column at the right: the small map, the settings, the route */
+#pane{position:fixed;right:calc(1rem + env(safe-area-inset-right));top:calc(1.1rem + env(safe-area-inset-top));width:var(--col);height:var(--maph);overflow:hidden;z-index:1;border-radius:1.1rem;background:var(--card);box-shadow:0 .2rem 1rem #0005}#map{position:absolute;inset:0}
+#quick{position:fixed;right:calc(1rem + env(safe-area-inset-right));top:calc(2rem + var(--maph) + env(safe-area-inset-top));width:var(--col);max-height:calc(var(--sh) - var(--maph) - 7.2rem - env(safe-area-inset-bottom));overflow:auto;background:var(--card);border-radius:1.1rem;padding:.35rem .9rem;z-index:1;overscroll-behavior:contain;scrollbar-width:none}
+html:not(.split) #quick{top:calc(1.1rem + env(safe-area-inset-top))}
+#quick>div{padding:.22rem 0;border-top:1px solid #8883}#quick>div:first-child{border:0}#quick span{color:var(--dim);font-size:.9rem}#quick .row{display:flex;align-items:center;gap:.4rem}#quick .row span{flex:0 0 5.2em;color:var(--ink);font-weight:500}#quick .pick{display:flex;gap:.2rem;flex:1}
+#quick .pick button{flex:1;min-height:2.5rem;padding:0;border-radius:.6rem;background:#8882;font-size:.88rem}#quick .pick .on{background:var(--ink);color:var(--bg);font-weight:600}
+#quick .flip{display:flex;align-items:center;justify-content:space-between;width:100%;min-height:2.5rem;padding:0;text-align:left}#quick .flip i{width:2.9rem;height:1.7rem;border-radius:1rem;background:#8886;position:relative;flex:none}#quick .flip i::after{content:"";position:absolute;left:.2rem;top:.2rem;width:1.3rem;height:1.3rem;border-radius:50%;background:#fff;transition:transform .15s}#quick .on i{background:#2ea44f}#quick .on i::after{transform:translateX(1.2rem)}#quick button:disabled{opacity:.4}#quick .sure{color:var(--warn);font-weight:700}
+#me{position:absolute;left:50%;top:66%;width:2.6rem;height:2.6rem;margin:-1.3rem;pointer-events:none}
+#wait{position:absolute;left:.6rem;bottom:.6rem;max-width:calc(100% - 1.2rem);overflow:hidden;text-overflow:ellipsis;font-size:.85rem;background:var(--card);border-radius:.6rem;padding:.2rem .7rem;white-space:nowrap;z-index:2}
+#zoom{position:absolute;right:.5rem;top:.5rem;display:grid;background:var(--card);border-radius:.75rem;z-index:2}#zoom button{width:2.6rem;min-height:2.6rem;font-size:1.4rem;padding:0}
+#bar{position:fixed;left:min(50vw,100vw - 42rem);transform:translateX(-50%);width:max-content;max-width:calc(100vw - 2rem);bottom:calc(var(--low) + 1rem);display:flex;gap:.9rem;justify-content:center;flex-wrap:wrap-reverse;z-index:2;pointer-events:none}
+#sig,#deck{display:flex;background:var(--card);border-radius:1rem;padding:.3rem;gap:.2rem;pointer-events:auto}
+#deck .on{background:var(--ink);color:var(--bg);font-weight:600}
+#sig{width:25rem;flex:0 1 auto}#sig button{padding:0}#sig .arrow{width:4.6rem;flex:none}#sig svg{width:2rem;height:2rem;display:block;margin:auto;fill:var(--dim)}#sig .on{box-shadow:inset 0 0 0 2px var(--good)}#sig .lit svg{fill:var(--good)}
+#auto2{flex:1;overflow:hidden;text-align:center}#auto2 b,#auto2 small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.35}#auto2 b{font-weight:600}#auto2 small{font-size:.8rem;color:var(--dim);box-shadow:none!important}#auto2 small.on{color:var(--good)}
+#go{position:fixed;right:calc(1rem + env(safe-area-inset-right));bottom:calc(1.3rem + env(safe-area-inset-bottom));background:var(--card);font-weight:600;border-radius:1rem;padding:0 1.4rem;z-index:2;font-variant-numeric:tabular-nums}#go.new{background:#2f7bf6;color:#fff}
+#trip{position:fixed;right:calc(1rem + env(safe-area-inset-right));bottom:calc(5.2rem + env(safe-area-inset-bottom));width:min(24rem,calc(100vw - 2rem));background:var(--card);border-radius:1rem;padding:1rem;z-index:3;box-shadow:0 2px 12px #0004}
+#trip b,#trip span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#trip span{color:var(--dim)}
+#seg{display:flex;border:1px solid #8886;border-radius:.75rem;overflow:hidden;margin:.8rem 0}#seg button{flex:1 1 auto;padding:0 .4rem;border-radius:0}#seg .on{background:#2f7bf6;color:#fff;font-weight:600}
 #stop{width:100%;border:1px solid #8886;color:#b3261e;font-weight:600}.night #stop{color:#ff8a80}
+#seen{width:100%;aspect-ratio:1;border-radius:.6rem;background:#8883}
+#model{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--low) + 5.4rem);max-height:calc(var(--sh) - 6.4rem);overflow:auto;width:min(22rem,92vw);background:var(--card);border-radius:1rem;padding:.8rem;display:grid;gap:.5rem;z-index:3;box-shadow:0 2px 12px #0004}.wide #model{left:calc(var(--sw)/2)}
+#model button{border:1px solid #8886}#credit div{margin:4px;font-size:13px;line-height:1.4;color:var(--dim)}#credit b{color:var(--ink)}#model p{margin:2px 4px;font-size:14px;color:var(--dim)}
+#diag{position:fixed;left:calc(var(--sw)/2);transform:translateX(-50%);bottom:calc(var(--low) + 6rem);padding:.8rem 1.6rem;border-radius:1.6rem;background:var(--card);color:var(--ink);font-size:1.1rem;text-decoration:none;z-index:3}
 #planner{position:fixed;inset:0;z-index:9;background:#12171d;padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}#planner iframe{display:block;width:100%;height:100%;border:0}
-#alert{position:fixed;left:50%;bottom:calc(120px + env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:88%;background:#b3261e;color:#fff;border-radius:12px;padding:10px 18px;text-align:center;font-weight:700;font-size:20px;z-index:4;pointer-events:none}#alert small{display:block;font-weight:500;font-size:15px}
-#cover{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;white-space:pre-line;background:var(--bg);font-size:21px;text-align:center;padding:24px;z-index:1}
-#cover.soft{background:none;align-items:flex-start;font-size:15px;color:#ffc14d;pointer-events:none}
-.tag{position:fixed;left:0;top:0;font:600 14px system-ui,sans-serif;color:var(--ink,inherit);background:var(--card);border-radius:7px;padding:1px 6px;pointer-events:none;font-variant-numeric:tabular-nums}.tag[hidden]{display:none}
-@media(orientation:portrait){#pane{border-radius:16px;box-shadow:0 1px 8px #0003}}
-#full svg{width:22px;height:22px;display:block;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
-@media(max-width:430px),(max-height:430px){#deck{gap:5px}#deck button{padding:0 8px}}@media(max-width:350px){#deck button{padding:0 5px}}
-@media(max-height:560px){#speed{font-size:58px}}
+#alert{position:fixed;left:calc(var(--sw)/2);bottom:calc(var(--low) + 5.6rem);transform:translateX(-50%);width:max-content;max-width:calc(var(--sw)*.9);background:#b3261e;color:#fff;border-radius:1rem;padding:.7rem 1.5rem;text-align:center;font-weight:700;font-size:1.6rem;z-index:4;pointer-events:none}#alert small{display:block;font-weight:500;font-size:1.05rem}
+#cover{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;white-space:pre-line;background:var(--bg);font-size:1.5rem;text-align:center;padding:1.5rem;z-index:1}
+#cover.soft{background:none;align-items:flex-start;font-size:1rem;color:#ffc14d;pointer-events:none}
+.tag{position:fixed;left:0;top:0;font:600 .95rem system-ui,sans-serif;color:var(--ink);background:var(--card);border-radius:.5rem;padding:.05rem .45rem;pointer-events:none;font-variant-numeric:tabular-nums}
+#full svg{width:1.4rem;height:1.4rem;display:block;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+@media(max-height:480px){#drv{display:grid;grid-template-columns:auto auto;gap:0 1rem;margin-top:.4rem}#speed{font-size:4.4rem}#deck button{padding:0 .7rem}#sig .arrow{width:3.6rem}}
+@media(orientation:portrait){#hud::before{opacity:.45}#deck button{padding:0 .8rem}#bar{left:50vw;bottom:calc(var(--low) + 5.4rem);max-width:28rem}#go{right:50vw;transform:translateX(50%)}#pane{top:calc(8.6rem + env(safe-area-inset-top))}#quick,html:not(.split) #quick{top:auto;bottom:calc(var(--low) + 12.6rem);max-height:45vh;width:20rem}#nav{max-width:calc(100vw - 14.5rem)}}
 </style></head><body>
 <canvas id="c"></canvas>
 <div id="pane" hidden><div id="map"></div><svg id="me" viewBox="-19 -19 38 38"><circle r="17" fill="#fff" stroke="#0003"/><path d="M0-11 8.5 9 0 4.5-8.5 9Z" fill="#2f7bf6"/></svg><div id="wait">等待 GPS</div><div id="zoom"><button id="in" aria-label="放大">＋</button><button id="out" aria-label="縮小">－</button></div></div>
-<div id="hud"><div id="speed">--</div><p><span id="unit">km/h</span>　<span id="set"></span></p><div id="notes"></div><div id="drv" hidden></div></div>
+<div id="quick" hidden></div>
+<div id="hud"><div id="speed">--</div><p><span id="unit">km/h</span>　<span id="set"></span></p><div id="where"><b></b><span></span></div><div id="notes"></div><div id="drv" hidden></div></div>
 <div id="nav" hidden><svg viewBox="0 0 48 48"><path/></svg><div><b></b><span></span><em hidden></em></div></div>
+<div id="sign" hidden><svg viewBox="0 0 48 48"><path/></svg></div>
 <div id="cover">連線中…</div><div id="alert" hidden></div>
-<div id="deck"><button id="back">原地圖</button><button id="top">俯視</button><button id="split" hidden>地圖</button><button id="dark">夜間</button><button id="style">車款</button><button id="full" aria-label="全螢幕"><svg viewBox="0 0 24 24"><path d="M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15"/></svg></button></div>
+
+
+<div id="bar"><div id="sig" hidden><button class="arrow" data-side="left" aria-label="左方向燈"><svg viewBox="0 0 24 24"><path d="M11 3 2 12l9 9v-5h11V8H11z"/></svg></button><button id="auto2"><b></b><small></small></button><button class="arrow" data-side="right" aria-label="右方向燈"><svg viewBox="0 0 24 24"><path d="M13 3l9 9-9 9v-5H2V8h11z"/></svg></button></div><div id="deck"><button id="top">俯視</button><button id="split" hidden>地圖</button><button id="gear" hidden>開關</button><button id="dark">夜間</button><button id="style">車款</button><button id="full" aria-label="全螢幕"><svg viewBox="0 0 24 24"><path d="M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15"/></svg></button></div></div>
+<a id="diag" hidden>行程診斷</a>
 <button id="go" hidden></button><div id="trip" hidden><b></b><span></span><div id="seg"><button>只顯示</button><button>減速</button><button>減速＋轉彎</button></div><button id="stop">結束導航</button></div>
 <div id="planner" hidden></div>
 <div id="model" hidden><button>用原本的車</button><button>選車款檔案</button><input type="file" hidden><p>別的車在畫面上的樣子，檔案存在 C4。</p><div id="credit"></div><button id="eye" hidden></button><p id="eyes" hidden></p><button id="peek" hidden>看它看到什麼</button><img id="seen" alt="" hidden><p id="key" hidden>黃：雷達的車。綠：機車。藍：人。白：汽車。橘：大車。</p></div>
 <script src="/three.js"></script>
 <script>
 "use strict";
-// The same feed as index.html, drawn another way. Forward from the front bumper and to the left are positive, as there.
+// Forward from the front bumper and to the left are positive. The road, its lines and the way ahead come from the offline map (road_map.py)
 const $=i=>document.getElementById(i),T=window.THREE,{sin,cos,min,max,abs,PI,hypot,floor}=Math;
 const clamp=(x,a,b)=>min(max(x,a),b),mix=(a,b,t)=>a+(b-a)*t,ease=t=>{t=clamp(t,0,1);return t*t*(3-2*t)};
 const AREA=400,GRID=1024;  // m around the middle of the map data, and the cells across it
 const LEN=4.6,MIDDLE=-2.34,BUMPER=1.52,EARTH=6378137,RAD=PI/180,N=40;
-const DAY={sky:0xf6f8fa,horizon:0xe3e8ec,land:0xe6eaed,kerb:0xf7f9fa,beam:0,road:0xaab3ba,line:0xffffff,edge:0x7f8993,car:0xaab1b8,lead:0x59636d,glass:0x3b434b,idle:0x8f99a3};
-const NIGHT={sky:0x07090c,horizon:0x1c242c,land:0x101418,kerb:0x46515b,beam:1,road:0x262c32,line:0xf2f6f9,edge:0x7b8791,car:0x747d86,lead:0xb4bdc5,glass:0x15191d,idle:0x6d7780};
-const hour=new Date().getHours(),opt={night:hour<6||hour>=18,top:false,split:true,span:500};
-try{const o=JSON.parse(localStorage.getItem("vision"));if(o){opt.top=!!o.top;opt.split=o.split!==false;opt.span=clamp(+o.span||500,120,3000)}}catch(e){}
-const keep=()=>{try{localStorage.setItem("vision",JSON.stringify({top:opt.top,split:opt.split,span:opt.span}))}catch(e){}};
+const DAY={sky:0x8fc3ee,horizon:0xdde9f1,land:0xdfe4e4,kerb:0xf7f9fa,beam:0,road:0xaab3ba,line:0xffffff,car:0xaab1b8,lead:0x59636d,glass:0x3b434b,idle:0x8f99a3};
+const NIGHT={sky:0x000000,horizon:0x040506,land:0x040506,kerb:0x15181b,beam:.35,road:0x0c0e10,line:0xaab1b8,car:0xb9bfc5,lead:0xe6eaed,glass:0x0d1013,idle:0x4d565e};
+const opt={mode:"auto",night:true,top:false,split:true,span:400,quick:innerWidth>innerHeight};
+try{const o=JSON.parse(localStorage.getItem("vision"));if(o){opt.top=!!o.top;opt.split=o.split!==false;if(["day","night"].includes(o.mode))opt.mode=o.mode;if("quick"in o)opt.quick=!!o.quick;opt.span=clamp(+o.span||500,120,3000)}}catch(e){}
+const keep=()=>{try{localStorage.setItem("vision",JSON.stringify({top:opt.top,split:opt.split,span:opt.span,mode:opt.mode,quick:opt.quick}))}catch(e){}};
 let state=null,received=0,token=null,trip=null,map=null,ready=false,note="",source;
 
 let gl=null;
-try{gl=new T.WebGLRenderer({canvas:$("c"),antialias:true})}catch(e){$("cover").textContent="這支手機畫不出 3D 畫面，請用原地圖。"}
-$("back").onclick=()=>{location.href="/"};
+try{gl=new T.WebGLRenderer({canvas:$("c"),antialias:true,stencil:true})}catch(e){$("cover").textContent="這支手機畫不出 3D 畫面。"}
 // A browser only allows it after a tap, and leaves it again on every change of page. An iPhone has it only for a page on its home screen
 {const d=document,e=d.documentElement,go=e.requestFullscreen||e.webkitRequestFullscreen,b=$("full"),is=()=>!!(d.fullscreenElement||d.webkitFullscreenElement);
 const show=()=>b.classList.toggle("on",is());for(const n of["fullscreenchange","webkitfullscreenchange"])d.addEventListener(n,show);
@@ -83,37 +103,38 @@ const scene=new T.Scene(),eye=new T.PerspectiveCamera(50,1,.5,600);eye.up.set(0,
 const mats={};
 // What lies on the ground. `world` turns a place beside the car into one on the map, so that the grain of the asphalt stays where it is.
 // At night our headlamps light the road, and our brake lamps the ground behind us
-const common={world:{value:new T.Matrix3()},horizon:{value:new T.Color()},land:{value:new T.Color()},reach:{value:new T.Vector2(45,105)},beam:{value:0},brake:{value:0},eyeAt:{value:new T.Vector3()},kerb:{value:new T.Color()},town:{value:null},shift:{value:new T.Vector2()},paved:{value:0}};
+const common={world:{value:new T.Matrix3()},horizon:{value:new T.Color()},land:{value:new T.Color()},reach:{value:new T.Vector2(45,105)},beam:{value:0},brake:{value:0},eyeAt:{value:new T.Vector3()},kerb:{value:new T.Color()},town:{value:null},shift:{value:new T.Vector2()},paved:{value:0},sun:{value:new T.Vector3(-.35,.45,.85).normalize()},glare:{value:0}};
 const flat=own=>{const m=new T.ShaderMaterial({depthTest:false,depthWrite:false,side:T.DoubleSide,uniforms:{...common,c:{value:new T.Color()}},
   vertexShader:"varying vec2 p;void main(){vec4 w=modelMatrix*vec4(position,1.);p=w.xy;gl_Position=projectionMatrix*viewMatrix*w;}",
-  fragmentShader:`precision highp float;varying vec2 p;uniform vec3 c,horizon,land,eyeAt;uniform mat3 world;uniform vec2 reach;uniform float beam,brake;
+  fragmentShader:`precision highp float;varying vec2 p;uniform vec3 c,horizon,land,eyeAt;uniform mat3 world;uniform vec2 reach;uniform float beam,brake,glare;uniform vec3 sun;
 float hash(vec2 q){vec3 h=fract(vec3(q.xyx)*.1031);h+=dot(h,h.yzx+33.33);return fract((h.x+h.y)*h.z);}
 float noise(vec2 q){vec2 i=floor(q),f=fract(q);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+1.),f.x),f.y);}
 vec3 far(vec3 o){float d=length(p-vec2(-2.,0.));vec3 back=mix(land,horizon,smoothstep(reach.x*.6,reach.y*1.6,d));return mix(o,back,smoothstep(reach.x,reach.y,d));}
 void main(){vec2 w=(world*vec3(p,1.)).xy;float d=distance(vec3(p,0.),eyeAt);${own}}`});m.color=m.uniforms.c.value;return m};
 const lit=`if(d<90.){float x=max(p.x,0.),s=1.3+.2*x,l=(p.y-.45)/s,r=(p.y+.45)/s,q=p.y/1.25;o+=vec3(1.,.95,.84)*beam*.17*smoothstep(0.,5.,p.x)*exp(-x/20.)*(exp(-l*l)+exp(-r*r));
 o+=vec3(1.,.1,.05)*brake*.26*(1.-smoothstep(-6.4,-4.4,p.x))*exp(min(p.x+5.2,0.)/1.9)*exp(-q*q);}`;
+const sunny=`if(glare>0.){vec3 v=normalize(vec3(p,0.)-eyeAt);v.z=-v.z;float g=max(dot(v,sun),0.);o=o*mix(vec3(1.),vec3(1.04,1.02,.98),glare)+vec3(1.,.9,.7)*glare*(pow(g,8.)*.05+pow(g,40.)*.22);}`;
 // All surfaces are one: `town` holds how far each place of the map lies inside its roads (fuse), and the band under our lane flows into that
 const surface=band=>{const m=flat(`vec2 at=(w-shift)/${AREA}.+.5,to=dFdy(at)*.25;float s=-4.;  // far away a pixel is many metres long: four places along it
 if(paved>.5&&at.x>0.&&at.y>0.&&at.x<1.&&at.y<1.)s=(texture2D(town,at-to*1.5).r+texture2D(town,at-to*.5).r+texture2D(town,at+to*.5).r+texture2D(town,at+to*1.5).r)*2.-4.;
 ${band?`{float mine=mix(-4.,4.6-7.6*abs(side),given),h=max(3.-abs(mine-s),0.)/3.;s=max(mine,s)+h*h*.75;}`:""}
 float e=clamp(fwidth(s),.015,3.),edge=smoothstep(-.2-e,-.2+e,s);if(edge<.004)discard;
-float g=(noise(w*17.)+noise(w*31.+7.)-1.)*(1.-smoothstep(9.,24.,d)),b=noise(w*vec2(.3))+.5*noise(w*1.1)-.75;vec3 o=c*(1.+g*.07+b*.07)*(.86+.14*smoothstep(0.,1.4,s));o=mix(kerb,o,smoothstep(-e,e,s));${lit}gl_FragColor=vec4(far(o),edge);`);
+float g=(noise(w*17.)+noise(w*31.+7.)-1.)*(1.-smoothstep(9.,24.,d)),b=noise(w*vec2(.3))+.5*noise(w*1.1)-.75;vec3 o=c*(1.+g*.07+b*.07)*(.86+.14*smoothstep(0.,1.4,s));o=mix(kerb,o,smoothstep(-e,e,s));${lit}${sunny}gl_FragColor=vec4(far(o),edge);`);
   m.blending=T.CustomBlending;m.extensions.derivatives=true;
   if(band){m.vertexShader="attribute float a,u;varying float given,side;"+m.vertexShader.replace("{","{given=a;side=u;");m.fragmentShader=m.fragmentShader.replace("varying vec2 p;","varying vec2 p;varying float given,side;")}
   m.fragmentShader=m.fragmentShader.replace("uniform float beam","uniform vec3 kerb;uniform sampler2D town;uniform vec2 shift;uniform float paved,beam");return m};
 mats.road=surface(true);const network=surface(false);network.uniforms.c=mats.road.uniforms.c;
-mats.land=flat(`vec3 o=land;${lit.replace(".17*",".06*")}gl_FragColor=vec4(mix(o,horizon,smoothstep(reach.x*.6,reach.y*1.6,length(p-vec2(-2.,0.)))),1.);`);
+mats.land=flat(`vec3 o=land;${lit.replace(".17*",".06*")}${sunny}gl_FragColor=vec4(mix(o,horizon,smoothstep(reach.x*.6,reach.y*1.6,length(p-vec2(-2.,0.)))),1.);`);
 {const m=new T.Mesh(new T.PlaneGeometry(1200,1200),mats.land);m.renderOrder=-20;m.frustumCulled=false;scene.add(m)}
 // The sky above the horizon, the lightest right over it
-const heaven=new T.ShaderMaterial({depthTest:false,depthWrite:false,uniforms:{low:common.horizon,high:{value:new T.Color()},line:{value:.5}},vertexShader:"varying float y;void main(){y=position.y;gl_Position=vec4(position.xy,0.,1.);}",
-  fragmentShader:"varying float y;uniform vec3 low,high;uniform float line;void main(){gl_FragColor=vec4(mix(low,high,smoothstep(0.,.55,y-line)),1.);}"});
+const heaven=new T.ShaderMaterial({depthTest:false,depthWrite:false,uniforms:{low:common.horizon,high:{value:new T.Color()},line:{value:.5},spot:{value:new T.Vector3()},glare:common.glare},vertexShader:"varying float y;varying vec2 q;void main(){q=position.xy;y=position.y;gl_Position=vec4(position.xy,0.,1.);}",
+  fragmentShader:"varying float y;varying vec2 q;uniform vec3 low,high,spot;uniform float line,glare;void main(){vec2 d=(q-spot.xy)*vec2(spot.z,1.);float r=length(d);vec3 o=mix(low,high,smoothstep(0.,.55,y-line));if(spot.z>0.)o+=vec3(1.,.88,.62)*glare*(exp(-r*2.6)*.35+smoothstep(.085,.06,r));gl_FragColor=vec4(o,1.);}"});
 {const m=new T.Mesh(new T.PlaneGeometry(2,2),heaven);m.renderOrder=-30;m.frustumCulled=false;scene.add(m)}
 // Paint and plastic of the simple vehicles, shaded like our own car
-const gloss=(colour,shine,glow=0)=>{const m=new T.ShaderMaterial({uniforms:{c:{value:new T.Color(colour)},haze:common.horizon,reach:common.reach,shine:{value:shine},glow:{value:glow}},
+const gloss=(colour,shine,glow=0)=>{const m=new T.ShaderMaterial({uniforms:{c:{value:new T.Color(colour)},haze:common.horizon,reach:common.reach,shine:{value:shine},glow:{value:glow},sun:common.sun,glare:common.glare},
   vertexShader:"varying vec3 N,V;void main(){vec4 w=modelMatrix*vec4(position,1.);N=mat3(modelMatrix)*normal;V=w.xyz-cameraPosition;gl_Position=projectionMatrix*viewMatrix*w;}",
-  fragmentShader:`varying vec3 N,V;uniform vec3 c,haze;uniform vec2 reach;uniform float shine,glow;void main(){vec3 v=normalize(V),n=normalize(N),L=normalize(vec3(-.35,.45,.85)),r=reflect(v,n);
-float rim=pow(1.-max(-dot(n,v),0.),3.);vec3 o=c*(.36+.27*(n.z*.5+.5)+.42*max(dot(n,L),0.))+vec3(.8,.88,1.)*smoothstep(-.1,.6,r.z)*shine*(.25+rim)+pow(max(dot(r,L),0.),40.)*shine*1.4;
+  fragmentShader:`varying vec3 N,V;uniform vec3 c,haze;uniform vec2 reach;uniform vec3 sun;uniform float shine,glow,glare;void main(){vec3 v=normalize(V),n=normalize(N),L=sun,r=reflect(v,n);
+float rim=pow(1.-max(-dot(n,v),0.),3.);vec3 o=c*(.36+.27*(n.z*.5+.5)+vec3(.42)*max(dot(n,L),0.)*(1.+glare*vec3(.45,.36,.2)))+vec3(.8,.88,1.)*smoothstep(-.1,.6,r.z)*shine*(.25+rim)+pow(max(dot(r,L),0.),40.)*shine*1.4;
 gl_FragColor=vec4(mix(mix(o,c,glow),haze,smoothstep(reach.x*1.2,reach.y*1.4,length(V))),1.);}`});m.color=m.uniforms.c.value;return m};
 mats.car=gloss(0,.22);mats.lead=gloss(0,.26);mats.glass=gloss(0,.5);
 const dull=gloss(0xe0352b,.1,.75),black=gloss(0x1b1f23,.08),cloth=gloss(0x3d4a58,.05),helmet=gloss(0xe9edf0,.5),amber=gloss(0xffa024,.08,.45);
@@ -158,7 +179,13 @@ const SHAPES={
     g.add(leg(1,1),leg(-1,-1),ball(0,0,1.12,.14,.2,.36,amber),ball(.02,.23,1.1,.065,.055,.31,amber),ball(-.02,-.23,1.1,.065,.055,.31,amber),ball(0,0,1.62,.12,.11,.14,helmet));
     g.paint=[];return[g,.6,.6,1.75,.7]}
 };
-function build(type){
+// The shadow that the sun throws: every part once more, pressed flat onto the ground away from the sun. The stencil keeps it even where parts overlap
+const shade=new T.ShaderMaterial({blending:T.CustomBlending,depthTest:false,depthWrite:false,side:T.DoubleSide,stencilWrite:true,stencilRef:1,stencilFunc:T.NotEqualStencilFunc,stencilZPass:T.ReplaceStencilOp,uniforms:{sun:common.sun,reach:common.reach},
+  vertexShader:"uniform vec3 sun;varying vec2 p;void main(){vec4 w=modelMatrix*vec4(position,1.);w.xy-=sun.xy/max(sun.z,.3)*max(w.z,0.);w.z=0.;p=w.xy;gl_Position=projectionMatrix*viewMatrix*w;}",
+  fragmentShader:"uniform vec2 reach;varying vec2 p;void main(){gl_FragColor=vec4(.05,.08,.14,.42*(1.-smoothstep(reach.x*.8,reach.y*.9,length(p))));}"});
+function cast(g){const all=[];g.traverse(m=>{if(m.isMesh&&m.renderOrder===0)all.push(m)});for(const m of all){const s=new T.Mesh(m.geometry,shade);s.renderOrder=-5.5;s.frustumCulled=false;m.add(s)}return g}
+const build=type=>cast(form(type));
+function form(type){
   const other=others[type]||type==="large"&&others.sedan;
   if(other){const g=new T.Group(),m=new T.Mesh(other.g,other.car);m.frustumCulled=false;g.add(shadow(other.l,other.w*.85),m);g.paint=[m];g.skin=other;g.userData={type,l:other.l};return g}
   const[g,l,w,,z]=(SHAPES[type]||SHAPES.sedan)(),u=g.userData={type,l,lights:[],blink:[]};g.add(shadow(l,w));
@@ -169,7 +196,7 @@ function build(type){
   return g;
 }
 // ---- Our own car: the model of the phone map, with its own shading ----
-const lamps=new T.Vector3(),ego=new T.Group();ego.add(shadow(4.7,1.9));scene.add(ego);
+const lamps=new T.Vector3(),ego=new T.Group(),hull=new T.Group();ego.add(shadow(4.7,1.9),hull);scene.add(ego);
 let shell=null;
 // A car file (ev6_car.txt): the geometry, and where its wheels are
 function unpack(data){
@@ -183,21 +210,21 @@ function unpack(data){
 }
 const skins=[];
 function skin(hub,paint,lamps,fixed){
-  const m=new T.ShaderMaterial({side:T.DoubleSide,uniforms:{hub:{value:hub},turn:{value:0},roll:{value:0},lamps:{value:lamps},dim:{value:1},paint:{value:new T.Color()},haze:{value:new T.Color()},reach:{value:new T.Vector2(55,150)}},
+  const m=new T.ShaderMaterial({side:T.DoubleSide,uniforms:{hub:{value:hub},turn:{value:0},roll:{value:0},lamps:{value:lamps},dim:{value:1},paint:{value:new T.Color()},haze:{value:new T.Color()},reach:{value:new T.Vector2(55,150)},sun:common.sun,glare:common.glare,street:{value:0}},
     vertexShader:`attribute vec2 wk;attribute vec3 tint;uniform vec3 hub[4];uniform float turn,roll;uniform vec3 paint;varying vec3 N,V,C;varying float K,Y;
 void main(){vec3 q=position,m=normal;
 if(wk.x>.5){vec3 h=wk.x<1.5?hub[0]:wk.x<2.5?hub[1]:wk.x<3.5?hub[2]:hub[3];float a=cos(roll),b=sin(roll);q-=h;q.xz=mat2(a,-b,b,a)*q.xz;m.xz=mat2(a,-b,b,a)*m.xz;
 if(wk.x<2.5){float e=cos(turn),f=sin(turn);q.xy=mat2(e,f,-f,e)*q.xy;m.xy=mat2(e,f,-f,e)*m.xy;}q+=h;}
 vec4 w=modelMatrix*vec4(q,1.);N=mat3(modelMatrix)*m;V=w.xyz-cameraPosition;K=wk.y;C=K<.5?paint:tint;Y=q.y;gl_Position=projectionMatrix*viewMatrix*w;}`,
-    fragmentShader:`varying vec3 N,V,C;varying float K,Y;uniform vec3 lamps,haze;uniform vec2 reach;uniform float dim;
+    fragmentShader:`varying vec3 N,V,C;varying float K,Y;uniform vec3 lamps,haze;uniform vec2 reach;uniform vec3 sun;uniform float dim,glare,street;
 void main(){float side=Y>.4?lamps.y:Y<-.4?lamps.z:0.,G=K>3.5&&side>.5?2.:lamps.x;vec3 v=normalize(V),n=normalize(N);if(dot(n,v)>0.)n=-n;
-vec3 L=normalize(vec3(-.35,.45,.85));float s=max(dot(n,L),0.),up=n.z*.5+.5,rim=pow(1.-max(-dot(n,v),0.),4.);
+vec3 L=sun;float s=max(dot(n,L),0.),up=n.z*.5+.5,rim=pow(1.-max(-dot(n,v),0.),4.);
 vec3 r=reflect(v,n);float sky=smoothstep(-.1,.6,r.z),shine=K<.5?.22:K<1.5?.03:K<2.5?.45:K<3.5?.4:.15;
-vec3 o=(C*(.34+.27*up+.42*s)+vec3(.8,.88,1.)*sky*shine*(.3+rim)+pow(max(dot(r,L),0.),40.)*shine*1.6)*dim;
+vec3 o=(C*(.34+.27*up+vec3(.42)*s*(1.+glare*vec3(.45,.36,.2))+street*vec3(.42,.33,.2)*max(n.z,0.))+vec3(.8,.88,1.)*sky*shine*(.3+rim)+pow(max(dot(r,L),0.),40.)*shine*1.6)*dim;
 if(G>1.5)o=vec3(1.,.6,.05);else if(K>4.5)o=G>.5?vec3(1.,.13,.08):o;else if(K>3.5)o=vec3(.95,.97,1.);gl_FragColor=vec4(mix(o,haze,smoothstep(reach.x,reach.y,length(V))),1.);}`});
   m.userData={paint,fixed};skins.push(m);return m;
 }
-function loadShell(data){const{g,hub}=unpack(data);shell=new T.Mesh(g,skin(hub,0xedf1f5,lamps,true));ego.add(shell)}
+function loadShell(data){const{g,hub}=unpack(data);shell=cast(new T.Mesh(g,skin(hub,0xedf1f5,lamps,true)));hull.add(shell)}
 // The driver's own models for the other vehicles, when there are any on the C4: one car, or several with who made them (server.py, check_cars)
 const others={};
 function loadOther(data){
@@ -210,7 +237,7 @@ function loadOther(data){
   }
   $("credit").replaceChildren(...models.filter(m=>m.name).map(m=>{const e=document.createElement("div"),b=document.createElement("b");b.textContent=m.name;e.append(b,document.createElement("br"),m.credit);return e}));
 }
-fetch("/car").then(r=>r.ok?r.arrayBuffer():Promise.reject()).then(loadShell).then(paint).catch(()=>{if(!shell)ego.add(build("sedan"))});
+fetch("/car").then(r=>r.ok?r.arrayBuffer():Promise.reject()).then(loadShell).then(paint).catch(()=>{if(!shell)hull.add(build("sedan"))});
 fetch("/othercar").then(r=>r.ok?r.arrayBuffer():null).then(d=>{if(!d)return;loadOther(d);for(const c of cars)scene.remove(c.mesh);for(const k in spare){for(const m of spare[k])scene.remove(m);spare[k]=[]}cars=[];paint();$("model").firstElementChild.hidden=false}).catch(()=>{});
 
 // ---- Bands on the ground: road, edges, our lane's lines, the path ----
@@ -219,36 +246,104 @@ function band(mat,order,n=N){
   for(let i=1;i<n;i++){const k=i*2;ix.push(k-2,k-1,k,k-1,k+1,k)}g.setIndex(ix);
   const m=new T.Mesh(g,mat);m.frustumCulled=false;m.renderOrder=order;m.visible=false;scene.add(m);return m;
 }
-// A painted line in the middle quarter of the band, with a faint glow around it
-const fading=()=>new T.ShaderMaterial({blending:T.CustomBlending,depthTest:false,depthWrite:false,side:T.DoubleSide,extensions:{derivatives:true},uniforms:{c:{value:new T.Color()},halo:{value:.2}},
-  vertexShader:"attribute float a,u;varying float f,s;void main(){f=a;s=u;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}",
-  fragmentShader:"uniform vec3 c;uniform float halo;varying float f,s;void main(){float x=abs(s),e=min(fwidth(s),.5);gl_FragColor=vec4(c,f*max(1.-smoothstep(.25-e*.5,.25+e,x),halo*pow(1.-x,2.)));}"});
-// The path while openpilot is on, as in index.html: all colours along it, evenly for the eye, flowing slowly away from us
+// The way ahead on the map while openpilot is on: all colours along it, evenly for the eye, flowing slowly away from us
 const rainbow=()=>new T.ShaderMaterial({blending:T.CustomBlending,depthTest:false,depthWrite:false,side:T.DoubleSide,uniforms:{c:{value:new T.Color()},t:{value:0},rainbow:{value:0}},
   vertexShader:"attribute float a,u,far;varying float f,h,s;void main(){f=a;s=u;h=log(1.+max(far,0.)/8.)*.75;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}",
   fragmentShader:`uniform vec3 c;uniform float t,rainbow;varying float f,h,s;
 vec3 hue(float x){vec3 k=mod(vec3(0.,8.,4.)+x*12.,12.);return .58-.399*max(min(min(k-3.,9.-k),1.),-1.);}
 void main(){gl_FragColor=vec4(rainbow>.5?hue(fract(h-t)):c,f*(1.-smoothstep(.72,1.,abs(s)))*(.82+.18*smoothstep(.2,.75,abs(s))));}`});
-// The feed is rounded, so two points of a short path can be the same
-const look=(curve,d)=>{const[x,y]=curve,n=x.length;if(d<=x[0])return y[0]+(d-x[0])*(y[1]-y[0])/(x[1]-x[0]||1);let i=1;while(i<n-1&&x[i]<d)i++;return y[i-1]+(y[i]-y[i-1])*clamp((d-x[i-1])/(x[i]-x[i-1]||1),0,1)};
 function lay(m,from,to,at,left,right,alpha){
   const{position:p,a}=m.geometry.attributes,n=p.count/2;
   for(let i=0;i<n;i++){const f=i/(n-1),d=mix(from,to,f),l=at(d),b=Math.atan2(at(d+.5)-l,.5),s=sin(b),c=cos(b);p.setXYZ(i*2,d-s*left,l+c*left,0);p.setXYZ(i*2+1,d-s*right,l+c*right,0);const v=alpha?alpha(f):1;a.setX(i*2,v);a.setX(i*2+1,v)}
   p.needsUpdate=a.needsUpdate=true;m.visible=true;
 }
-const ground=band(mats.road,-9),bed=(at,sure)=>lay(ground,-30,120,at,7.6,-7.6,f=>roads.visible?1-ease((f*150-30-sure)/25):1),edges=[0,1].map(()=>band(fading(),-7)),beside=[0,1].map(()=>band(fading(),-7)),rails=[0,1].map(()=>band(fading(),-6)),way=band(rainbow(),-5);
-way.geometry.setAttribute("far",new T.BufferAttribute(new Float32Array(N*2),1));
-const railNow=[null,null],railShow=[0,0],railEnd=[99,99],besideNow=[null,null],besideShow=[0,0],edgeNow=[null,null],edgeShow=[0,0];let pathNow=null;
+const ground=band(mats.road,-9),bed=()=>lay(ground,-30,120,()=>0,13.8,-13.8),way=band(rainbow(),-5);way.geometry.setAttribute("far",new T.BufferAttribute(new Float32Array(N*2),1));
+let pathNow=null,ends=0;
+// A strip along places that are PACE m apart. It may go around corners
+const PACE=3;
+function along(m,[x,y],from,to,half,alpha){
+  const{position:p,a,far}=m.geometry.attributes,n=p.count/2,last=x.length-1,at=(v,s)=>{const i=min(floor(s/PACE),last-1),f=s/PACE-i;return mix(v[i],v[i+1],f)};
+  for(let i=0;i<n;i++){const f=i/(n-1),d=mix(from,to,f),e=min(d+.5,last*PACE),b=max(e-1,0),u=at(x,e)-at(x,b),w=at(y,e)-at(y,b),l=hypot(u,w)||1,X=at(x,d),Y=at(y,d),v=alpha(f);
+    p.setXYZ(i*2,X-w/l*half,Y+u/l*half,0);p.setXYZ(i*2+1,X+w/l*half,Y-u/l*half,0);for(const j of[i*2,i*2+1]){a.setX(j,v);far.setX(j,d)}}
+  p.needsUpdate=a.needsUpdate=far.needsUpdate=true;m.visible=true;
+}
 const blind=[1,-1].map(y=>{const m=new T.Mesh(new T.PlaneGeometry(9,2.6),new T.MeshBasicMaterial({color:0xe23a34,blending:T.CustomBlending,opacity:0,depthTest:false,depthWrite:false}));m.position.set(-4.5,y*2.9,0);m.renderOrder=-6;scene.add(m);return m});
 
-// Ease a curve towards the newest one, point by point
-function follow(now,to,k){if(!now||now[0].length!==to[0].length)return to.map(v=>[...v]);for(const j of[0,1])for(let i=0;i<now[j].length;i++)now[j][i]=mix(now[j][i],to[j][i],k);return now}
-const even=curve=>{const a=curve[0][0],b=curve[0][curve[0].length-1],x=[],y=[];for(let i=0;i<24;i++){x.push(mix(a,b,i/23));y.push(look(curve,x[i]))}return[x,y]};
-const calm=curve=>{const[x,y]=even(curve);for(let n=0;n<4;n++){let was=y[0];for(let i=1;i<23;i++){const v=y[i];y[i]=(was+2*v+y[i+1])/4;was=v}}return[x,y]};  // without its corners
+// Ease the way towards the newest one, place by place
+function follow(now,to,k){if(!now)return to.map(v=>[...v]);return to.map((v,j)=>v.map((w,i)=>i<now[j].length?mix(now[j][i],w,k):w))}
 
 // ---- The roads of the offline map ----
 const roads=new T.Mesh(new T.PlaneGeometry(700,700),network);roads.frustumCulled=false;roads.renderOrder=-10;scene.add(roads);
 let roadsId=0,pose=null,townId=0;
+// The lines on the roads, in the frame of the map. k: 0 white dashes, 1 the line at the side, 2 double yellow, 3 yellow dashes
+const paintwork=new T.ShaderMaterial({blending:T.CustomBlending,depthTest:false,depthWrite:false,side:T.DoubleSide,extensions:{derivatives:true},uniforms:{white:{value:new T.Color()},yellow:{value:new T.Color()},reach:common.reach},
+  vertexShader:"attribute float u,s,k;varying float x,t,n;varying vec2 p;void main(){vec4 w=modelMatrix*vec4(position,1.);p=w.xy;x=u;t=s;n=k;gl_Position=projectionMatrix*viewMatrix*w;}",
+  fragmentShader:`precision highp float;varying float x,t,n;varying vec2 p;uniform vec3 white,yellow;uniform vec2 reach;
+void main(){bool two=n>1.5&&n<2.5;float d=two?abs(abs(x)-.14):abs(x),half_=two?.05:.055,e=max(fwidth(x),.004),a=clamp((half_+e*.5-d)/e,0.,1.)*min(1.,.35+half_*2./e);
+if(n<.5||n>2.5){float f=fract(t/10.)*10.,g=max(fwidth(t),.05);a*=clamp(f/g,0.,1.)*clamp((4.-f)/g,0.,1.);}
+gl_FragColor=vec4(n>1.5?yellow:white,a*(1.-smoothstep(reach.x*.8,reach.y*.85,length(p))));}`});
+const marks=new T.Mesh(new T.BufferGeometry(),paintwork);marks.frustumCulled=false;marks.renderOrder=-7;marks.matrixAutoUpdate=false;marks.visible=false;scene.add(marks);
+let nextMarks=null;
+function stroke(lines){
+  const p=[],u=[],s=[],k=[],ix=[];
+  for(const[kind,...v]of lines){
+    const n=v.length/2,wide=kind===2?.4:.3;let along=0;
+    for(let i=0;i<n;i++){
+      const a=max(i-1,0),b=min(i+1,n-1),x=v[b*2]-v[a*2],y=v[b*2+1]-v[a*2+1],l=hypot(x,y)||1,at=u.length;if(i)along+=hypot(v[i*2]-v[i*2-2],v[i*2+1]-v[i*2-1]);
+      for(const e of[wide,-wide]){p.push(v[i*2]-y/l*e,v[i*2+1]+x/l*e,0);u.push(e);s.push(along);k.push(kind)}
+      if(i)ix.push(at-2,at-1,at,at-1,at+1,at);
+    }
+  }
+  const g=new T.BufferGeometry();for(const[name,a,size]of[["position",p,3],["u",u,1],["s",s,1],["k",k,1]])g.setAttribute(name,new T.Float32BufferAttribute(a,size));g.setIndex(ix);return g;
+}
+// ---- Street lamps along the roads: poles, their heads, and the light on the ground, all in the frame of the map ----
+const street=new T.Group();street.matrixAutoUpdate=false;street.visible=false;scene.add(street);let posts=[];
+const HEAD=4.7,REACH=1.8,POOL=13;  // m: how high the lamp is, how far over the road, and how wide its light falls
+const near_=`float d=distance(w.xyz,cameraPosition);`;
+const pole=new T.ShaderMaterial({uniforms:{c:{value:new T.Color()},haze:common.horizon,reach:common.reach},
+  vertexShader:"varying vec3 w;void main(){w=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}",
+  fragmentShader:`varying vec3 w;uniform vec3 c,haze;uniform vec2 reach;void main(){${near_}if(d<17.)discard;gl_FragColor=vec4(mix(c,haze,smoothstep(reach.x*.8,reach.y*1.1,length(w.xy))),1.);}`});
+const pool=new T.ShaderMaterial({blending:T.CustomBlending,blendSrc:T.OneFactor,blendDst:T.OneFactor,depthTest:false,depthWrite:false,side:T.DoubleSide,uniforms:{reach:common.reach},
+  vertexShader:"attribute vec2 q;varying vec2 u;varying vec3 w;void main(){u=q;w=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}",
+  fragmentShader:"varying vec2 u;varying vec3 w;uniform vec2 reach;void main(){float r=min(length(u),1.),a=(1.-r)*(1.-r)*(1.+2.*r);gl_FragColor=vec4(vec3(1.,.74,.42)*.3*a*(1.-smoothstep(reach.x*.9,reach.y*1.1,length(w.xy))),1.);}"});
+const bulb=new T.ShaderMaterial({blending:T.CustomBlending,blendSrc:T.OneFactor,blendDst:T.OneFactor,depthWrite:false,uniforms:{tall:{value:700},reach:common.reach},
+  vertexShader:"uniform float tall;varying float far;void main(){vec4 v=modelViewMatrix*vec4(position,1.);far=length(v.xyz);gl_Position=projectionMatrix*v;gl_PointSize=clamp(tall*2.6/far,3.,90.);}",
+  fragmentShader:"varying float far;uniform vec2 reach;void main(){if(far<17.)discard;float r=length(gl_PointCoord-.5)*2.;gl_FragColor=vec4((vec3(1.,.8,.5)*pow(max(1.-r,0.),2.5)*.7+vec3(1.,.95,.8)*smoothstep(.24,.12,r))*(1.-smoothstep(reach.x*1.3,reach.y*1.5,far)),1.);}"});
+const poles=new T.Mesh(new T.BufferGeometry(),pole),pools=new T.Mesh(new T.BufferGeometry(),pool),glow=new T.Points(new T.BufferGeometry(),bulb);
+poles.renderOrder=-1;pools.renderOrder=-6.5;glow.renderOrder=20;const poleShade=new T.Mesh(poles.geometry,shade);poleShade.renderOrder=-5.5;for(const m of[poles,pools,glow,poleShade]){m.frustumCulled=false;street.add(m)}
+function light_up(list){
+  posts=list;const p=[],ix=[],q=[],u=[],qx=[],h=[];
+  // a bar from a to b, square, r thick
+  const bar=(a,b,r)=>{const d=b.map((v,i)=>v-a[i]),up=abs(d[2])>1?[1,0,0]:[0,0,1],l=hypot(...d),c=(m,n)=>[m[1]*n[2]-m[2]*n[1],m[2]*n[0]-m[0]*n[2],m[0]*n[1]-m[1]*n[0]],s=c(d,up).map(v=>v/l*r),t=c(d,s).map(v=>v/l),o=p.length/3;
+    for(const e of[a,b])for(const[i,j]of[[1,1],[-1,1],[-1,-1],[1,-1]])p.push(...e.map((v,k)=>v+s[k]*i+t[k]*j));
+    for(let i=0;i<4;i++){const j=(i+1)%4;ix.push(o+i,o+j,o+4+i,o+j,o+4+j,o+4+i)}ix.push(o+4,o+5,o+6,o+4,o+6,o+7)};
+  for(const[x,y,a,b]of list){
+    const X=x+a*REACH,Y=y+b*REACH,o=q.length/3;bar([x,y,0],[x,y,HEAD],.08);bar([x,y,HEAD],[X,Y,HEAD+.25],.05);bar([X-a*.35,Y-b*.35,HEAD+.2],[X+a*.35,Y+b*.35,HEAD+.27],.1);
+    for(const[i,j]of[[1,1],[-1,1],[-1,-1],[1,-1]]){q.push(X+a*.8+i*POOL,Y+b*.8+j*POOL,0);u.push(i,j)}qx.push(o,o+1,o+2,o,o+2,o+3);h.push(X,Y,HEAD+.1);
+  }
+  const fill=(m,sets,index)=>{const g=new T.BufferGeometry();for(const[n,v,s]of sets)g.setAttribute(n,new T.Float32BufferAttribute(v,s));if(index)g.setIndex(index);m.geometry.dispose();m.geometry=g;m.visible=m===poles||opt.night;if(!list.length)m.visible=false};
+  fill(poles,[["position",p,3]],ix);poleShade.geometry=poles.geometry;fill(pools,[["position",q,3],["q",u,2]],qx);fill(glow,[["position",h,3]]);
+}
+// 0 to 1: how much light of the lamps falls on our own roof
+function underLamps(){
+  if(!opt.night||!street.visible)return 0;const m=street.matrix.elements;let best=1e9;
+  for(const[x,y,a,b]of posts){const u=x+a*3,v=y+b*3,X=m[0]*u+m[4]*v+m[12]-MIDDLE,Y=m[1]*u+m[5]*v+m[13];best=min(best,X*X+Y*Y)}
+  return Math.exp(-best/55);
+}
+// ---- Where the sun really is, from the clock and the place. From the C4's place, or the middle of Taiwan ----
+function sunAt(time,lat,lon){
+  const d=time/864e5-10957.5,g=(357.529+.98560028*d)*RAD,l=(280.459+.98564736*d+1.915*sin(g)+.02*sin(2*g))*RAD,e=23.439*RAD,dec=Math.asin(sin(e)*sin(l)),ra=Math.atan2(cos(e)*sin(l),cos(l)),h=(280.46062+360.98564737*d+lon)*RAD-ra,f=lat*RAD;
+  return{high:Math.asin(sin(f)*sin(dec)+cos(f)*cos(dec)*cos(h)),to:Math.atan2(-sin(h),Math.tan(dec)*cos(f)-sin(f)*cos(h))};  // to: clockwise from north
+}
+let sunNow={high:.8,to:2.4};
+function daytime(){
+  sunNow=sunAt(Date.now(),...(geo?[geo[0],geo[1]]:[23.7,121]));const night=opt.mode==="auto"?sunNow.high<-.02:opt.mode==="night";
+  if(sunNow.high<-.02)sunNow={high:.8,to:2.4};  // day was chosen after dark
+  const now=new Date();$("where").lastChild.textContent=`${now.getMonth()+1} 月 ${now.getDate()} 日（${"日一二三四五六"[now.getDay()]}）${now.getHours()}:${String(now.getMinutes()).padStart(2,"0")}`;
+  if(night!==opt.night){opt.night=night;paint()}
+}
+function light({high,to}){const a=to-(pose?pose[2]:place?place[2]:0),h=max(high,.31);common.sun.value.set(cos(a)*cos(h),-sin(a)*cos(h),sin(h))}
+
 // How far each cell lies inside the roads, 0 to 255 for -4 to 4 m. The roads first grow by `r` cells and then shrink by as much, which leaves
 // straight edges where they are but rounds every corner between two roads and fills the wedges and slits. It takes a moment, so a worker does it
 function fuse(rgba,n,r,scale){
@@ -276,10 +371,11 @@ let mason=null;
 try{mason=new Worker(URL.createObjectURL(new Blob([fuse.toString()+";onmessage=e=>{const[id,...a]=e.data,o=fuse(...a);postMessage([id,o],[o.buffer])}"],{type:"text/javascript"})))}catch(e){}
 function laid([id,cells]){
   const old=common.town.value,t=new T.DataTexture(cells,GRID,GRID,T.LuminanceFormat);t.minFilter=t.magFilter=T.LinearFilter;t.generateMipmaps=false;t.unpackAlignment=1;t.needsUpdate=true;
-  common.town.value=t;if(old)old.dispose();townId=id;if(state&&state.pose&&state.pose[5]===id){roadsId=id;common.shift.value.set(0,0)}
+  common.town.value=t;if(old)old.dispose();townId=id;if(nextMarks&&nextMarks[0]===id){marks.geometry.dispose();marks.geometry=nextMarks[1];light_up(nextMarks[2]);nextMarks=null}if(state&&state.pose&&state.pose[5]===id){roadsId=id;common.shift.value.set(0,0)}
 }
 const slate=document.createElement("canvas");slate.width=slate.height=GRID;const pen=slate.getContext("2d",{willReadFrequently:true});
 function pave(data){
+  if(nextMarks)nextMarks[1].dispose();nextMarks=[data.id,stroke(data.marks||[]),data.lamps||[]];
   const k=GRID/AREA;pen.setTransform(1,0,0,1,0,0);pen.clearRect(0,0,GRID,GRID);pen.setTransform(k,0,0,k,GRID/2,GRID/2);
   // One side of a road, its bends rounded over at most 5 m
   const side=(e,first)=>{const n=e.length/2;(first?pen.moveTo:pen.lineTo).call(pen,e[0],e[1]);
@@ -328,6 +424,7 @@ function moveMap(k){
 }
 
 // ---- Messages ----
+const NOTES={"RADAR OFF":"雷達沒有資料","NO GPS":"等待 GPS，先不畫道路","MAP LOADING":"離線地圖載入中","MAP NO TILE":"這裡沒有離線地圖","MAP ERROR":"離線地圖壞了"};
 let cars=[];const spare={sedan:[],scooter:[],large:[],person:[]};
 function mesh(type){let m=spare[type].pop();if(!m){m=build(type);scene.add(m)}m.visible=true;return m}
 function drop(m){m.visible=false;spare[m.userData.type].push(m)}
@@ -348,18 +445,17 @@ function accept(m){
   for(const v of left)drop(v.mesh);cars=next;
   $("speed").textContent=m.live?m.speed:"--";$("unit").textContent=m.metric?"km/h":"mph";
   $("set").textContent=m.live&&m.set!=null?"設定 "+m.set:"";$("set").className=m.engaged?"on":"";
-  $("notes").replaceChildren(...m.notes.filter(n=>!token||!n.startsWith("MAP ")).map(n=>Object.assign(document.createElement("div"),{textContent:n})));
-  showDrv(m.live?m.drv:null);
+  $("notes").replaceChildren(...m.notes.map(n=>Object.assign(document.createElement("div"),{textContent:NOTES[n]||n})));
+  showDrv(m.live?m.drv:null);$("where").firstChild.textContent=m.road||"";
   const a=$("alert");a.hidden=!m.alert;if(m.alert)a.replaceChildren(m.alert[0],Object.assign(document.createElement("small"),{textContent:m.alert[1]}));
-  tour(m);guide(m);
+  tour(m);guide(m);showSignals(m);
 }
 // The ADAS unit's own LFA and HDA, only with the HDA test firmware in the red panda. The icons in the car's cluster are ours, not its
 function drvRows(d){
   const times=n=>n>14?"15 次以上":n+" 次";
   return[...(d.hands?[["注意",["請握方向盤","快握方向盤","HDA 自動關閉"][d.hands-1],0,1]]:[]),["DRV",d.cruise?"巡航開":"巡航關",d.cruise],["LFA",d.lfa?"亮了":"沒亮"+(d.presses?"，按了 "+times(d.presses):""),d.lfa],
-    ["HDA",(d.hda>1?"啟動":d.hda?"待命":"沒亮")+(d.count?"，亮過 "+d.count+" 次":""),d.hda],...(d.trial?[["地圖",(d.count?"停在第 ":"試第 ")+d.trial.join("/")+" 組",d.count]]:[]),["旁車",d.cars+" 台",d.cars],
-    ...("steer"in d?[["想打",d.steer==null?"不打":(d.steer>0?"左 ":d.steer<0?"右 ":"")+Math.abs(d.steer),0]]:[]),
-    ...("accel"in d?[["想加速",d.accel==null?"不控":(d.accel>0?"+":"")+d.accel.toFixed(1),0],["前車",d.lead==null?"沒看到":d.lead+" 公尺",0]]:[]),...(d.map?[]:[["假高速","沒在送",0]])];
+    ["HDA",(d.hda>1?"啟動":d.hda?"待命":"沒亮")+(d.count?"，亮過 "+d.count+" 次":""),d.hda],...(d.trial?[["地圖",(d.count?"停在第 ":"試第 ")+d.trial.join("/")+" 組",d.count]]:[]),
+    ...(d.map?[]:[["假高速","沒在送",0]])];
 }
 function showDrv(d){
   const box=$("drv");box.hidden=!d;if(!d)return;
@@ -371,7 +467,7 @@ const ARROWS={straight:"M24 42V8M13 19 24 8 35 19","slight left":"M30 42V26L14 1
   "sharp left":"M34 42V10L12 30M12 16V30H26","sharp right":"M14 42V10L36 30M36 16V30H22",uturn:"M34 42V18A10 10 0 0 0 14 18V34M5 25 14 34 23 25",round:"M24 44V34M24 34A11 11 0 1 1 35 23M29 17 35 23 41 17",arrive:"M24 42S38 27 38 18A14 14 0 0 0 10 18C10 27 24 42 24 42ZM24 18V18.1"};
 const far=m=>m<950?max(0,Math.round(m/10)*10)+" 公尺":(m/1000).toFixed(m<9950?1:0)+" 公里";
 const long=s=>{const m=max(1,Math.round(s/60));return m<60?m+" 分鐘":floor(m/60)+" 小時 "+m%60+" 分"};
-// The route: choosing one is done by index.html in a frame, so that there is one search and one planning
+// The route: choosing one is done by plan.html in a frame
 function tour(m){
   const n=trip&&m.nav,on=!!token&&m.live;$("go").hidden=!on;if(!on||!trip)$("trip").hidden=true;$("go").className=trip?"":"new";
   if(!trip){$("go").textContent="導航";return}
@@ -386,20 +482,52 @@ async function change(path,data){
 }
 $("go").onclick=()=>{
   $("model").hidden=true;if(trip){$("trip").hidden=!$("trip").hidden;return}
-  $("planner").replaceChildren(Object.assign(document.createElement("iframe"),{src:"/#plan",title:"選目的地"}));$("planner").hidden=false;source.close();
+  $("planner").replaceChildren(Object.assign(document.createElement("iframe"),{src:"/plan",title:"選目的地"}));$("planner").hidden=false;release();source.close();
 };
 window.planned=t=>{$("planner").replaceChildren();$("planner").hidden=true;trip=t;woke=performance.now();connect();config()};
 [...$("seg").children].forEach((b,i)=>{b.onclick=()=>change("/assist",{assist:i})});$("stop").onclick=()=>change("/stop",{});
-// As in index.html
+// The next turn, of our own route or of Google Maps on the phone. From NEAR m on it is large
+const NEAR=150;
 function guide(m){
-  const n=trip&&m.nav;$("nav").hidden=!n;if(!n)return;
-  const[d,type,side,words]=n,[b,s,em]=$("nav").lastElementChild.children,round=/roundabout|rotary/.test(type);
-  $("nav").querySelector("path").setAttribute("d",type==="arrive"?ARROWS.arrive:round?ARROWS.round:ARROWS[side]||ARROWS.straight);b.textContent=far(d);s.textContent=words;
+  const n=m.live&&m.nav;$("nav").hidden=!n;if(!n)return;
+  const[d,type,side,words]=n,[b,s,em]=$("nav").lastElementChild.children,round=/roundabout|rotary/.test(type),icon=type==="arrive"?ARROWS.arrive:round?ARROWS.round:ARROWS[side]||ARROWS.straight;
+  for(const i of["nav","sign"])$(i).querySelector("path").setAttribute("d",icon);b.textContent=far(d);s.textContent=words;$("nav").classList.toggle("near",d<NEAR&&icon!==ARROWS.straight);
   const hand=/left/.test(side)?"左":/right/.test(side)?"右":"",turns=["turn","end of road","continue"].includes(type)&&hand&&!/slight/.test(side);
-  const near=trip.assist>0&&type==="arrive"&&d<200&&d>-30;
-  em.hidden=!(trip.assist===2&&turns&&d<200||near);
+  const near=trip&&trip.assist>0&&type==="arrive"&&d<200&&d>-30;
+  em.hidden=!(trip&&trip.assist===2&&turns&&d<200||near);
   em.textContent=near?"要停請打右方向燈，自己靠邊":turns&&m.signal&&side.includes(m.signal)?`已自動打${hand}燈，請扶方向盤`:`要轉請打${hand}方向燈`;
 }
+async function post(path,data){const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});if(!r.ok)throw Error(r.status);return r.json()}
+// ---- Turn signals: who uses them, and two buttons that only make light ----
+const HANDS={left:"左",right:"右"},WHO={nav:"導航",phone:"手機",overtake:"超車",test:"測試"};
+const WAITS={off:"目前沒有打燈",failed:"燈有異常，已停用",op:"等 op 啟動",bus:"收不到車輛訊號",route:"沒有導航",none:"下個路口不用打燈",done:"這個路口由你打燈"};
+let press=null;
+function signalText({on,by,driver,auto:[why,hand,m]}){
+  if(on)return`${WHO[by]}：打${HANDS[on]}燈`;
+  if(driver)return driver==="both"?"雙黃燈":`燈桿：打${HANDS[driver]}燈`;
+  return why==="wait"?`${m>950?(m/1000).toFixed(1)+" 公里":m+" 公尺"}後打${HANDS[hand]}燈`:why==="route"&&trip&&!trip.assist?"只顯示，不自動打":WAITS[why]||"";
+}
+function showSignals(m){
+  const s=m.live&&token&&$("planner").hidden?m.signals:null,box=$("sig");box.hidden=!s;
+  if(!s)return;
+  const blink=Math.floor(performance.now()/380)%2;
+  for(const b of box.querySelectorAll(".arrow")){const mine=s.on===b.dataset.side,lit=s.lamps[b.dataset.side==="left"?0:1];b.className="arrow"+(mine?" on":"")+(lit&&(blink||!mine)?" lit":"")}
+  const[text,small]=$("auto2").children,on=s.auto[0]!=="off";text.textContent=signalText(s);small.textContent=on?"自動打燈：開":"自動打燈：關";small.className=on?"on":"";
+  // The car ended it: the stalk, a minute, or no light
+  if(press&&press.id&&s.on!==press.side&&performance.now()-press.since>2500)release();
+}
+function release(){if(press){clearInterval(press.timer);press=null}}
+async function pushSignal(hand){
+  const s=state&&state.signals,off=press?press.side===hand:!!s&&s.on===hand;release();
+  const mine=off?null:press={side:hand,since:performance.now(),id:0};
+  try{
+    const{id}=await post("/signal",{side:off?"":hand});if(!mine||press!==mine)return;
+    mine.id=id;mine.timer=setInterval(async()=>{try{if(!(await post("/signal",{repeat:id})).id&&press===mine)release()}catch(e){}},1000);
+  }catch(e){if(press===mine)release()}
+}
+for(const b of document.querySelectorAll("#sig .arrow"))b.onclick=()=>pushSignal(b.dataset.side);
+$("auto2").onclick=async()=>{const s=state&&state.signals;if(s)try{await post("/autosignal",{on:s.auto[0]==="off"})}catch(e){}};
+$("diag").href=`http://${location.hostname}:8100/hda`;
 // The kinds of the vehicles from the picture of the C4: an experiment, off until switched on here
 let recognise=null;
 function recognising(r){
@@ -419,7 +547,7 @@ $("eye").onclick=async()=>{
   catch(e){$("eyes").textContent="送不到 C4，請確認連線"}
 };
 let asked=0;
-async function config(){asked=performance.now();try{const c=await(await fetch("/config")).json();token=c.mapbox;trip=c.trip;recognising(c.recognise);drawRoute()}catch(e){}}
+async function config(){asked=performance.now();try{const c=await(await fetch("/config")).json();token=c.mapbox;trip=c.trip;recognising(c.recognise);settings(c.quick);drawRoute()}catch(e){}}
 // A connection that died without a word gives no error for minutes: dial again by ourselves. c4age: for the app, which then looks for a C4 at another address
 let dialed=0,dials=0,woke=0;
 window.c4age=()=>document.hidden||!$("planner").hidden?0:performance.now()-Math.max(received,woke);
@@ -434,19 +562,44 @@ function connect(){
   source.onerror=()=>{if(source.readyState===2)setTimeout(connect,2000)};
 }
 
+// ---- Settings that take effect at once. The rest is in sunnylink ----
+const QUICK=[["LongitudinalPersonality","跟車",[[0,"積極"],[1,"標準"],[2,"輕鬆"]]],["AutoLaneChangeTimer","打燈換車道",[[0,"輕推"],[1,"直接換"],[3,"等 1 秒"]]],["SpeedLimitMode","速限",[[0,"關"],[1,"顯示"],[2,"提醒"],[3,"照速限"]]],
+  ["Ev6RearGuard","後車接近先不換"],["Ev6CutIn","切入提早減速"],["Ev6OvertakeHint","提醒可超車"],["Ev6AutoOvertake","自動超車（測試）"]];
+let quick=null,sure=0,busy=0;
+function settings(q){
+  const box=$("quick");if(q&&!busy)quick=q;$("gear").hidden=!quick;box.hidden=!quick||!opt.quick;if(box.hidden)return;
+  const now=JSON.stringify([quick,sure>performance.now()]);if(box.dataset.now===now)return;box.dataset.now=now;
+  const make=(tag,cls,text="")=>Object.assign(document.createElement(tag),{className:cls,textContent:text});
+  box.replaceChildren(...QUICK.filter(([key])=>key in quick).map(([key,name,picks])=>{
+    const row=make("div",picks?"row":"");
+    if(picks){const line=make("div","pick");line.append(...picks.map(([value,word])=>Object.assign(make("button",quick[key]===value?"on":"",word),{onclick:()=>choose(key,value)})));row.append(make("span","",name),line);return row}
+    const risky=key==="Ev6AutoOvertake",ask=risky&&sure>performance.now(),b=make("button","flip"+(quick[key]?" on":""));b.append(make("b",ask?"sure":"",ask?"再按一次開啟，左後方要自己看":name),make("i",""));b.querySelector("b").style.fontWeight=ask?700:500;
+    b.disabled=risky&&!quick[key]&&!quick.Ev6OvertakeHint;b.onclick=()=>{if(risky&&!quick[key]&&!ask){sure=performance.now()+4000;settings();setTimeout(settings,4100);return}sure=0;choose(key,!quick[key])};row.append(b);return row}));
+}
+async function choose(key,value){
+  const before=quick;quick={...quick,[key]:value};busy++;settings();let after=before;
+  try{after=(await post("/set",{key,value})).quick}catch(e){}
+  busy--;settings(after);
+}
+
 // ---- Drawing ----
-const cam={yaw:0,pitch:17,dist:20,look:6},hand={yaw:0,pitch:0,zoom:1,at:-1e9},fingers=new Map();let nose=0,last=0;
+const TILT=20,cam={yaw:0,pitch:TILT,dist:24,look:8},hand={yaw:0,pitch:0,zoom:1,at:-1e9},fingers=new Map();let nose=0,last=0,lean=0,dip=0,swing=0;
 function draw(now){
   requestAnimationFrame(draw);if(now-last<30)return;  // 30 a second is enough and keeps the phone cooler
   const dt=min((now-last)/1000,.1),k=1-Math.exp(-dt/.12);last=now;
   load=mix(load,dt,.02);if(load>.055&&ratio>1){ratio=max(1,ratio*.75);load=.033;gl.setPixelRatio(ratio);resize()}  // too slow for this many pixels
   const stale=performance.now()-received>1500,on=state&&state.live&&!stale,cover=$("cover");cover.hidden=!!on;
-  if(performance.now()-asked>5000)config();
-  if(!on){const weak=!!state&&state.live&&stale&&performance.now()-received<4000;cover.classList.toggle("soft",weak);cover.textContent=weak?"訊號不穩…":!state||stale?"連線中斷，重新連線中…":"等待車輛啟動";$("alert").hidden=$("go").hidden=$("trip").hidden=true;if(!state||stale)$("nav").hidden=true;pathNow=railNow[0]=railNow[1]=place=pose=null;moveMap(k);return}
+  if(performance.now()-asked>5000){config();daytime()}
+  if(!on){const weak=!!state&&state.live&&stale&&performance.now()-received<4000;cover.classList.toggle("soft",weak);cover.textContent=weak?"訊號不穩…":!state||stale?"連線中斷，重新連線中…":"等待車輛啟動";$("alert").hidden=$("go").hidden=$("trip").hidden=$("sign").hidden=true;for(const t of tag)t.hidden=true;if(!state||stale)$("nav").hidden=true;pathNow=place=pose=null;showSignals({});$("diag").hidden=!state||stale;moveMap(k);return}
   place=glide(place,geo&&local(geo),dt,k);pose=glide(pose,state.pose,dt,k);
   const m=state,v=m.speed/(m.metric?3.6:2.237),blink=floor(now/380)%2;
-  nose=mix(nose,m.nose||0,k);ego.rotation.z=nose;ego.position.x=MIDDLE;
-  if(shell){const u=shell.material.uniforms;u.turn.value=nose*.8;u.roll.value=(u.roll.value+v*dt/.373)%(2*PI)}
+  // In a bend the car turns in, its front wheels more than itself, and it leans outwards. It dips when it brakes. All as strong as it really drives
+  nose=mix(nose,m.nose||0,k);const bend=Math.tan(m.nose||0)/2.9,push=clamp(v*v*bend,-5,5),slow_=1-Math.exp(-dt/.3);
+  lean=mix(lean,push*.016,slow_);dip=mix(dip,m.lamps[0]&&v>1?.022:0,slow_);
+  ego.position.x=MIDDLE;ego.rotation.z=nose*1.15;hull.rotation.x=lean;hull.rotation.y=dip;
+  swing=mix(swing,clamp(bend*9+(pathNow&&pathNow[1].length>4?Math.atan2(pathNow[1][4],max(pathNow[0][4],3))*.45:0),-.6,.6),1-Math.exp(-dt/.45));
+  if(!opt.night)light(sunNow);
+  if(shell){const u=shell.material.uniforms;u.street.value=underLamps();u.turn.value=clamp(nose*1.5,-.6,.6);u.roll.value=(u.roll.value+v*dt/.373)%(2*PI)}
   lamps.set(m.lamps[0]?1:0,m.lamps[1]&&blink?1:0,m.lamps[2]&&blink?1:0);
   roads.visible=!!pose&&!!common.town.value&&pose[5]===roadsId;
   common.paved.value=roads.visible?1:0;
@@ -454,31 +607,14 @@ function draw(now){
   let ox=0,oy=0;if(roads.visible){const a=turned=PI/2-pose[2];ox=-(pose[0]*cos(a)+pose[1]*sin(a))-BUMPER;oy=pose[0]*sin(a)-pose[1]*cos(a)+pose[4];gone=null}else{if(gone===null)gone=0;gone=(gone+v*dt)%4096;turned=0}
   {const a=cos(turned),b=sin(turned),x=gone===null?ox:-gone,y=gone===null?oy:0;common.world.value.set(a,-b,-(a*x-b*y),b,a,-(b*x+a*y),0,0,1)}
   common.brake.value=mix(common.brake.value,m.lamps[0]?1:0,k);
-  // The path; also where the road under our lane goes when the map has none
-  if(m.path&&m.path[0].length>1){
-    pathNow=follow(pathNow,even(m.path),k);const at=d=>d<0?pathNow[1][0]:look(pathNow,d),end=pathNow[0][23];
-    const u=way.material.uniforms,colour=way.geometry.attributes.far;u.c.value.set((opt.night?NIGHT:DAY).idle);u.rainbow.value=m.engaged?1:0;u.t.value=now/9000%1;
-    for(let i=0;i<N;i++){const d=mix(.4,max(end,.8),i/(N-1));colour.setX(i*2,d);colour.setX(i*2+1,d)}colour.needsUpdate=true;
-    lay(way,.4,max(end,.8),at,.92,-.92,f=>(m.engaged?.9:.4)*min(1,f*8+.25)*(1-ease((f-.45)/.55)));
-    bed(at,clamp(end,15,60));  // where the map has roads, only as far as the path is known
-  }else{way.visible=false;pathNow=null;bed(()=>0,15)}
-  // A curve that comes and goes softly
-  const soft=(b,now,show,i,l,ink,half,strength,clear=()=>1)=>{if(l)now[i]=follow(now[i],calm(l),k);show[i]=clamp(show[i]+(l?dt:-dt)*3,0,1);const c=now[i];if(!show[i])now[i]=null;
-    if(c&&show[i]){b.material.uniforms.c.value.copy(ink);lay(b,c[0][0],c[0][23],d=>look(c,d),half,-half,f=>strength*show[i]*min(1,f*8)*(1-ease((f-.55)/.45))*clear(mix(c[0][0],c[0][23],f),look(c,mix(c[0][0],c[0][23],f))))}else b.visible=false};
-  // The lines of our lane as the car's own camera sees them. Gone means it does not see them.
-  // Far away one of them can run off, mostly at a junction: from where the lane is no longer as wide as beside us, the line that bends more fades out
-  rails.forEach((r,i)=>{const l=m.camera&&m.camera.lines[i];if(l)railNow[i]=follow(railNow[i],l,k);railShow[i]=clamp(railShow[i]+(l?dt:-dt)*4,0,1);if(!l&&!railShow[i])railNow[i]=null});
-  const want=[99,99];if(railNow[0]&&railNow[1]){const y=(i,d)=>look(railNow[i],d),wide=y(0,3)-y(1,3);
-    for(let d=8;d<=60;d+=2)if(abs(y(0,d)-y(1,d)-wide)>.5){const bend=i=>abs(y(i,d)-y(i,0)-(y(i,0)-y(i,-4))/4*d);want[bend(0)>bend(1)?0:1]=d;break}}
-  const drawn=(i,d)=>railNow[i]?railShow[i]*(1-ease((d-railEnd[i]+12)/12)):0;
-  rails.forEach((r,i)=>{railEnd[i]=mix(railEnd[i],want[i],k*.4);const c=railNow[i];
-    if(c){const a=c[0][0],b=c[0].at(-1);r.material.uniforms.c.value.copy(railInk);lay(r,a,b,d=>look(c,d),.34,-.34,f=>drawn(i,mix(a,b,f))*min(1,f*6)*(1-ease((f-.6)/.4)))}else r.visible=false});
-  const sides=m.lines.filter(l=>l[0]===1).map(l=>l[1]),at8=c=>look(c,min(8,c[0].at(-1)));
-  edges.forEach((e,i)=>soft(e,edgeNow,edgeShow,i,sides.find(c=>(at8(c)>0)===!i),edgeInk,.36,.6,
-    (d,y)=>railNow[i]?mix(1,ease(((y-look(railNow[i],d))*(i?-1:1)-.4)/.9),drawn(i,d)):1));  // not through or right beside the line of our lane
-  // The far lines of the lanes beside us, which only openpilot's model sees
-  const outer=m.lines.filter(l=>l[0]===0).map(l=>l[1]),mine=i=>m.camera&&m.camera.lines[i]?at8(m.camera.lines[i]):i?-1.75:1.75;
-  beside.forEach((b,i)=>{const s=i?-1:1;soft(b,besideNow,besideShow,i,outer.find(c=>{const y=(at8(c)-mine(i))*s;return y>2.3&&y<5}),railInk,.3,.5)});
+  marks.visible=roads.visible;ground.visible=false;if(!roads.visible)bed();
+  if(marks.visible){const a=cos(turned),b=sin(turned),{x:u,y:w}=common.shift.value;marks.matrix.set(a,b,0,a*u+b*w+ox, -b,a,0,-b*u+a*w+oy, 0,0,1,0, 0,0,0,1);marks.matrixWorldNeedsUpdate=true;street.matrix.copy(marks.matrix);street.matrixWorldNeedsUpdate=true}street.visible=marks.visible;
+  // The way ahead, as the map has it
+  if(m.path&&m.path[0].length>1&&roads.visible){
+    pathNow=follow(pathNow,m.path,k);const end=(pathNow[0].length-1)*PACE,u=way.material.uniforms;ends=ends?mix(ends,end,k*.5):end;
+    u.c.value.set((opt.night?NIGHT:DAY).idle);u.rainbow.value=m.engaged?1:0;u.t.value=now/9000%1;
+    along(way,pathNow,.4,clamp(ends,3,end),.92,f=>(m.engaged?.92:.4)*min(1,f*8+.25)*(1-ease((f-.45)/.55)));
+  }else{way.visible=false;pathNow=null;ends=0}
   for(const c of cars){
     c.d+=(c.to[0]-c.d)*k*.8;c.lat+=(c.to[1]-c.lat)*k*.8;c.angle+=wrap(c.to[2]-c.angle)*k;
     const g=c.mesh,half=g.userData.l/2;g.position.set(c.d+(c.d<-LEN/2?LEN-half:half),c.lat,0);g.rotation.z=c.angle+(c.on?PI:0);for(const b of g.paint)b.material=(g.skin||mats)[c.kind==="lead"?"lead":"car"];
@@ -486,10 +622,10 @@ function draw(now){
   blind.forEach((b,i)=>{b.material.opacity=mix(b.material.opacity,m.blind[i]?.42:0,k)});
   if(now-hand.at>8000&&!fingers.size){hand.yaw=hand.pitch=0;hand.zoom=1}
   const e=1-Math.exp(-dt/.25),slow=mix(.82,1.12,ease(v/25));
-  cam.yaw=mix(cam.yaw,hand.yaw,e);cam.pitch=mix(cam.pitch,(opt.top?76:17)+hand.pitch,e);cam.dist=mix(cam.dist,(opt.top?44:20*slow)*hand.zoom,e);cam.look=mix(cam.look,opt.top?7:6,e);
+  cam.yaw=mix(cam.yaw,hand.yaw,e);cam.pitch=mix(cam.pitch,(opt.top?76:TILT)+hand.pitch,e);cam.dist=mix(cam.dist,(opt.top?44:24*slow)*hand.zoom,e);cam.look=mix(cam.look,opt.top?7:8,e);
   const tall=innerHeight>innerWidth,p=clamp(cam.pitch,8,86)*RAD,dist=cam.dist*(tall?1.12:.95),tx=MIDDLE+cam.look*(abs(cam.yaw)>.6?.3:1),back=dist*cos(p);
-  eye.position.set(tx-cos(cam.yaw)*back,-sin(cam.yaw)*back,dist*sin(p));eye.lookAt(tx,0,0);eye.updateMatrixWorld();
-  common.eyeAt.value.copy(eye.position);out.set(eye.position.x+cos(cam.yaw)*1e4,eye.position.y+sin(cam.yaw)*1e4,0).project(eye);heaven.uniforms.line.value=out.z<1?out.y:9;gl.render(scene,eye);tags();moveMap(e);
+  eye.position.set(tx-cos(cam.yaw+swing*.5)*back,-sin(cam.yaw+swing*.5)*back,dist*sin(p));eye.lookAt(tx,abs(cam.yaw)>.6?0:sin(swing)*5,0);eye.updateMatrixWorld();
+  common.eyeAt.value.copy(eye.position);{const f=eye.getWorldDirection(out),l=hypot(f.x,f.y)||1;out.set(eye.position.x+f.x/l*1e4,eye.position.y+f.y/l*1e4,0)}out.project(eye);heaven.uniforms.line.value=out.z<1?out.y:9;out.copy(common.sun.value).multiplyScalar(500).add(eye.position).project(eye);heaven.uniforms.spot.value.set(out.x,out.y,out.z<1?eye.aspect:0);gl.render(scene,eye);tags();moveMap(e);
 }
 // How fast the others drive, above their roofs
 const tag=[],spot=new T.Vector3();
@@ -504,25 +640,29 @@ function tags(){
     e.style.transform=`translate(${((spot.x+1)*w/2).toFixed(1)}px,${((1-spot.y)*h/2).toFixed(1)}px) translate(-50%,-100%)`;
   }
   for(;n<tag.length;n++)tag[n].hidden=true;
+  // The arrow over the junction where the way turns off
+  const nav=state.nav,at=nav&&pathNow?nav[0]/PACE:99,i=floor(at),sign=$("sign");let show=nav&&nav[0]>4&&i<pathNow?.[0].length-1&&$("nav").classList.contains("near");
+  if(show){const f=at-i;spot.set(mix(pathNow[0][i],pathNow[0][i+1],f),mix(pathNow[1][i],pathNow[1][i+1],f),3.4).project(eye);show=spot.z<1&&abs(spot.x)<.95&&spot.y>-.95&&spot.y<.75}
+  sign.hidden=!show;if(show)sign.style.transform=`translate(${((spot.x+1)*w/2).toFixed(1)}px,${((1-spot.y)*h/2).toFixed(1)}px) translate(-50%,-100%)`;
 }
-const railInk=new T.Color(),edgeInk=new T.Color(),out=new T.Vector3();let gone=0,turned=0;
+const out=new T.Vector3();let gone=0,turned=0;
 function paint(){
   const c=opt.night?NIGHT:DAY;document.documentElement.classList.toggle("night",opt.night);
-  for(const n in mats)mats[n].color.set(c[n]);railInk.set(c.line);edgeInk.set(c.edge);common.horizon.value.set(c.horizon);common.land.value.set(c.land);common.kerb.value.set(c.kerb);heaven.uniforms.high.value.set(c.sky);common.beam.value=c.beam;
-  common.reach.value.set(...(opt.top?[80,150]:[45,105]));for(const b of[...rails,...beside,...edges])b.material.uniforms.halo.value=opt.night?.24:.1;
+  common.glare.value=opt.night?0:1;shade.visible=!opt.night;glow.visible=pools.visible=opt.night&&posts.length>0;pole.uniforms.c.value.set(opt.night?0x2a2d31:0x8d969e);bulb.uniforms.tall.value=innerHeight*ratio;if(opt.night)common.sun.value.set(-.35,.45,.85).normalize();
+  for(const n in mats)mats[n].color.set(c[n]);paintwork.uniforms.white.value.set(c.line);paintwork.uniforms.yellow.value.set(opt.night?0xe8b33a:0xf0b429);common.horizon.value.set(c.horizon);common.land.value.set(c.land);common.kerb.value.set(c.kerb);heaven.uniforms.high.value.set(c.sky);common.beam.value=c.beam;
+  common.reach.value.set(...(opt.top?[80,150]:[45,105]));
   for(const{uniforms:u,userData:d}of skins){u.dim.value=opt.night?.86:1;u.paint.value.set(d.fixed?d.paint:c[d.paint]);u.haze.value.set(c.horizon);u.reach.value.set(55,150)}
-  $("top").className=opt.top?"on":"";$("split").className=opt.split?"on":"";$("dark").textContent=opt.night?"白天":"夜間";
+  $("top").className=opt.top?"on":"";$("split").className=opt.split?"on":"";$("gear").className=opt.quick?"on":"";$("dark").textContent={auto:"自動",day:"白天",night:"夜間"}[opt.mode];
   if(ready)map.setConfigProperty("basemap","lightPreset",opt.night?"night":"day");
 }
 function resize(){
-  const w=innerWidth,h=innerHeight,tall=h>w,pane=$("pane"),show=!!token&&opt.split,mw=show?Math.round(w*(tall?.46:.45)):0;pane.hidden=!show;$("split").hidden=!token;
-  const inset=tall?parseFloat(getComputedStyle($("nav")).top)||14:0,top=tall?inset+92:0;
-  Object.assign(pane.style,{width:mw-(tall?10:0)+"px",right:tall?"10px":0,top:top+"px",height:h-top-(tall?72+(parseFloat(getComputedStyle($("deck")).bottom)||12)-12:0)+"px"});if(map)map.resize();
-  gl.setSize(w,h,false);eye.aspect=w/h;eye.fov=tall?56:40;eye.updateProjectionMatrix();
-  // The middle of the picture lies in the middle of what the map leaves free
-  eye.setViewOffset(w,h,mw/2,tall?-h*.02:h>560?h*.05:h*.09,w,h);
+  const w=innerWidth,h=innerHeight,tall=h>w,show=!!token&&opt.split,root=document.documentElement,rem=16*clamp(min(h/720,w/(tall?560:1180)),tall?.8:.7,1.7);
+  $("pane").hidden=!show;$("split").hidden=!token;
+  for(const[k,v]of Object.entries({"--sw":w+"px","--sh":h+"px","--low":"env(safe-area-inset-bottom)","--col":(tall?12:21)+"rem","--maph":show?(tall?12:h/rem<40?11:14)+"rem":"0rem"}))root.style.setProperty(k,v);
+  root.style.fontSize=rem+"px";root.classList.toggle("split",show);root.classList.toggle("wide",!tall);if(map)map.resize();
+  gl.setSize(w,h,false);eye.aspect=w/h;eye.fov=h>w?56:40;eye.updateProjectionMatrix();eye.setViewOffset(w,h,0,h>w?h*.07:h>560?h*.05:h*.09,w,h);
 }
-$("top").onclick=()=>{opt.top=!opt.top;keep();paint()};$("split").onclick=()=>{opt.split=!opt.split;keep();resize();paint()};$("dark").onclick=()=>{opt.night=!opt.night;paint()};
+$("top").onclick=()=>{opt.top=!opt.top;keep();paint()};$("split").onclick=()=>{opt.split=!opt.split;keep();resize();paint()};$("gear").onclick=()=>{opt.quick=!opt.quick;keep();settings(quick);paint()};$("dark").onclick=()=>{opt.mode={auto:"day",day:"night",night:"auto"}[opt.mode];keep();daytime();paint()};
 $("in").onclick=()=>{opt.span=max(opt.span/1.5,120);keep()};$("out").onclick=()=>{opt.span=min(opt.span*1.5,3000);keep()};
 // Another model for the other cars
 $("model").firstElementChild.hidden=true;$("style").onclick=()=>{$("trip").hidden=true;$("model").hidden=!$("model").hidden};
@@ -536,10 +676,10 @@ async function send(body){
 const glass=$("c"),spread=()=>{const[a,b]=[...fingers.values()];return hypot(a[0]-b[0],a[1]-b[1])};
 glass.addEventListener("pointerdown",e=>{glass.setPointerCapture(e.pointerId);fingers.set(e.pointerId,[e.clientX,e.clientY])});
 glass.addEventListener("pointermove",e=>{const p=fingers.get(e.pointerId);if(!p)return;const was=fingers.size===2?spread():0,dx=e.clientX-p[0],dy=e.clientY-p[1];fingers.set(e.pointerId,[e.clientX,e.clientY]);
-  if(was)hand.zoom=clamp(hand.zoom*was/max(spread(),1),.45,3);else if(fingers.size===1){const base=opt.top?76:17;hand.yaw-=dx*.007;hand.pitch=clamp(hand.pitch+dy*.25,8-base,86-base)}hand.at=performance.now()});
+  if(was)hand.zoom=clamp(hand.zoom*was/max(spread(),1),.45,3);else if(fingers.size===1){const base=opt.top?76:TILT;hand.yaw-=dx*.007;hand.pitch=clamp(hand.pitch+dy*.25,8-base,86-base)}hand.at=performance.now()});
 for(const t of["pointerup","pointercancel"])glass.addEventListener(t,e=>{fingers.delete(e.pointerId);hand.at=performance.now()});
 addEventListener("resize",resize);
-document.addEventListener("visibilitychange",()=>{if(document.hidden)source.close();else if($("planner").hidden){woke=performance.now();connect()}});
-config().then(()=>{resize();paint();connect();if(token)openMap();requestAnimationFrame(draw)});
+document.addEventListener("visibilitychange",()=>{if(document.hidden){release();source.close()}else if($("planner").hidden){woke=performance.now();connect()}});
+config().then(()=>{resize();daytime();paint();connect();if(token)openMap();requestAnimationFrame(draw)});
 }
 </script></body></html>

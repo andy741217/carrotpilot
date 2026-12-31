@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""The tilted map as a web page for phones on the same network: http://<device ip>:8099
+"""The drive as a web page for phones on the same network: http://<device ip>:8099
 
-The phone does the drawing, the device sends geometry relative to the car.
+The road in 3D, and beside it the Mapbox map from above. The phone does the drawing, the device sends geometry relative to the car. The road comes
+from the offline map alone (road_map.py), nothing of it from the driving model.
 
-With a Mapbox public token in TOKEN_FILE the page draws the car on a Mapbox map instead of the offline one, which the phone loads over its own
-internet connection. Only then, and only for a page showing that map, the position is sent to the phone.
+With a Mapbox public token in TOKEN_FILE the page shows the Mapbox map, which the phone loads over its own internet connection. Only then, and only
+for a page showing that map, the position is sent to the phone.
 
 The page can also choose a route. It asks Mapbox for one itself, and this server writes it to NavDestination: the route
 and how much openpilot does with it. selfdrive/navigation/navd.py follows it. In the mode that also turns, the model turns where
 the driver, or openpilot by itself, uses the blinker.
 
-/tesla is another picture of the same drive, "視覺": the road in 3D at the left, the Mapbox map from above at the right. It takes the lines of our lane
-from the car's own camera (stock_camera.py), which is read only while a phone shows that page.
+The kinds of the other vehicles come from the car's own camera (stock_camera.py), which is read only while a phone shows the page.
 
 The two buttons for the turn signals only make light (selfdrive/car/nav_signal.py): openpilot does not see them as the driver's blinker.
 """
@@ -30,8 +30,11 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import numpy as np
+
 from openpilot.selfdrive.car.moving import STEER_TO_CURVE, ground_speed, turn_rate
 from openpilot.selfdrive.navigation import google_guide, offline_route
+from openpilot.system.mapweb.road_map import OwnRoad, markings, street_lamps
 from openpilot.system.mapweb.stock_camera import StockCamera
 from openpilot.system.mapweb.vehicle_types import Recogniser
 
@@ -39,15 +42,15 @@ PORT = 8099
 RATE = 20.0
 MAX_CLIENTS = 8
 SERVICES = ["carState", "modelV2", "radarTracks", "radarState", "gpsLocationSP", "selfdriveState", "navInstruction", "navRoute",
-            "customReservedRawData1", "customReservedRawData2"]
+            "customReservedRawData1", "customReservedRawData2", "liveMapDataSP"]
 WHEELBASE = 2.9
 MAX_NOSE = 0.35  # rad
 CARS = 8.9  # m that a car behind us is nearer than its rear bumper from our front bumper, see overtake_hint.py
 BRAKING = -0.7  # m/s^2: our brake lamps on the page, also when openpilot slows down
 SHOW_STATIONARY = False  # radar returns that never moved: guard rails, signs, parked cars
 RADAR_ERRORS = ("canError", "radarFault", "wrongConfig", "radarUnavailableTemporary")
-PAGE = Path(__file__).with_name("index.html")
-VISION_PAGE = Path(__file__).with_name("tesla.html")
+PAGE = Path(__file__).with_name("tesla.html")
+PLAN_PAGE = Path(__file__).with_name("plan.html")  # choosing a destination, in a frame of the other one
 THREE_FILE = Path(__file__).with_name("three.min.js")  # three.js r128, MIT license
 TOKEN_FILE = Path("/data/ev6_mapbox_token")
 PLACES_FILE = Path("/data/ev6_places.json")  # where the driver often goes, kept on the C4 for every phone
@@ -268,12 +271,12 @@ class Snapshot:
     self.drv = DrvStatus()
     self.recogniser = None  # what the picture of the C4 shows, see vehicle_types.py
     self.loader = tiles.RoadLoader(Path(map_root) / "offline", log)
-    self.placer = scene.RoadPlacer()
+    self.own = OwnRoad(tiles.LANE, scene.GPS_TO_BUMPER)
     self.filter = scene.VehicleFilter()
     self.headings = scene.Headings()
     self.camera_to_bumper = camera_to_bumper
     self.metric = metric
-    self.roads = None
+    self.roads, self.wider = None, {}
     self.roads_id = 0
     self.roads_json = b""
     self.geo_json = b""
@@ -282,9 +285,19 @@ class Snapshot:
     self.route_json = b""
     self.last = 0.0
 
-  def curve(self, line):
-    clipped = scene.clip_curve(line.x, line.y, self.camera_to_bumper, 100.0)
-    return None if clipped is None else [rounded(clipped[0], 1), rounded(clipped[1])]
+  def lane(self, model, now, speed):
+    """m from us to the middle of our lane, to the left: only to lay the map right, GPS is some metres wrong. The car's own camera goes first"""
+    try:
+      left, right = self.camera.lines(now, speed) if self.camera is not None else (None, None)
+    except Exception:  # what it says of the vehicles fails too then, and says so
+      left = right = None
+    if left and right:
+      sides = [float(np.interp(0.0, *line)) for line in (left, right)]
+    elif model is not None and len(model.laneLines) == 4 and min(list(model.laneLineProbs)[1:3], default=0.0) > 0.5 and len(model.laneLines[1].y):
+      sides = [-float(model.laneLines[i].y[0]) for i in (1, 2)]
+    else:
+      return None
+    return sum(sides) / 2 if 2.2 < sides[0] - sides[1] < 4.8 and sides[0] > -1.0 and sides[1] < 1.0 else None
 
   def recognise(self, kinds, now):
     """What the picture shows goes before what the car's own camera measures, which is silent by day"""
@@ -322,12 +335,14 @@ class Snapshot:
     def age(name):
       return now - sm.logMonoTime[name] / 1e9
 
-    out = {"notes": [], "metric": self.metric, "vehicles": [], "returns": [], "lines": [], "path": None, "pose": None, "blind": [0, 0]}
+    out = {"notes": [], "metric": self.metric, "vehicles": [], "returns": [], "path": None, "pose": None, "blind": [0, 0]}
     cs, model, radar = fresh("carState"), fresh("modelV2"), fresh("radarTracks")
     out["live"] = cs is not None
     if cs is None:
       return dumps(out)
 
+    here = fresh("liveMapDataSP")
+    out["road"] = str(here.roadName)[:40] if here is not None else ""
     out["nav"] = self.navigation(sm, fresh)
     own = fresh("customReservedRawData1")  # the side that openpilot signals by itself for the route
     out["signal"] = bytes(own).decode() if own and age("customReservedRawData1") < 1.0 else ""
@@ -360,15 +375,8 @@ class Snapshot:
       out["signals"] = json.loads(bytes(signals))
       out["lamps"][1:] = [a | b for a, b in zip(out["lamps"][1:], out["signals"]["lamps"], strict=True)]  # carState leaves out ours
 
-    lanes = path = None
-    if model is not None:
-      seen = [line for line, prob in zip(model.laneLines, model.laneLineProbs, strict=False) if prob >= 0.5 and len(line.x)]
-      near = scene.outer_lanes(seen)
-      lanes = near
-      edges = [edge for edge, std in zip(model.roadEdges, model.roadEdgeStds, strict=False) if std < 1.0]
-      out["lines"] = [[kind, curve] for kind, group in ((0, seen), (1, edges)) for curve in map(self.curve, group) if curve]
-      out["path"] = self.curve(model.position)
-      path = scene.clip_curve(model.position.x, model.position.y, self.camera_to_bumper, 100.0)
+    # the page draws none of it, it only tells which way the vehicles ahead of us point in a bend
+    path = None if model is None else scene.clip_curve(model.position.x, model.position.y, self.camera_to_bumper, 100.0)
 
     if radar is not None and any(getattr(radar.errors, key) for key in RADAR_ERRORS):
       radar = None
@@ -395,7 +403,7 @@ class Snapshot:
       try:
         self.recognise(self.camera.kinds, now)
         self.camera.echoes.own = cs.vEgo, turn
-        out["camera"] = {"lines": self.camera.lines(now, cs.vEgo), "scooters": self.camera.scooters(vehicles, now), "large": self.camera.large,
+        out["camera"] = {"scooters": self.camera.scooters(vehicles, now), "large": self.camera.large,
                          "people": self.camera.people(vehicles, now)}
         for i, shift in self.camera.shifts.items():
           out["vehicles"][i][0] = round(vehicles[i].d + shift, 1)
@@ -404,12 +412,21 @@ class Snapshot:
           self.log(f"mapweb camera: {e!r}")
         self.camera_failed = True
     out["returns"] = [rounded(r, 1) for r in returns] if SHOW_STATIONARY else []
+    beside = [lat for d, lat, _, oncoming, _ in out["vehicles"] if not oncoming and -25.0 < d < 40.0 and 2.2 < abs(lat) < 4.6]
+    self.roads_of(sm, out, fresh, age, now, dt, cs, model, beside)
+    for vehicle, (d, lat) in zip(out["vehicles"], self.own.place([v[:2] for v in out["vehicles"]], dt), strict=True):
+      vehicle[:2] = round(d, 1), round(lat, 2)
+    return dumps(out)
+
+  def roads_of(self, sm, out, fresh, age, now, dt, cs, model, beside):
+    """The roads of the map around us and our place on them"""
 
     gps = fresh("gpsLocationSP")
     pose = scene.road_pose(gps, age("gpsLocationSP")) if gps is not None else None
     if pose is None:
       out["notes"].append("NO GPS")
-      return dumps(out)
+      self.own.lost()
+      return
     speed = round(max(float(cs.vEgo), 0.0), 2)
 
     def geo(shift):
@@ -419,17 +436,23 @@ class Snapshot:
     roads = self.loader.roads
     if roads is None:
       out["notes"].append("MAP LOADING" if self.loader.status in ("WAIT", "OK") else f"MAP {self.loader.status}")
-      return dumps(out)
-    if roads is not self.roads:
-      self.roads = roads
+      self.own.lost()
+      return
+    way = self.own.update(roads, pose, dt, self.lane(model, now, cs.vEgo), beside)
+    if roads is not self.roads or self.own.wider != self.wider:
+      self.roads, self.wider = roads, dict(self.own.wider)
       self.roads_id += 1
-      self.roads_json = dumps({"id": self.roads_id, "roads": [[rounded(edge[a:b].ravel(), 1) for edge in (roads.left, roads.right)] for a, b in roads.spans]})
-    self.placer.place(roads, pose, dt, lanes)
+      edges = self.own.edges(roads)
+      self.roads_json = dumps({"id": self.roads_id, "roads": [[rounded(edge.ravel(), 1) for edge in both] for both in edges],
+                                "lamps": street_lamps(roads, edges),
+                                "marks": markings(roads, tiles.LANE)})
+    if self.route and out["nav"] is not None:
+      way = self.own.along(self.route, pose) or way
+    out["path"] = way
     degree = math.radians(1) * scene.EARTH
     out["pose"] = [round((pose[1] - roads.lon) * degree * math.cos(math.radians(roads.lat)), 2), round((pose[0] - roads.lat) * degree, 2),
-                   round(pose[2], 4), speed, round(self.placer.shift, 2), self.roads_id]
-    self.geo_json = geo(self.placer.shift)
-    return dumps(out)
+                   round(pose[2], 4), speed, round(self.own.shift, 2), self.roads_id]
+    self.geo_json = geo(self.own.shift)
 
 
 class Feed:
@@ -592,12 +615,44 @@ class PhoneSignal:
       return {"id": self.id}
 
 
+# Settings that the page may change, with the values it may set. Only those that take effect at once: the others stay in sunnylink
+QUICK = {"LongitudinalPersonality": (0, 1, 2), "AutoLaneChangeTimer": (0, 1, 3), "SpeedLimitMode": (0, 1, 2, 3),
+         "Ev6RearGuard": (False, True), "Ev6CutIn": (False, True), "Ev6OvertakeHint": (False, True), "Ev6AutoOvertake": (False, True)}
+
+
+class Quick:
+  def __init__(self, params):
+    self.params = params
+
+  def show(self) -> dict:
+    out = {}
+    for key, values in QUICK.items():
+      try:
+        out[key] = self.params.get_bool(key) if values[0] is False else int(self.params.get(key, return_default=True))
+      except Exception:  # params library from before the setting existed
+        continue
+    return out
+
+  def change(self, data) -> dict:
+    key, value = data["key"], data["value"]
+    if key not in QUICK or not any(value is v if isinstance(v, bool) else type(value) is int and value == v for v in QUICK[key]):
+      raise ValueError("setting")
+    if key == "Ev6AutoOvertake" and value and not self.params.get_bool("Ev6OvertakeHint"):
+      raise ValueError("needs the hint")
+    if isinstance(value, bool):
+      self.params.put_bool(key, value, block=True)
+    else:
+      self.params.put(key, value, block=True)
+    return self.show()
+
+
 class Trip:
   """The route that the phone chose, in NavDestination. Gone when the car is switched off."""
   def __init__(self, params):
     self.params = params
     self.places = Places()
     self.signal = PhoneSignal(params)
+    self.quick = Quick(params)
     self.router = offline_route.OfflineRouter()
 
   def show(self) -> dict | None:
@@ -640,6 +695,8 @@ class Trip:
         raise ValueError("on")
       self.params.put_bool("Ev6NavSignal", data["on"], block=True)
       return {"on": data["on"]}
+    elif path == "/set":
+      return {"quick": self.quick.change(data)}
     elif path == "/keep":
       return {"places": self.places.keep(data)}
     elif path == "/forget":
@@ -747,14 +804,15 @@ def make_handler(feed, trip, recogniser=None, guide=None):
     def do_GET(self):
       if not local_host(self.headers.get("Host")):
         self._reply(403, "text/plain")
-      elif self.path == "/":
+      elif self.path in ("/", "/tesla"):  # the second is where it was before it was the only one
         self._reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
-      elif self.path == "/tesla":
-        self._reply(200, "text/html; charset=utf-8", VISION_PAGE.read_bytes())
+      elif self.path == "/plan":
+        self._reply(200, "text/html; charset=utf-8", PLAN_PAGE.read_bytes())
       elif self.path == "/three.js":
         self._reply(200, "text/javascript; charset=utf-8", THREE_FILE.read_bytes())
       elif self.path == "/config":
-        self._reply(200, "application/json", dumps({"mapbox": mapbox_token(), "trip": trip.show(), "offline": trip.offline(), "places": trip.places.show(),
+        self._reply(200, "application/json", dumps({"mapbox": mapbox_token(), "trip": trip.show(), "offline": trip.offline(),
+                                                     "places": trip.places.show(), "quick": trip.quick.show(),
                                                      "recognise": recogniser and recogniser.show()}))
       elif self.path.split("?")[0] == "/look" and recogniser is not None:
         seen = recogniser.look()

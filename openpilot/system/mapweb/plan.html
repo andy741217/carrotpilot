@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="icon" href="data:,">
+<title>選目的地</title>
+<style>
+html,body{margin:0;height:100%;background:#0e1115;overflow:hidden;color:#fff;font-family:-apple-system,"Noto Sans TC",Roboto,sans-serif;-webkit-user-select:none;user-select:none}
+#sheet{position:fixed;left:0;right:0;bottom:0;max-width:560px;margin:auto;max-height:88%;overflow:auto;box-sizing:border-box;background:#12171d;border-radius:18px 18px 0 0;padding:16px calc(16px + env(safe-area-inset-right)) calc(16px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));box-shadow:0 -4px 24px #000a}
+#sheet h2{font-size:18px;margin:0 0 12px;display:flex;justify-content:space-between;align-items:center}
+#sheet button{font:inherit;color:inherit;-webkit-tap-highlight-color:transparent}
+#sheet .x{border:0;background:none;color:#96a0aa;font-size:16px;height:44px;padding:0 4px;margin:-12px 0}
+#find{width:100%;box-sizing:border-box;height:50px;font-size:17px;border-radius:12px;border:1px solid #3a424c;background:#0a0d11;color:#fff;padding:0 14px;-webkit-user-select:text;user-select:text}
+#credit{color:#6d7782;font-size:12px;margin:14px 2px 0}
+#say{color:#96a0aa;font-size:14px;line-height:1.5;margin:10px 2px}#say.bad{color:#ffb83c}
+.row{display:block;width:100%;text-align:left;border:0;border-bottom:1px solid #232a33;background:none;padding:12px 2px;min-height:52px}
+.row b{display:block;font-size:17px;font-weight:600}.row small{color:#96a0aa;font-size:14px}
+.often{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:12px 0 4px}
+.often button{height:54px;border:1px solid #3a424c;border-radius:12px;background:#1a2028;font-size:17px!important;font-weight:600;padding:0 6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.often .add{border-style:dashed;background:none;color:#96a0aa;font-weight:400}.often.edit button:not(.add){border-color:#ffb83c}
+.link{display:block;width:100%;height:44px;border:0;background:none;color:#7fb0ff!important;font-size:15px!important}.link.bad{color:#ff8a80!important}
+.start:disabled{opacity:.4}
+.pick{width:100%;height:50px;border:1px solid #3a424c;border-radius:12px;background:#1a2028;font-size:16px!important;margin-top:12px}
+.ways{display:flex;gap:8px;margin-bottom:14px}.ways button{flex:1;min-width:0;border:2px solid #3a424c;border-radius:12px;background:#0a0d11;padding:9px 6px;text-align:center}
+.ways button.on{border-color:#2f7bf6;background:#13284d}.ways b{display:block;font-size:19px}.ways small{display:block;color:#96a0aa;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.seg{display:flex;border:1px solid #3a424c;border-radius:12px;overflow:hidden}.seg button{flex:1;height:48px;border:0;background:#0a0d11;font-size:15px!important;color:#c8d0d8}.seg button.on{background:#2f7bf6;color:#fff;font-weight:700}
+.start{width:100%;height:54px;border:0;border-radius:14px;background:#2f7bf6;font-size:18px!important;font-weight:700;margin-top:4px}
+[hidden]{display:none!important}
+#map{position:fixed;inset:0}
+@media(orientation:landscape){
+#sheet{left:auto;top:0;width:min(50vw,420px);max-height:none;margin:0;border-radius:18px 0 0 18px;padding-left:16px}
+.ways{margin-bottom:10px}#sheet .seg button{height:44px}#say{margin:8px 2px}
+}
+</style></head><body><div id="map"></div><div id="sheet"></div>
+<script>
+"use strict";
+// Choosing a destination, in a frame of tesla.html. It finds the way with Mapbox or asks the device for one, the device follows it
+if(parent===window)location.replace("/");
+const $=id=>document.getElementById(id),VERSION="v3.37.1",STYLE="mapbox://styles/mapbox/standard",RAD=Math.PI/180;
+let map=null,geo=null,TOKEN=null,trip=null,plan=null,typing=0,mode=0;
+const NOTHING={type:"FeatureCollection",features:[]},API="https://api.mapbox.com/",MODES=["只顯示","減速","減速＋轉彎"];
+const EXPLAIN=["只在手機顯示路線，車子照平常開。","轉彎、圓環和目的地前會先慢下來。到了要停，請打右方向燈並自己靠邊。踩油門可以蓋過。","會先慢下來。你打了同方向的方向燈才會請它轉；打開「自動打方向燈」後，不用你打燈也會自己轉。請手扶方向盤，注意對向車、機車和行人。到目的地要停，請打右方向燈並自己靠邊。"];
+const far=m=>m<950?Math.max(0,Math.round(m/10)*10)+" 公尺":(m/1000).toFixed(m<9950?1:0)+" 公里";
+const long=s=>{const m=Math.max(1,Math.round(s/60));return m<60?m+" 分鐘":Math.floor(m/60)+" 小時 "+m%60+" 分"};
+const el=(tag,values={},...kids)=>{const e=Object.assign(document.createElement(tag),values);e.append(...kids);return e};
+async function post(path,data){
+  const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});
+  if(!r.ok)throw Error(r.status);return r.json();
+}
+try{mode=+localStorage.getItem("mode")||0;if(!MODES[mode])mode=0}catch(e){}
+const add=(tag,values)=>new Promise((ok,bad)=>{const e=Object.assign(document.createElement(tag),values);e.onload=ok;e.onerror=bad;document.head.append(e)});
+async function openMapbox(token){
+  try{
+    const base="https://api.mapbox.com/mapbox-gl-js/"+VERSION+"/mapbox-gl.";
+    await Promise.all([add("link",{rel:"stylesheet",href:base+"css"}),add("script",{src:base+"js"})]);
+    mapboxgl.accessToken=token;
+    const hour=new Date().getHours(),light=hour<6||hour>=18?"night":"day";
+    map=new mapboxgl.Map({container:"map",style:STYLE,config:{basemap:{lightPreset:light,showPointOfInterestLabels:false,showTransitLabels:false}},
+      language:"zh-Hant",maxPitch:85,center:[121,23.7],zoom:16,pitch:55,fadeDuration:0});
+  }catch(e){say("Mapbox 載入失敗，請確認手機網路後重新整理",true);return}
+  map.on("style.load",()=>{
+    map.addSource("plan",{type:"geojson",data:NOTHING});
+    const wide=["interpolate",["linear"],["zoom"],8,5,16,10];
+    for(const[id,on,color]of[["other",false,"#7d8ea6"],["chosen",true,"#2f7bf6"]])map.addLayer({id,type:"line",source:"plan",slot:"top",filter:["==",["get","on"],on],
+      layout:{"line-join":"round","line-cap":"round"},paint:{"line-width":wide,"line-color":color,"line-emissive-strength":1}});
+    map.addLayer({id:"goal",type:"circle",source:"plan",slot:"top",filter:["==",["geometry-type"],"Point"],
+      paint:{"circle-radius":["case",["get","car"],7,10],"circle-color":["case",["get","car"],"#46d670","#e23a34"],"circle-stroke-color":"#fff","circle-stroke-width":3,"circle-emissive-strength":1}});
+    map.addSource("traffic",{type:"vector",url:"mapbox://mapbox.mapbox-traffic-v1"});
+    map.addLayer({id:"traffic",type:"line",source:"traffic","source-layer":"traffic",slot:"middle",layout:{"line-join":"round","line-cap":"round"},
+      filter:["match",["get","congestion"],["moderate","heavy","severe"],true,false],
+      paint:{"line-width":["interpolate",["linear"],["zoom"],14,3,19,9],"line-opacity":.75,"line-emissive-strength":1,"line-offset":["interpolate",["linear"],["zoom"],14,1,19,5],
+        "line-color":["match",["get","congestion"],"moderate","#ffb83c","heavy","#f0643c","#c8281e"]}});
+    showPlan();
+  });
+  map.on("error",e=>{
+    const code=e.error&&e.error.status;
+    if(code===401||code===403)say("Mapbox 金鑰無效",true);
+    else if(code===undefined&&/fetch|load|network/i.test(e.error&&e.error.message||""))say("手機沒有網路，地圖不更新",true);
+  });
+  map.on("click",e=>{if(plan&&plan.mark)plan.mark(e.lngLat.lng,e.lngLat.lat);if(plan&&plan.picking)choosePlace("地圖上的點",e.lngLat.lng,e.lngLat.lat,true)});
+}
+function say(words,bad){const s=$("say");if(s){s.textContent=words;s.className=bad?"bad":""}}
+const closePlan=()=>parent.planned(trip);
+function head(title,back){return el("h2",{},title,el("button",{className:"x",textContent:back?"返回":"關閉",onclick:back||closePlan}))}
+let places=[];
+function saved(){try{return JSON.parse(localStorage.getItem("places"))||[]}catch(e){return[]}}
+function openPlan(){
+  plan={};
+  const find=el("input",{id:"find",type:"search",placeholder:"地址，或貼上 Google 地圖座標、連結",autocomplete:"off",enterKeyHint:"search"}),list=el("div");
+  const near=(a,b)=>Math.hypot(a.lon-b.lon,a.lat-b.lat)<1e-4;
+  const recent=()=>list.replaceChildren(often(),...saved().filter(p=>!places.some(o=>near(o,p))).slice(0,4).map(p=>el("button",{className:"row",onclick:()=>choosePlace(p.name,p.lon,p.lat)},el("b",{textContent:p.name}),el("small",{textContent:`${p.lat.toFixed(5)}, ${p.lon.toFixed(5)}`}))));
+  find.oninput=()=>{clearTimeout(typing);const q=find.value.trim();if(!q){recent();say("");return}typing=setTimeout(()=>search(q,list),450)};
+  $("sheet").replaceChildren(head("要去哪裡？"),find,el("div",{id:"say"}),list,el("button",{className:"pick",textContent:"在地圖上選",onclick:pickOnMap}),
+    el("div",{id:"credit",textContent:"3D 車：2022 Kia EV6，作者 tonielpro520（Sketchfab，CC BY 4.0），已簡化"}));
+  recent();showPlan();lookAt([here()]);
+}
+// Where the driver often goes: one touch shows the ways there
+function often(edit){
+  const box=el("div",{className:"often"+(edit?" edit":"")},...places.map(p=>el("button",{textContent:p.name,onclick:()=>edit?keepPlace(p.name,p,p.name):choosePlace(p.name,p.lon,p.lat)})));
+  if(!edit)box.append(el("button",{className:"add",textContent:"＋ 常去",onclick:()=>keepPlace("")}));
+  if(!places.length)return box;
+  return el("div",{},box,el("button",{className:"link",textContent:edit?"完成":"修改常去地點",onclick:e=>e.target.parentNode.replaceWith(often(!edit))}));
+}
+// `spot` is the driver's own. Mapbox lets nobody keep what its search finds: there (`look`) the driver marks the place
+function keepPlace(name,spot,was,look){
+  const mine=plan={},input=el("input",{id:"find",type:"text",maxLength:20,placeholder:"名稱，例如：家、公司",value:name,autocomplete:"off"});
+  const save=el("button",{className:"start",textContent:"儲存",onclick:async()=>{
+    try{places=(await post("/keep",{name:input.value.trim(),lon:mine.lon,lat:mine.lat,...(was?{was}:{})})).places;openPlan()}
+    catch(e){say(places.length>=12&&!was?"最多 12 個，請先刪除一個。":"存不到 C4，請確認連線。",true)}}});
+  const ready=()=>save.disabled=!(input.value.trim()&&mine.lon!==undefined);input.oninput=ready;
+  mine.mark=(lon,lat)=>{mine.lon=lon;mine.lat=lat;say("位置選好了。要換就再點一次地圖。");ready();showPlan()};
+  $("sheet").replaceChildren(head(was?"修改常去地點":"加入常去地點",openPlan),input,el("div",{id:"say",textContent:look?"請在紅點上點一下，確認位置。":"在地圖上點一下位置，或用車子現在的位置。"}),
+    el("button",{className:"pick",textContent:"用車子現在的位置",onclick:()=>{const h=here();if(h){mine.mark(...h);lookAt([h])}else say("還沒有 GPS 位置，請在地圖上點。",true)}}),
+    el("div",{style:"height:10px"}),save);
+  if(was)$("sheet").append(el("button",{className:"link bad",textContent:"刪除這個地點",onclick:async()=>{try{places=(await post("/forget",{name:was})).places;openPlan()}catch(e){say("存不到 C4，請確認連線。",true)}}}));
+  if(spot)mine.mark(spot.lon,spot.lat);else if(look)mine.hint=[look.lon,look.lat];
+  ready();showPlan();const at=spot||look;lookAt([at?[at.lon,at.lat]:here()]);
+}
+// "25.0330, 121.5654", or a Google Maps address: the place itself (!3d!4d) before the middle of the screen (@)
+function coordinates(q){
+  for(const r of[/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/,/[?&](?:q|query|destination|ll)=(-?\d+\.\d+)(?:,|%2C)\+?(-?\d+\.\d+)/i,/\/(?:search|dir\/[^/]*|place)\/(-?\d+\.\d+),\+?(-?\d+\.\d+)/,/@(-?\d+\.\d+),(-?\d+\.\d+)/,/^\(?(-?\d+\.\d+)[,，\s]+(-?\d+\.\d+)\)?$/]){
+    const m=q.match(r);if(m&&Math.abs(m[1])<=90&&Math.abs(m[2])<=180)return[+m[2],+m[1]];
+  }
+  return null;
+}
+async function search(q,list){
+  const mine=plan,link=q.match(/https:\/\/\S+/);
+  list.replaceChildren();
+  try{
+    let spot=coordinates(q),name="貼上的位置";
+    if(!spot&&link){
+      say("讀取連結中…");const url=(await post("/link",{url:link[0]})).url;spot=coordinates(url);
+      const m=url.match(/\/place\/([^/@]+)/);if(m&&!/^-?\d/.test(m[1]))name=decodeURIComponent(m[1].replace(/\+/g," ")).slice(0,60);
+      if(!spot){say("這個連結裡沒有座標。請在 Google 地圖長按地點，複製上面的座標貼過來。",true);return}
+    }
+    if(plan!==mine)return;
+    if(spot){say("");choosePlace(name,...spot,true);return}
+    if(q.length<2)return;
+    say("搜尋中…");const near=here();
+    const r=await fetch(API+"search/geocode/v6/forward?"+new URLSearchParams({q,country:"tw",language:"zh-Hant",limit:6,access_token:TOKEN,...(near?{proximity:near.join()}:{})}));
+    if(!r.ok)throw Error(r.status);
+    const found=(await r.json()).features;
+    if(plan!==mine||$("find").value.trim()!==q)return;
+    say(found.length?"":"找不到這個地址。店名和地標請從 Google 地圖複製座標貼過來，或在地圖上選。",!found.length);
+    list.replaceChildren(...found.map(f=>el("button",{className:"row",onclick:()=>choosePlace(f.properties.name,...f.geometry.coordinates)},el("b",{textContent:f.properties.name}),el("small",{textContent:f.properties.place_formatted||""}))));
+  }catch(e){if(plan===mine)say("連不上網路，請再試一次。",true)}
+}
+function here(){return geo?[geo[1],geo[0]]:null}
+function pickOnMap(){
+  plan.picking=true;$("sheet").replaceChildren(head("點一下目的地",openPlan),el("div",{id:"say",textContent:"可以拖動和縮放地圖。"}));
+}
+async function choosePlace(name,lon,lat,keep){
+  const from=here(),mine=plan={name,lon,lat,keep};
+  $("sheet").replaceChildren(head(name,openPlan),el("div",{id:"say",textContent:"規劃路線中…"}));showPlan();lookAt([from,[lon,lat]]);
+  if(!from){say("還沒有 GPS 位置，等車子定位後再試。",true);return}
+  try{
+    const heading=Math.round((geo[2]/RAD%360+360)%360);
+    const q=new URLSearchParams({geometries:"geojson",overview:"full",steps:"true",banner_instructions:"true",alternatives:"true",language:"zh-TW",access_token:TOKEN,...(geo[3]>2?{bearings:heading+",90;"}:{})});
+    // The device's own map goes first where the driver has switched it on
+    let answer=null,ok=true;
+    try{if((await(await fetch("/config")).json()).offline)answer=await post("/plan",{from,to:[lon,lat],heading:geo[3]>2?heading%360:null})}catch(e){}
+    if(plan!==mine)return;
+    if(answer&&answer.routes.length)plan.offline=true;
+    else{const r=await fetch(API+`directions/v5/mapbox/driving-traffic/${from.join()};${lon},${lat}?`+q);ok=r.ok;answer=await r.json();if(plan!==mine)return}
+    if(!ok||!answer.routes||!answer.routes.length){say("找不到開得到的路線。",true);return}
+    plan.routes=answer.routes.slice(0,3);plan.on=0;showRoutes();
+  }catch(e){if(plan===mine)say("連不上網路，請再試一次。",true)}
+}
+function showRoutes(){
+  const{routes,on,name}=plan,start=el("button",{className:"start",textContent:"開始導航",onclick:begin});
+  const ways=el("div",{className:"ways"},...routes.map((r,i)=>el("button",{className:i===on?"on":"",onclick:()=>{plan.on=i;showRoutes()}},el("b",{textContent:long(r.duration)}),el("small",{textContent:far(r.distance)}),el("small",{textContent:r.legs[0].summary||""}))));
+  const seg=el("div",{className:"seg"},...MODES.map((m,i)=>el("button",{className:i===mode?"on":"",textContent:m,onclick:()=>{mode=i;try{localStorage.setItem("mode",i)}catch(e){}showRoutes()}})));
+  $("sheet").replaceChildren(head(name,openPlan),ways,seg,el("div",{id:"say",textContent:(plan.offline?"離線路線，沒有塞車資訊。© OpenStreetMap　":"")+EXPLAIN[mode]}),start);
+  const{lon,lat,keep}=plan,own=places.some(p=>p.name===name&&p.lon===lon&&p.lat===lat);
+  if(!own)$("sheet").append(el("button",{className:"link",textContent:"☆ 加入常去地點",onclick:()=>keepPlace(name==="地圖上的點"||name==="貼上的位置"?"":name.slice(0,20),keep&&{lon,lat},"",{lon,lat})}));
+  showPlan();lookAt(routes.flatMap(r=>r.geometry.coordinates));
+}
+async function begin(){
+  const{routes,on,name,lon,lat,keep}=plan,steps=routes[on].legs[0].steps.map(s=>({distance:s.distance,duration:s.duration,geometry:{coordinates:s.geometry.coordinates},bannerInstructions:s.bannerInstructions||[],maneuver:{type:s.maneuver.type,modifier:s.maneuver.modifier||""}}));
+  try{
+    const t=(await post("/route",{name,longitude:lon,latitude:lat,assist:mode,steps,offline:!!plan.offline})).trip;
+    // Only places that the driver gave: Mapbox lets nobody keep what its search finds
+    if(keep)try{localStorage.setItem("places",JSON.stringify([{name,lon,lat},...saved().filter(p=>Math.hypot(p.lon-lon,p.lat-lat)>1e-4)].slice(0,8)))}catch(e){}
+    trip=t;closePlan();
+  }catch(e){say("送不到 C4，請確認連線。",true)}
+}
+function showPlan(){
+  const data=map&&map.getSource&&map.getSource("plan");if(!data)return;
+  const line=(r,on)=>({type:"Feature",properties:{on},geometry:r.geometry}),dot=(p,car)=>({type:"Feature",properties:{car},geometry:{type:"Point",coordinates:p}}),f=[];
+  if(plan){if(plan.routes)plan.routes.forEach((r,i)=>f.push(line(r,i===plan.on)));if(here())f.push(dot(here(),true));if(plan.lon!==undefined)f.push(dot([plan.lon,plan.lat],false));else if(plan.hint)f.push(dot(plan.hint,false))}
+  data.setData({type:"FeatureCollection",features:f});
+}
+// From straight above, clear of the sheet
+function lookAt(points){
+  points=points.filter(Boolean);if(!map||!points.length)return;
+  const lons=points.map(p=>p[0]),lats=points.map(p=>p[1]),H=innerHeight,wide=innerWidth>H,sheet=$("sheet"),bottom=wide?30:Math.min(sheet.offsetHeight,H*.6)+30,right=wide?sheet.offsetWidth+30:40;
+  map.setPadding({top:0,bottom:0,left:0,right:0});
+  map.fitBounds([[Math.min(...lons),Math.min(...lats)],[Math.max(...lons),Math.max(...lats)]],{padding:{top:50,left:40,right,bottom},maxZoom:15,pitch:0,bearing:0,duration:0});
+}
+
+
+// Where we are now, for as long as the page is open
+new EventSource("/feed?geo=1").addEventListener("geo",e=>{geo=JSON.parse(e.data)});
+(async()=>{
+  try{const c=await(await fetch("/config")).json();TOKEN=c.mapbox;trip=c.trip;places=c.places||[]}catch(e){}
+  openPlan();await openMapbox(TOKEN);for(let i=0;i<50&&!geo;i++)await new Promise(r=>setTimeout(r,100));
+  if(plan&&!plan.routes&&plan.lon===undefined)lookAt([here()]);
+})();
+</script></body></html>

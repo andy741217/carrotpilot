@@ -415,8 +415,8 @@ class TestStockCamera(unittest.TestCase):
       self.camera.frame(10.0, stock_camera.LINES, line_frame(-1.6, 1.8, quality=(3, 0)))
       snapshot.camera = self.camera
       out = json.loads(snapshot.update(Sm(carState=car_state()), 10.05))
-      self.assertEqual((len(out["camera"]["lines"][0][0]), out["camera"]["lines"][1], out["camera"]["scooters"]), (17, None, []))
-      snapshot.camera = mock.Mock(lines=mock.Mock(side_effect=ValueError))  # the map goes on without it
+      self.assertEqual((out["camera"]["scooters"], "lines" in out["camera"]), ([], False))  # it draws no lines
+      snapshot.camera = mock.Mock(lines=mock.Mock(side_effect=ValueError), scooters=mock.Mock(side_effect=ValueError))  # the map goes on without it
       for t in (10.1, 10.15):
         out = json.loads(snapshot.update(Sm(carState=car_state()), t))
       self.assertEqual((out["speed"], "camera" in out, len(log)), (37, False, 1))
@@ -427,6 +427,12 @@ class Params(dict):
     self[key] = json.loads(json.dumps(value))
 
   put_bool = put
+
+  def get(self, key, default=None, return_default=False):
+    return super().get(key, 0 if return_default else default)
+
+  def get_bool(self, key):
+    return bool(self.get(key))
 
   def remove(self, key):
     self.pop(key, None)
@@ -538,6 +544,21 @@ class TestServer(unittest.TestCase):
     self.assertFalse(file.exists())
     self.assertEqual(self.get("/google").status, 404)
 
+  def test_settings(self):
+    self.token.write_text("pk." + "a" * 40)
+    ours = {"Origin": "http://192.168.1.108:8099"}
+    self.assertEqual(json.loads(self.get("/config").read())["quick"].keys(), server.QUICK.keys())
+    answer = self.post("/set", {"key": "SpeedLimitMode", "value": 2}, **ours)
+    self.assertEqual((answer.status, json.loads(answer.read())["quick"]["SpeedLimitMode"]), (200, 2))
+    for bad in ({}, {"key": "Ev6AngleServo", "value": 1}, {"key": "SpeedLimitMode", "value": 9}, {"key": "SpeedLimitMode", "value": True},
+                {"key": "Ev6CutIn", "value": 1}, {"key": "Ev6CutIn", "value": None}, {"key": [], "value": 1}):
+      self.assertEqual(self.post("/set", bad, **ours).status, 400, bad)
+    self.assertEqual(self.post("/set", {"key": "Ev6AutoOvertake", "value": True}, **ours).status, 400)  # not without the hint
+    self.assertEqual(self.post("/set", {"key": "Ev6OvertakeHint", "value": True}, **ours).status, 200)
+    self.assertEqual(self.post("/set", {"key": "Ev6AutoOvertake", "value": True}, **ours).status, 200)
+    self.assertTrue(self.params.get_bool("Ev6AutoOvertake"))
+    self.assertEqual(self.post("/set", {"key": "Ev6CutIn", "value": True}, Origin="http://example.com").status, 403)
+
   def test_kinds_of_turns(self):
     for kind, modifier, expected in (("turn", "right", "2 4 0"), ("turn", "slight left", "1 3 0"), ("end of road", "sharp right", "2 5 0"),
                                      ("continue", "uturn", "1 6 0"), ("continue", "straight", "3 14 0"), ("new name", "slight right", "3 14 0"),
@@ -550,10 +571,11 @@ class TestServer(unittest.TestCase):
   def test_vision_page(self):
     page = self.get("/tesla").read().decode()
     self.assertIn('src="/three.js"', page)
-    self.assertIn('src:"/#plan"', page)
+    self.assertIn('src:"/plan"', page)
     self.assertIn('id="full"', page)  # full screen is lost on the way from the other page
     self.assertIn(b"SPDX-License-Identifier: MIT", self.get("/three.js").read()[:200])
-    self.assertIn('id="vision"', self.get("/").read().decode())
+    self.assertEqual(self.get("/").read().decode(), page)
+    self.assertIn("mapbox-gl", self.get("/plan").read().decode())
     self.assertEqual(self.made, 0)
 
   def test_the_picture_goes_before_the_stock_camera(self):
