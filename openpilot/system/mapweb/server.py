@@ -299,6 +299,15 @@ class Snapshot:
       return None
     return sum(sides) / 2 if 2.2 < sides[0] - sides[1] < 4.8 and sides[0] > -1.0 and sides[1] < 1.0 else None
 
+  @staticmethod
+  def edge(model):
+    """m to the right edge of the road, which tells how many lanes are to our right. Also only to lay the map right"""
+    edges, sure = getattr(model, "roadEdges", ()), getattr(model, "roadEdgeStds", ())
+    if len(edges) != 2 or len(sure) != 2 or not len(edges[1].y) or not sure[1] < 1.2:
+      return None
+    right = float(edges[1].y[0])
+    return right if 1.0 < right < 20.0 else None
+
   def recognise(self, kinds, now):
     """What the picture shows goes before what the car's own camera measures, which is silent by day"""
     if self.recogniser is None:
@@ -412,9 +421,9 @@ class Snapshot:
           self.log(f"mapweb camera: {e!r}")
         self.camera_failed = True
     out["returns"] = [rounded(r, 1) for r in returns] if SHOW_STATIONARY else []
-    beside = [lat for d, lat, _, oncoming, _ in out["vehicles"] if not oncoming and -25.0 < d < 40.0 and 2.2 < abs(lat) < 4.6]
+    beside = [(lat, bool(oncoming)) for d, lat, _, oncoming, _ in out["vehicles"] if -25.0 < d < 40.0 and 2.2 < abs(lat) < (7.0 if oncoming else 4.6)]
     self.roads_of(sm, out, fresh, age, now, dt, cs, model, beside)
-    for vehicle, (d, lat) in zip(out["vehicles"], self.own.place([v[:2] for v in out["vehicles"]], dt), strict=True):
+    for vehicle, (d, lat) in zip(out["vehicles"], self.own.place([(d, lat, on, angle) for d, lat, _, on, angle in out["vehicles"]], dt), strict=True):
       vehicle[:2] = round(d, 1), round(lat, 2)
     return dumps(out)
 
@@ -438,7 +447,7 @@ class Snapshot:
       out["notes"].append("MAP LOADING" if self.loader.status in ("WAIT", "OK") else f"MAP {self.loader.status}")
       self.own.lost()
       return
-    way = self.own.update(roads, pose, dt, self.lane(model, now, cs.vEgo), beside)
+    way = self.own.update(roads, pose, dt, self.lane(model, now, cs.vEgo), beside, self.edge(model))
     if roads is not self.roads or self.own.wider != self.wider:
       self.roads, self.wider = roads, dict(self.own.wider)
       self.roads_id += 1

@@ -275,12 +275,12 @@ function follow(now,to,k){if(!now)return to.map(v=>[...v]);return to.map((v,j)=>
 // ---- The roads of the offline map ----
 const roads=new T.Mesh(new T.PlaneGeometry(700,700),network);roads.frustumCulled=false;roads.renderOrder=-10;scene.add(roads);
 let roadsId=0,pose=null,townId=0;
-// The lines on the roads, in the frame of the map. k: 0 white dashes, 1 the line at the side, 2 double yellow, 3 yellow dashes
+// The lines on the roads, in the frame of the map. k: 0 white dashes, 1 the line at the side, 2 double yellow, 3 yellow dashes, 4 one yellow line
 const paintwork=new T.ShaderMaterial({blending:T.CustomBlending,depthTest:false,depthWrite:false,side:T.DoubleSide,extensions:{derivatives:true},uniforms:{white:{value:new T.Color()},yellow:{value:new T.Color()},reach:common.reach},
   vertexShader:"attribute float u,s,k;varying float x,t,n;varying vec2 p;void main(){vec4 w=modelMatrix*vec4(position,1.);p=w.xy;x=u;t=s;n=k;gl_Position=projectionMatrix*viewMatrix*w;}",
   fragmentShader:`precision highp float;varying float x,t,n;varying vec2 p;uniform vec3 white,yellow;uniform vec2 reach;
 void main(){bool two=n>1.5&&n<2.5;float d=two?abs(abs(x)-.14):abs(x),half_=two?.05:.055,e=max(fwidth(x),.004),a=clamp((half_+e*.5-d)/e,0.,1.)*min(1.,.35+half_*2./e);
-if(n<.5||n>2.5){float f=fract(t/10.)*10.,g=max(fwidth(t),.05);a*=clamp(f/g,0.,1.)*clamp((4.-f)/g,0.,1.);}
+if(n<.5||n>2.5&&n<3.5){float f=fract(t/10.)*10.,g=max(fwidth(t),.05);a*=clamp(f/g,0.,1.)*clamp((4.-f)/g,0.,1.);}
 gl_FragColor=vec4(n>1.5?yellow:white,a*(1.-smoothstep(reach.x*.8,reach.y*.85,length(p))));}`});
 const marks=new T.Mesh(new T.BufferGeometry(),paintwork);marks.frustumCulled=false;marks.renderOrder=-7;marks.matrixAutoUpdate=false;marks.visible=false;scene.add(marks);
 let nextMarks=null;
