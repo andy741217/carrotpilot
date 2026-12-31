@@ -388,6 +388,21 @@ class TestStockCamera(unittest.TestCase):
     self.assertEqual(self.camera.large, [0])
     self.assertEqual(self.camera.people(vehicles, now + 0.5), [])
 
+  def test_a_scooter_by_its_echo(self):
+    def run(rcs, v_rel, state=3, d=30.0, v_ego=15.0):
+      camera = stock_camera.StockCamera(1.52)
+      camera.echoes.own = v_ego, 0.0
+      for i in range(12):
+        fields = ((52, 3, state), (56, 8, rcs), (64, 12, d / 0.05), (76, 12, 2.0 / 0.05), (88, 14, v_rel / 0.01))
+        camera.echoes.frame(10 + i / 10, 0x213, sum((round(v) & (1 << size) - 1) << 128 + start for start, size, v in fields))
+        camera.scooters([(d, 2.0, "front")], 10 + i / 10)
+      return camera.kinds.now()[0]
+    self.assertEqual([run(r, 0.0) for r in (-9, -2, 1, 8)], ["scooter", None, None, "car"])
+    self.assertEqual([run(r, 0.0, d=12.0) for r in (-10, -5, 2)], ["scooter", None, "car"])  # nearer everything is weaker
+    self.assertIsNone(run(-9, -15.0))        # it stands
+    self.assertIsNone(run(-9, 0.0, state=4))  # guessed
+    self.assertIsNone(run(-9, 0.0, state=0))
+
   def test_other_messages_are_dropped_unread(self):
     self.camera.message(b"\x00" * 64)
     self.assertEqual(self.camera.seen, [None, None])

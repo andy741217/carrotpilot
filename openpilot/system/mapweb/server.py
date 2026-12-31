@@ -391,6 +391,7 @@ class Snapshot:
     if self.camera is not None:
       try:
         self.recognise(self.camera.kinds, now)
+        self.camera.echoes.own = cs.vEgo, turn
         out["camera"] = {"lines": self.camera.lines(now, cs.vEgo), "scooters": self.camera.scooters(vehicles, now), "large": self.camera.large,
                          "people": self.camera.people(vehicles, now)}
         for i, shift in self.camera.shifts.items():

@@ -10,20 +10,22 @@ of 17 cars about 1.6 m. The other five do not fit, mostly another vehicle at tha
 alone also stands for cars, so a truck or bus has to be long and wide as well: 13 of 22. Kind 5 stood or walked and was half a metre wide, 11 times. No
 picture showed a truck or a person yet. 0x2BB has the way they point, not used: the way that a vehicle drives says it better, and it mixes up both ends.
 
-Also reads the object lists of the corner radars (0x241-0x24F, 0x279-0x287), see Lengths.
+Also reads the object lists of the corner radars (0x241-0x24F, 0x279-0x287), see Lengths, and the front radar's (0x210-0x21F), see Echoes.
 Never checked: a lane change, trucks and buses: no drive had one, so LARGE in vehicle_types.py is only their usual width.
 """
 import math
 from collections import deque
 from statistics import median
 
+from openpilot.selfdrive.car.moving import ground_speed
 from openpilot.system.mapweb.vehicle_types import Kinds
 
 LINES, VEHICLES = 0x1B5, 0x2BA
 OBJECTS = range(0x180, 0x185)  # A-CAN: 1 with the ESCC, 0 without. The E-CAN has another 0x180, with 8 bytes
 NEXT = [a.to_bytes(4, "little") for a in (*OBJECTS[1:], 0x2BC)]
 AROUND = (*range(0x241, 0x250), *range(0x279, 0x288))  # A-CAN too, 24 bytes, 20 times a second
-AROUND_RAW = [a.to_bytes(4, "little") for a in AROUND]
+FRONT = range(0x210, 0x220)  # A-CAN too, 32 bytes, 20 times a second
+AROUND_RAW = [a.to_bytes(4, "little") for a in (*AROUND, *FRONT)]
 BUSES = (0, 1)       # E-CAN, 1 only without the ESCC. Neither LINES nor VEHICLES is on the A-CAN
 LENGTHS = 0x2BC      # A-CAN, of the ten objects, in their order
 KINDS = {2: "car", 3: "scooter", 5: "person"}
@@ -157,6 +159,48 @@ class Lengths:
     return out
 
 
+class Echoes:
+  """Car or scooter by how strong its echo is, for when the camera does not see it: the front radar needs no light.
+
+  Only for what drives, ahead of us. What stands is mixed up with the roadside: there it says nothing. In four drives of an EV6 (2026-12-31), against what
+  the car's own camera calls them, as it runs here: 20 scooters and 16 cars or trucks right, one car taken for a scooter, for the others it was not clear.
+  LIMITS come from the same drives.
+  """
+  LIMITS = 20.0, -5.5, 0.0  # m, and what lies in the middle between both, nearer and farther than that. The unit may be dBsm
+  CLEAR = 3.0               # so much weaker or stronger
+  REPORTS, KEEP = 8, 20     # 10 a second
+  DRIVES = 2.5              # m/s over ground
+  FARTHEST, ASIDE = 60.0, 7.0  # m, beyond it is mostly the roadside that seems to move
+  GAP, JUMP = 0.35, 2.0     # s and m between two reports, more is another one
+
+  def __init__(self):
+    self.own = 0.0, 0.0  # our speed and how fast we turn, m/s and rad/s to the left
+    self.tracks = {}     # place in the list -> [time, forward, left, speed, last echoes]
+
+  def frame(self, t, address, raw):
+    for place, one in enumerate((raw & (1 << 128) - 1, raw >> 128), 2 * (address - FRONT[0])):
+      state, x, y, v = bits(one, 52, 3), bits(one, 64, 12) * 0.05, bits(one, 76, 12, True) * 0.05, bits(one, 88, 14, True) * 0.01
+      speed = ground_speed(v, y, *self.own)
+      if state not in (3, 4) or abs(speed) < self.DRIVES or x > self.FARTHEST or abs(y) > self.ASIDE:
+        self.tracks.pop(place, None)
+        continue
+      k = self.tracks.get(place)
+      if k is None or not 0 < t - k[0] < self.GAP or abs(x - k[1] - v * (t - k[0])) > self.JUMP or k[3] * speed < 0:
+        k = self.tracks[place] = [t, x, y, speed, deque(maxlen=self.KEEP)]
+      k[:4] = t, x, y, speed
+      if state == 3:  # 4: guessed
+        k[4].append(bits(one, 56, 8, True) - (self.LIMITS[1] if x < self.LIMITS[0] else self.LIMITS[2]))
+
+  def kinds(self, vehicles, now) -> list:
+    out = []
+    for d, lat, *_ in vehicles:
+      near = [(abs(d - k[1]) + abs(lat - k[2]), place) for place, k in self.tracks.items() if -0.1 < now - k[0] < 0.2 and abs(d - k[1]) < 2.0 and abs(lat - k[2]) < 0.8]
+      echoes = self.tracks[min(near)[1]][4] if near else ()
+      mean = sum(echoes) / len(echoes) if len(echoes) >= self.REPORTS else 0.0
+      out.append("scooter" if mean < -self.CLEAR else "car" if mean > self.CLEAR else None)
+    return out
+
+
 class StockCamera:
   def __init__(self, camera_to_bumper):
     self.camera_to_bumper = camera_to_bumper
@@ -167,6 +211,7 @@ class StockCamera:
     self.objects, self.news, self.skipped = {}, False, 0  # number -> (time, forward, left, kind)
     self.long = [0.0] * 10     # m, by the place in the list
     self.persons = {}          # number -> [time, forward, left, reports]
+    self.echoes = Echoes()
     self.lengths, self.shifts = Lengths(), {}  # the latter: as Lengths.places() returns
     self.large = []            # as scooters() returns, for trucks and buses
 
@@ -187,6 +232,10 @@ class StockCamera:
         data = bytes(frame.dat)
         if not data[2] & 1:  # the counter: every other report is enough
           self.lengths.frame(event.logMonoTime / 1e9, frame.address, int.from_bytes(data, "little"))
+      elif frame.address in FRONT and frame.src in BUSES and len(frame.dat) == 32:
+        data = bytes(frame.dat)
+        if not data[2] & 1:
+          self.echoes.frame(event.logMonoTime / 1e9, frame.address, int.from_bytes(data, "little"))
 
   def frame(self, t, address, data):
     raw = int.from_bytes(data, "little")
@@ -285,6 +334,7 @@ class StockCamera:
     if self.boxes_at != self.used and abs(now - self.boxes_at) < 0.15:
       self.kinds.measure(self.widths(vehicles))
     self.used = self.boxes_at
+    self.kinds.echo(self.echoes.kinds(vehicles, now))
     found = self.lengths.nearest(vehicles, now)
     self.kinds.pass_by(self.lengths.kinds(found))
     self.shifts = self.lengths.places(vehicles, found, self.kinds.last(), now)

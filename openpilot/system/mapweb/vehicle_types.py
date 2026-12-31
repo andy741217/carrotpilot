@@ -88,12 +88,13 @@ class Target:
     self.d, self.lat, self.speed, self.t, self.lead = d, lat, 0.0, t, False
     self.scores, self.picture = {}, None
     self.widths, self.measured = deque(maxlen=REMEMBERED), None
+    self.echo = None    # by the echo of the front radar, see Echoes there
     self.passed = None  # by its length when it went by, see Lengths in stock_camera.py
     self.told, self.heard = None, deque(maxlen=TOLD)  # by the object list of the car's own camera, and what that said last
 
   @property
   def kind(self):
-    return self.picture or self.told or self.measured or self.passed
+    return self.picture or self.told or self.measured or self.echo or self.passed
 
   def measure(self, width):
     """The kind stays until enough measurements say something else"""
@@ -183,8 +184,14 @@ class Kinds:
     """The vehicles of the last update"""
     return [x for _, _, x in self.history[-1][1]] if self.history else []
 
+  def echo(self, kinds):
+    """The kinds by the echo of the front radar, None when it is not clear"""
+    for x, kind in zip(self.last(), kinds, strict=True):
+      if kind is not None:
+        x.echo = kind
+
   def pass_by(self, kinds):
-    """The kinds by the length of those that went by, None when it is not known. The least sure of all: 31 of 37 were right"""
+    """The kinds by the length of those that went by, None when it is not known. The least sure of all"""
     for x, kind in zip(self.last(), kinds, strict=True):
       if kind is not None:
         x.passed = kind
