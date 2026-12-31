@@ -30,6 +30,8 @@
 #define CARS_MAX_REAR 25.5f
 #define CARS_MOVING 1.5f       // m/s over ground
 #define CARS_WAY 5.0f          // m driven in one go before a target counts as a car, parked ones seem to move by up to about 3 m
+#define CARS_DRIVES 3         // reports in a row in which the radar or the camera itself says that it drives our way: no need to wait for CARS_WAY
+#define CARS_DRIVES_SPEED 2.0f  // m/s over ground, by our own reckoning
 #define CARS_STANDING 2.0f     // s that a car stands while we drive until it counts as parked
 #define CARS_DRIVING 3.0f
 #define CARS_STEER_TO_CURVE 0.000376155f  // 1/m per degree of steering wheel: steer ratio 16, wheelbase 2.9 m
@@ -76,6 +78,7 @@ typedef struct {
   float x, y, vx, vy;
   int end;          // that is seen: 1 the one further ahead, -1 the one nearer to our back, 0 its side
   int kind;         // the camera's word: 2 car, 3 scooter, 0 nothing
+  bool drives;      // it says itself that this one drives our way
 } cars_object_t;
 
 typedef struct {
@@ -86,6 +89,7 @@ typedef struct {
   float sure;       // s seen in the next lane
   float missing;    // s without a measurement
   float way;        // m driven in one go
+  int drives;       // reports in a row that say so
   float standing;   // s
   bool front;       // quarter, with hysteresis
   float radar;      // s since the radars saw it
@@ -213,6 +217,9 @@ static void cars_radar(cars_state_t *s, uint32_t addr, uint8_t len, const uint8_
       o->end = 0;
     }
     o->kind = 0;
+    // seen moving, really measured, over 2.5 m/s and within 30 degrees of our way
+    o->drives = (cars_bits(dat, 58U, 2U) == 2U) && (cars_bits(dat, 61U, 1U) == 0U) && (cars_bits(dat, 128U, 10U) > 25U) &&
+                (cars_abs(cars_signed(dat, 138U, 9U, 1.0f)) < 30.0f);
     o->valid = (x < (CARS_MAX_FRONT + 12.0f)) && (x > -40.0f) && ((x < -1.0f) || (cars_abs(o->y) > CARS_MIN_Y));
   }
   if ((addr >= 0x180U) && (addr <= 0x184U) && (len == 32U)) {
@@ -226,6 +233,7 @@ static void cars_radar(cars_state_t *s, uint32_t addr, uint8_t len, const uint8_
       o->vy = ((float)cars_bits(dat, 104U + b, 10U) * 0.05f) - 25.0f;
       o->end = -1;
       o->kind = (int)cars_bits(dat, 60U + b, 3U);
+      o->drives = (cars_bits(dat, 40U + b, 4U) == 5U) && (o->kind >= 1) && (o->kind <= 3);
       o->valid = (cars_bits(dat, 24U + b, 7U) > 0U) && (o->x < (CARS_MAX_FRONT + 10.0f)) && (o->vx > -99.0f) &&
                  ((o->x > 0.2f) || (cars_abs(o->y) > CARS_MIN_Y));
     }
@@ -387,6 +395,7 @@ static void cars_measure(cars_state_t *s, const cars_object_t *o, float age, boo
     k->vx += 0.5f * (o->vx - k->vx);
     k->vy += 0.3f * (o->vy - k->vy);
     k->missing = 0.0f;
+    k->drives = o->drives ? (k->drives + 1) : 0;
     taken[best] = true;
   } else if (empty >= 0) {
     cars_track_t *k = &s->tracks[empty];
@@ -398,6 +407,7 @@ static void cars_measure(cars_state_t *s, const cars_object_t *o, float age, boo
     k->vy = 0.0f;
     k->missing = 0.0f;
     k->way = 0.0f;
+    k->drives = o->drives ? 1 : 0;
     k->standing = 0.0f;
     k->front = x > 0.0f;
     k->radar = camera ? 1.0f : 0.0f;
@@ -436,6 +446,8 @@ static void cars_judge(cars_state_t *s, float dt) {
           k->car = true;
         } else if (k->way <= -CARS_WAY) {
           k->car = false;
+        } else if ((k->drives >= CARS_DRIVES) && (ground > CARS_DRIVES_SPEED)) {
+          k->car = true;
         } else {
           // too early
         }

@@ -315,6 +315,21 @@ int fill(uint8_t *d, uint8_t l, uint32_t t) { return cars_fill(&s, d, l, t); }
       self.setUp()
       self.assertLess(max(abs(o) for _, o in self.pass_by(vx, 4.4, 2)[10:]), 0.6)
 
+  def test_known_sooner_when_the_radar_says_that_it_drives(self):
+    def first(motion, vx=-6.0, heading=0, coasting=0, v=10.0):
+      self.setUp()
+      for i in range(60):
+        fields = [(49, 4, 7), (58, 2, motion), (61, 1, coasting), (64, 12, (20 + vx * i * 0.05) * 10), (76, 11, 31), (87, 11, vx * 10), (98, 10, 0),
+                  (128, 10, abs(v + vx) * 10), (138, 9, heading)]
+        self.lib.radar(0x241, 24, put(fields, 24), self.now % 2**32)
+        if "LF" in self.step(v=v):
+          return i
+    self.assertLess(first(2), 9)            # 4 m/s over ground: 5 m take 25 steps
+    self.assertGreater(first(1), 20)
+    self.assertGreater(first(2, coasting=1), 20)
+    self.assertIsNone(first(2, vx=-9.9))    # it stands, whatever the radar says
+    self.assertIsNone(first(2, vx=-16.0, heading=180))  # towards us
+
   def test_any_data(self):
     rng = random.Random(1)
     addresses = [*range(0x180, 0x185), *range(0x241, 0x250), *range(0x279, 0x288)]
