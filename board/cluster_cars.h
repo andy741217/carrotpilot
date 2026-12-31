@@ -38,7 +38,12 @@
 #define CARS_TAKEOVER 0.2f     // s that another car has to be CARS_NEARER before it gets the slot
 #define CARS_NEARER 2.0f
 // What is drawn moves calmer than what is measured
-#define CARS_DRAW_GAIN 0.2f    // of the way to the measured distance per step, on top of the car's own speed
+// Along the road it goes with the car's speed, which the radars measure well. The place wanders by up to 3 m, above all beside us: the echo slides
+// along the car while it passes. So beside us the way back to the measured place is slow
+#define CARS_DRAW_SPEED_GAIN 0.3f  // of the way to the measured speed per step
+#define CARS_DRAW_GAIN 0.14f  // of the way to the measured distance per step
+#define CARS_DRAW_GAIN_BESIDE 0.06f
+#define CARS_DRAW_CATCH_UP 2.5f    // m/s that the icon beside us may be faster or slower than the car for it
 #define CARS_DRAW_JUMP 4.0f    // m, from there on it is no noise
 #define CARS_DRAW_SIDE_FILTER 6.0f  // 1/s, first-order low-pass on the measured side position
 #define CARS_DRAW_SIDE_GAIN 2.0f    // 1/s, the icon follows that filtered position continuously, no step
@@ -64,7 +69,7 @@ typedef struct {
   bool used;
   bool car;         // seen driving
   float x, y, vx, vy;
-  float draw_x, draw_y, side, y_filtered;  // the icon, where it is going to the side, and the filtered measurement
+  float draw_x, draw_vx, draw_y, side, y_filtered;  // the icon, where it is going to the side, and the filtered measurement
   float sure;       // s seen in the next lane
   float missing;    // s without a measurement
   float way;        // m driven in one go
@@ -326,6 +331,7 @@ static void cars_measure(cars_state_t *s, const cars_object_t *o, float age, boo
     k->standing = 0.0f;
     k->front = x > 0.0f;
     k->draw_x = x;
+    k->draw_vx = o->vx;
     k->draw_y = y;
     k->side = y;
     k->y_filtered = y;
@@ -374,13 +380,18 @@ static void cars_draw(cars_state_t *s, float dt) {
   for (int i = 0; i < CARS_TRACKS; i++) {
     cars_track_t *k = &s->tracks[i];
     if (k->used) {
-      k->draw_x += k->vx * dt;
-      k->draw_x += CARS_DRAW_GAIN * (k->x - k->draw_x);
+      const float off = k->x - k->draw_x;
+      const bool beside = cars_abs(k->draw_x) < CARS_BESIDE;
+      k->draw_vx += CARS_DRAW_SPEED_GAIN * (k->vx - k->draw_vx);
+      k->draw_x += k->draw_vx * dt;
+      k->draw_x += beside ? cars_clip(CARS_DRAW_GAIN_BESIDE * off, -CARS_DRAW_CATCH_UP * dt, CARS_DRAW_CATCH_UP * dt) : (CARS_DRAW_GAIN * off);
       if (cars_abs(k->x - k->draw_x) > CARS_DRAW_JUMP) {
         k->draw_x = k->x;
       }
       if (!k->car) {
-        k->side = k->y;  // not shown yet
+        k->draw_x = k->x;  // not shown yet
+        k->draw_vx = k->vx;
+        k->side = k->y;
         k->draw_y = k->y;
         k->y_filtered = k->y;
       }

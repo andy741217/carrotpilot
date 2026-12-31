@@ -299,6 +299,18 @@ class TestSmooth(TestClusterCars):
       self.assertLess(max(abs(b - a) for a, b in zip(shown, shown[1:], strict=False)), 0.8, slot)
       self.assertAlmostEqual(shown[-1], abs(x + 2.5), delta=0.2)
 
+  def test_echo_that_slides_along_the_car_while_it_passes(self):
+    # 4 m/s faster than us, but the place that the radar reports stands still for a while beside us and then catches up at once
+    for side, front, rear in ((1, "LF", "LR"), (-1, "RF", "RR")):
+      self.lib.init()
+      out = self.follow([(x + (1.5 if -7.0 < x < -4.0 else -1.5 if 0.0 < x < 3.0 else 0.0), side * 3.0) for x in (-20.0 + 0.2 * i for i in range(200))], 4.0)
+      for slot in (front, rear):
+        d = [m[slot][0] for m in out if slot in m]
+        d = [v for v in d if 1.0 < v < 15.0]
+        speed = [abs(b - a) * 4 for a, b in zip(d, d[5:], strict=False)]  # m/s over 0.25 s
+        self.assertGreater(min(speed), 2.0, slot)
+        self.assertLess(max(speed), 6.5, slot)
+
   def test_side_starts_and_stops_softly(self):
     for slot, x, side in self.PLACES:
       self.lib.init()
