@@ -91,7 +91,7 @@ DRV 只有在導航說「這是高速公路」時才會開 HDA，而歐規車機
 | `0x18DAF1E9` | 被擋下的 `0x1E0` | 5 Hz |
 | `0x18DAF1EA` | DRV 原本的 `0x1EA`，紅熊改之前的旁車 | 20 Hz |
 
-openpilot 分支 `KSDV1` 的手機頁面（`http://<C4 的 IP>:8099`）左上角會顯示這些資料。儀表上的 HDA 圖示是 openpilot 點的，**不能代表 DRV 的 HDA**，請以手機頁面或 rlog 為準。
+openpilot 分支 `KSDV1` 的手機頁面（`http://<C4 的 IP>:8099`）左上角會顯示這些資料。儀表上的 HDA 圖示也照 `0x18DAF1E6` 顯示 DRV 真正的 HDA，最多慢半秒。沒有這個訊息的韌體，圖示只代表 openpilot 在控速度。
 
 DRV 的轉向和加減速只是它「想怎麼做」。車子由 openpilot 控制，所以只有入彎那一刻適合拿來比較。
 
