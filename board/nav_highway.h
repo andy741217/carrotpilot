@@ -41,18 +41,16 @@
 
 typedef struct {
   uint16_t country;  // ISO 3166
-  uint8_t adas;      // Country_OptADAS of 0x4B8, nobody knows its values
+  uint8_t adas;      // Country_OptADAS of 0x4B8, 1 as it seems: driving assistance is allowed in this country
   bool again;        // 0x4C1
   bool begin;        // 0x4BF
   bool route;        // CalculatedRoute: the driver has set a destination and this road leads there. The recorded cars with HDA on had none
 } nav_trial_t;
 
+// Of 21 tried on the EV6 HDA came on, and the DRV showed the cars beside it, with the first one here: Country_OptADAS 1. The second one was the one
+// before it, only for the case that the change from one to the other was what did it.
 static const nav_trial_t NAV_TRIALS[] = {
-  {276U, 0U, true, true, true}, {276U, 0U, true, true, false}, {276U, 0U, true, false, false},
-  {276U, 1U, true, true, false}, {276U, 2U, true, true, false}, {276U, 3U, true, true, false}, {276U, 4U, true, true, false}, {276U, 7U, true, true, false}, {276U, 8U, true, true, false},
-  {276U, 16U, true, true, false}, {276U, 31U, true, true, false},
-  {410U, 0U, true, true, false}, {410U, 1U, true, true, false}, {804U, 0U, true, true, false}, {804U, 1U, true, true, false}, {616U, 0U, true, true, false}, {616U, 1U, true, true, false},
-  {578U, 0U, true, true, false}, {578U, 1U, true, true, false}, {826U, 0U, true, true, false}, {826U, 1U, true, true, false},
+  {276U, 1U, true, true, false}, {276U, 0U, true, false, false},
 };
 #define NAV_TRIAL_COUNT ((uint8_t)(sizeof(NAV_TRIALS) / sizeof(NAV_TRIALS[0])))
 
@@ -384,15 +382,6 @@ static bool nav_press(nav_state_t *n, uint32_t addr, uint8_t len, uint8_t *dat, 
         ret = true;
       }
     }
-  }
-  return ret;
-}
-
-// HDA_MODE2 of the 0x1EA that goes to the car: the lane change icon in green, for as long as the DRV has HDA on. Its own icon is held back
-static bool nav_show(const nav_state_t *n, uint8_t *dat) {
-  const bool ret = n->on && (n->hda != 0U) && (nav_get(dat, 32U, 3U) < 2U);
-  if (ret) {
-    nav_put(dat, 32U, 3U, 2U);
   }
   return ret;
 }

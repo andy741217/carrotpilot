@@ -18,7 +18,7 @@ CURVE = {"Offset": (0, 13), "PathIndex": (13, 10), "Distance": (23, 10), "Value0
 BEGIN = {"Offset": (0, 13), "PathIndex": (13, 8), "SubPathIndex": (21, 6), "FuncRoadClass": (32, 3), "FormOfWay": (48, 4), "CyclicCounter": (56, 3)}
 EMPTY = b"\xff" * 8
 FULL = 64  # ticks for all messages once
-TRIALS = 21
+TRIALS = 2
 
 
 def read(data, fields):
@@ -37,7 +37,6 @@ int change(uint32_t a, uint8_t l, uint8_t *d) { return nav_change(&n, a, l, d); 
 uint32_t next(uint8_t *d) { return nav_next(&n, d); }
 void hear(uint32_t a, uint8_t l, const uint8_t *d, uint32_t t) { nav_listen(&n, a, l, d, t); }
 int press(uint32_t a, uint8_t l, uint8_t *d, uint32_t t) { return nav_press(&n, a, l, d, t); }
-int show(uint8_t *d) { return nav_show(&n, d); }
 void status(uint8_t *d) { nav_status(&n, d); }
 """
     with tempfile.TemporaryDirectory() as d:
@@ -162,11 +161,6 @@ void status(uint8_t *d) { nav_status(&n, d); }
     self.lib.status(buf)
     self.assertEqual(buf.raw[:6], bytes((ord("N"), 1, 2, 2, 1, 0x10 | 0b1001)))
     self.assertEqual(buf.raw[6:], bytes((TRIALS, 1)))
-    scene = ctypes.create_string_buffer(32)
-    self.assertTrue(self.lib.show(scene))
-    self.assertEqual(int.from_bytes(scene.raw, "little"), 2 << 32)
-    self.lib.hear(0x1E0, 16, hud(0), 0)
-    self.assertFalse(self.lib.show(ctypes.create_string_buffer(32)))
 
   # a frame of the EV6's camera, as recorded
   CAMERA = bytes.fromhex("000000" "02400008006400010000000000")
@@ -270,7 +264,7 @@ void status(uint8_t *d) { nav_status(&n, d); }
       out = self.drive(23.5)
       meta = [read(d, META | {"OptADAS": (40, 5)}) for d in out[0x4B8] if d != EMPTY]
       route = {read(d, SEG)["CalculatedRoute"] for a in (0x4B9, 0x4C1) for d in out[a] if d != EMPTY}
-      self.assertEqual(route, {int(i == 0)})
+      self.assertEqual(route, {0})
       if 0x4BF in out:
         self.assertEqual({read(d, {"CalculatedRoute": (35, 3)})["CalculatedRoute"] for d in out[0x4BF] if d != EMPTY}, route)
       what = {(m["CountryCode"], m["OptADAS"], 0x4BF in out, *route) for m in meta}
@@ -281,12 +275,17 @@ void status(uint8_t *d) { nav_status(&n, d); }
     self.assertEqual(len(seen), TRIALS)
     self.assertEqual(self.trial(), 1)  # and again
 
+  def test_the_one_that_worked_comes_first(self):
+    out = self.drive(20)
+    self.assertEqual({(read(d, META)["CountryCode"], read(d, {"OptADAS": (40, 5)})["OptADAS"]) for d in out[0x4B8] if d != EMPTY}, {(276, 1)})
+    self.assertTrue({0x4B9, 0x4BA, 0x4BF, 0x4C1} <= set(out))
+
   def test_stays_where_hda_comes_on(self):
-    self.drive(24 * 4 + 10)
-    self.assertEqual(self.trial(), 5)
+    self.drive(24 + 10)
+    self.assertEqual(self.trial(), 2)
     self.drive(1, hda=2)
     self.drive(200)
-    self.assertEqual(self.trial(), 5)
+    self.assertEqual(self.trial(), 2)
 
   def test_lfa_option_in_the_log(self):
     self.tick()

@@ -94,9 +94,6 @@ static int escc_forward(int bus_number, CANPacket_t *msg) {
     #endif
     if ((ret == ESCC_CAR_BUS) && (msg->addr == 0x1EAU)) {
       changed = cars_fill(&cars, msg->data, len, now);
-      #ifdef ESCC_NAV
-      changed = ((len == 32U) && nav_show(&nav, msg->data)) || changed;
-      #endif
     }
     if (changed) {
       escc_new_checksum(msg);
