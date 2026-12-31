@@ -281,7 +281,11 @@ class DrvStatus:
     if not 0 <= now - self.t < self.FRESH:
       return None
     d = self.data
-    return {"map": d[1] & 1, "lfa": d[1] >> 1 & 3, "hda": d[2], "count": d[3], "cruise": int(d[4] & 7 in (1, 2)), "presses": d[4] >> 4}
+    out = {"map": d[1] & 1, "lfa": d[1] >> 1 & 3, "hda": d[2], "count": d[3], "cruise": int(d[4] & 7 in (1, 2)), "presses": d[4] >> 4,
+           "cars": (d[5] & 15).bit_count()}
+    if d[5] >> 4 == 1:  # the firmware that tries one made-up map after the other
+      out["trial"] = [d[7], d[6]]
+    return out
 
 
 class Snapshot:

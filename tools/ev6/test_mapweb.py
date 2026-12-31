@@ -96,12 +96,14 @@ class TestDrvStatus(unittest.TestCase):
     drv = server.DrvStatus()
     self.assertIsNone(drv.show(10.0))
     drv.frame(10.0, bytes.fromhex("4e0100000100b20d"))  # as recorded: cruise on, no HDA
-    self.assertEqual(drv.show(10.5), {"map": 1, "lfa": 0, "hda": 0, "count": 0, "cruise": 1, "presses": 0})
+    self.assertEqual(drv.show(10.5), {"map": 1, "lfa": 0, "hda": 0, "count": 0, "cruise": 1, "presses": 0, "cars": 0})
     drv.frame(11.0, bytes((ord("N"), 1 | 2 << 1 | 0x40, 2, 1, 1 | 3 << 4, 0, 0, 0)))
-    self.assertEqual(drv.show(11.5), {"map": 1, "lfa": 2, "hda": 2, "count": 1, "cruise": 1, "presses": 3})
+    self.assertEqual(drv.show(11.5), {"map": 1, "lfa": 2, "hda": 2, "count": 1, "cruise": 1, "presses": 3, "cars": 0})
+    drv.frame(12.0, bytes((ord("N"), 5, 0, 0, 1, 0x10 | 0b1001, 20, 7)))
+    self.assertEqual((drv.show(12.0)["cars"], drv.show(12.0)["trial"]), (2, [7, 20]))
     for data in (b"N" * 7, b"M" + bytes(7)):
       drv.frame(12.0, data)
-    self.assertIsNone(drv.show(13.1))
+    self.assertIsNone(drv.show(14.1))
 
   def test_in_the_feed(self):
     with tempfile.TemporaryDirectory() as root:
