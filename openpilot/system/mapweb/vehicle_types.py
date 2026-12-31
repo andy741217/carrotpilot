@@ -75,6 +75,7 @@ TOO_FULL = 88            # % of memory
 MEASURED = {"scooter": (0.3, 1.1), "car": (1.4, 2.3), "large": (2.35, 3.2)}
 TIMES = {"scooter": 10, "car": 10, "large": 25}  # measurements, 25 a second at most, of which AGREE have to say the same
 AGREE, REMEMBERED = 0.8, 40
+TOLD = 5                  # times in a row, about 8 a second, that the object list of the car's own camera has to call it the same
 SIDEWAYS = 20.0, 0.06    # m and angle: nearer than this and beside our way, the side of a car makes it wide. It does not count as large
 
 
@@ -87,11 +88,11 @@ class Target:
     self.d, self.lat, self.speed, self.t, self.lead = d, lat, 0.0, t, False
     self.scores, self.picture = {}, None
     self.widths, self.measured = deque(maxlen=REMEMBERED), None
-    self.radar = None  # by its length, see RadarSizes in server.py
+    self.told, self.heard = None, deque(maxlen=TOLD)  # by the object list of the car's own camera, and what that said last
 
   @property
   def kind(self):
-    return self.picture or self.measured or self.radar
+    return self.picture or self.told or self.measured
 
   def measure(self, width):
     """The kind stays until enough measurements say something else"""
@@ -169,7 +170,7 @@ class Kinds:
     """[number, degrees to the right, m from the camera, taken for a car] of the vehicles ahead that have no kind yet, or seem to be cars: a scooter
     beside a car can be taken for one at first"""
     return [[x.number, round(math.degrees(math.atan2(-lat, d + CAMERA_BACK)), 1), round(math.hypot(d + CAMERA_BACK, lat), 1), int(x.kind == "car")]
-            for d, lat, x in (self.history[-1][1] if self.history else []) if x.picture in (None, "car") and x.measured is None and 0.0 < d < 90.0]
+            for d, lat, x in (self.history[-1][1] if self.history else []) if x.picture in (None, "car") and x.measured is None and x.told is None and 0.0 < d < 90.0]
 
   def measure(self, widths):
     """The widths in m, or None, of the vehicles of the last update"""
@@ -177,11 +178,14 @@ class Kinds:
       if width is not None:
         x.measure(width)
 
-  def sized(self, sizes):
-    """sizes: {place in the last update: "scooter" or None}, what the corner radars say. Beside and behind us only, but the vehicle keeps it: a scooter
-    that has passed us is still one when the front radar follows it"""
-    for i, kind in sizes.items():
-      self.history[-1][1][i][2].radar = kind
+  def tell(self, kinds):
+    """What the car's own camera calls the vehicles of the last update, None when it does not say. Ahead only, but the vehicle keeps it: a scooter
+    that we pass is still one behind us, where the corner radars follow it. They cannot tell what it is"""
+    for (_, _, x), kind in zip(self.history[-1][1], kinds, strict=True):
+      if kind is not None:
+        x.heard.append(kind)
+        if len(x.heard) == TOLD and len(set(x.heard)) == 1:
+          x.told = kind
 
   def forget_pictures(self):
     for x in self.targets:

@@ -1,10 +1,12 @@
 """What the car's own front camera sees, for the "視覺" page: the two lines of our lane (0x1B5) and which vehicles ahead are
-scooters or as wide as a truck or bus (0x2BA).
+scooters or as wide as a truck or bus (0x2BA), and its list of up to ten objects with their kind (0x180-0x184).
 
 Only reads CAN, and only for a picture on a phone. Nothing that drives the car uses it.
 Layouts: commaai/opendbc 96c175e hyundai_canfd.dbc. Checked with two drives of an EV6 at night (town, motorway) against openpilot's model, the radar
 and the pictures of the C4: the lines agree up to about 40 m in town and 60 m at 105 km/h, and the three narrow vehicles were scooters.
 By day (one minute in town, 2026-12-26 15:28) the lines are just as good, but 0x2BA is empty: it is made for the headlights. vehicle_types.py is for that.
+The object list has no such gap by day. Six drives of an EV6 up to 45 km/h (2026-12-31): 14 of 17 scooters are about 0.6 m wide by the angles of 0x2BA, 15
+of 17 cars about 1.6 m. The other five do not fit, mostly another vehicle at that angle. Its distance is off by up to 4 m. Kind 1 is not used, it may be a truck.
 Never checked: a lane change, trucks and buses: no drive had one, so LARGE in vehicle_types.py is only their usual width.
 """
 import math
@@ -12,7 +14,12 @@ import math
 from openpilot.system.mapweb.vehicle_types import Kinds
 
 LINES, VEHICLES = 0x1B5, 0x2BA
-BUSES = (0, 1)       # E-CAN, 1 only without the ESCC. Neither message is on the A-CAN
+OBJECTS = range(0x180, 0x185)  # A-CAN: 1 with the ESCC, 0 without. The E-CAN has another 0x180, with 8 bytes
+NEXT = [a.to_bytes(4, "little") for a in OBJECTS[1:]]
+BUSES = (0, 1)       # E-CAN, 1 only without the ESCC. Neither LINES nor VEHICLES is on the A-CAN
+KINDS = {2: "car", 3: "scooter"}
+ONE_IN = 4           # the list comes 33 times a second, this is enough
+OBJECT_KEEP = 0.4    # s
 GOOD = (2, 3)        # quality of a line
 AT_LIMIT = 2.02      # m, a line further away than 2.025 m stays at that number
 ASIDE = 0.2          # m that the camera sees everything further to the right than openpilot's model does
@@ -50,6 +57,15 @@ def read_vehicles(raw):
   return out
 
 
+def read_objects(raw):
+  """{number: (forward from the bumper, left, kind or None)} of the two objects of one frame. The fields are in hyundai_canfd_corner_radar_180_generated.dbc"""
+  out = {}
+  for slot in (raw & (1 << 128) - 1, raw >> 128):
+    if bits(slot, 24, 7):  # 0: empty
+      out[bits(slot, 44, 7)] = bits(slot, 64, 13) * 0.05, bits(slot, 78, 12) * 0.05 - 102.4, KINDS.get(bits(slot, 60, 3))
+  return out
+
+
 class StockCamera:
   def __init__(self, camera_to_bumper):
     self.camera_to_bumper = camera_to_bumper
@@ -57,20 +73,29 @@ class StockCamera:
     self.width = None          # of our lane, measured while both lines are nearer than the limit
     self.boxes, self.boxes_at, self.used = [], -1e9, -1e9
     self.kinds = Kinds()       # what is known of each vehicle, also from the picture of the C4
+    self.objects, self.news, self.skipped = {}, False, 0  # number -> (time, forward, left, kind)
     self.large = []            # as scooters() returns, for trucks and buses
 
   def message(self, raw):
-    """One serialized `can` event, dropped at once when neither address is in it"""
+    """One serialized `can` event, dropped at once when no address is in it"""
     if not any(a.to_bytes(4, "little") in raw for a in (LINES, VEHICLES)):
-      return
+      if not any(a in raw for a in NEXT):
+        return
+      self.skipped = (self.skipped + 1) % ONE_IN
+      if self.skipped:
+        return
     from openpilot.cereal import messaging
     event = messaging.log_from_bytes(raw)
     for frame in event.can:
-      if frame.address in (LINES, VEHICLES) and frame.src in BUSES and len(frame.dat) == 32:
+      if (frame.address in (LINES, VEHICLES) or frame.address in OBJECTS) and frame.src in BUSES and len(frame.dat) == 32:
         self.frame(event.logMonoTime / 1e9, frame.address, bytes(frame.dat))
 
   def frame(self, t, address, data):
     raw = int.from_bytes(data, "little")
+    if address in OBJECTS:
+      self.objects.update((number, (t, *found)) for number, found in read_objects(raw).items())
+      self.news = True
+      return
     if address == VEHICLES:
       self.boxes, self.boxes_at = read_vehicles(raw), t
       return
@@ -123,11 +148,24 @@ class StockCamera:
         out[i] = 2 * (vehicles[i][0] + CAMERA_BACK) * math.tan(math.radians(right - left) / 2) if out[i] is None else math.nan
     return [None if w is None or math.isnan(w) else w for w in out]
 
-  def scooters(self, vehicles, now, sizes=None) -> list[int]:
-    """vehicles: (forward from the bumper, left, ...). Which of them are scooters, by their place in the list. Also finds self.large.
-    sizes: what the corner radars say, for Kinds.sized"""
+  def told(self, vehicles, now) -> list:
+    """What the car's own camera calls each vehicle, None when it does not say. Nearest first, one object for one vehicle"""
+    self.objects = {n: o for n, o in self.objects.items() if -0.1 < now - o[0] < OBJECT_KEEP}
+    pairs = sorted((abs(d - x) / max(4.0, 0.12 * d) + abs(lat - y), i, n) for i, (d, lat, *_) in enumerate(vehicles) for n, (_, x, y, _) in self.objects.items()
+                   if d > 0 and abs(d - x) < max(4.0, 0.12 * d) and abs(lat - y) < 1.2)
+    out, taken = [None] * len(vehicles), set()
+    for _, i, n in pairs:
+      if out[i] is None and n not in taken:
+        out[i] = self.objects[n]
+        taken.add(n)
+    return [o and o[3] for o in out]
+
+  def scooters(self, vehicles, now) -> list[int]:
+    """vehicles: (forward from the bumper, left, ...). Which of them are scooters, by their place in the list. Also finds self.large"""
     self.kinds.update(vehicles, now)
-    self.kinds.sized(sizes or {})
+    if self.news:
+      self.kinds.tell(self.told(vehicles, now))
+      self.news = False
     if self.boxes_at != self.used and abs(now - self.boxes_at) < 0.15:
       self.kinds.measure(self.widths(vehicles))
     self.used = self.boxes_at

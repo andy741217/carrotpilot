@@ -266,7 +266,6 @@ class Snapshot:
     self.placer = scene.RoadPlacer()
     self.filter = scene.VehicleFilter()
     self.headings = scene.Headings()
-    self.sizes = RadarSizes()
     self.camera_to_bumper = camera_to_bumper
     self.metric = metric
     self.roads = None
@@ -389,11 +388,10 @@ class Snapshot:
     angles = self.headings.update(vehicles, cs.vEgo, turn, now, path)
     out["vehicles"] = [[round(v.d, 1), round(v.lat, 2), v.kind, int(v.oncoming), round(a, 3)] for v, a in zip(vehicles, angles, strict=True)]
     out["speeds"] = vehicle_speeds(vehicles, tracks, cs.vEgo, turn, scale)
-    sizes = self.sizes.update(vehicles, points, cs.vEgo, turn, now)
     if self.camera is not None:
       try:
         self.recognise(self.camera.kinds, now)
-        out["camera"] = {"lines": self.camera.lines(now, cs.vEgo), "scooters": self.camera.scooters(vehicles, now, sizes), "large": self.camera.large}
+        out["camera"] = {"lines": self.camera.lines(now, cs.vEgo), "scooters": self.camera.scooters(vehicles, now), "large": self.camera.large}
       except Exception as e:
         if not self.camera_failed:
           self.log(f"mapweb camera: {e!r}")
@@ -505,40 +503,6 @@ def vehicle_speeds(vehicles, tracks, v_ego, turn, scale) -> list:
     speed = ground_speed(*min(near)[1:], v_ego, turn) if near and not v.oncoming else None
     out.append(None if speed is None or speed < -1.0 else round(max(speed, 0.0) * scale))
   return out
-
-
-class RadarSizes:
-  """EXPERIMENT, for the picture only: a vehicle that the corner radars measure as shorter than a car is a scooter.
-
-  They say 4.4 m until they know better. In six drives (2026-12-31) none of 208 moving vehicles was shorter, so it may well be that they never do.
-  """
-  CAR = 4.4      # m, and the radar's own step is 0.2 m
-  TIMES = 10     # reports, 20 a second, before it is believed
-  KEEP = 1.0     # s
-
-  def __init__(self):
-    self.seen = {}  # track id -> [reports in favour of a scooter, last time]
-
-  def update(self, vehicles, points, v_ego, turn, now) -> dict:
-    """{place in the list of vehicles: "scooter", or None when it is longer than that}, only for those where the radars are sure.
-    points: radarTracks, trackState is the length in 0.1 m there"""
-    self.seen = {number: track for number, track in self.seen.items() if now - track[1] < self.KEEP}
-    sure = []
-    for p in points:
-      if str(p.radarSource) != "corner430" or p.trackId < scene.SURROUND_IDS or not p.trackState:
-        continue
-      track = self.seen.setdefault(p.trackId, [0, now])
-      track[1] = now
-      size = p.trackState - self.CAR * 10  # 4.4 itself says nothing: the radar starts with it, also for a scooter that it has lost and found again
-      if abs(size) < 1:
-        track[0] = 0
-      elif size > 0:
-        track[0] = max(min(track[0], 0) - 1, -self.TIMES)
-      elif abs(ground_speed(p.vRel, p.yRel, v_ego, turn)) > 1.5:  # nothing that stands
-        track[0] = min(max(track[0], 0) + 1, self.TIMES)
-      if abs(track[0]) >= self.TIMES:
-        sure.append((p.dRel, p.yRel, "scooter" if track[0] > 0 else None))
-    return {i: kind for i, v in enumerate(vehicles) for d, lat, kind in sure if abs(v.d - d) < 3.0 and abs(v.lat - lat) < 1.0}
 
 
 def car_behind(tracks, v_ego, turn, scale) -> str:
@@ -930,7 +894,7 @@ def main():
     camera, can = StockCamera(1.52), []
 
     def look():
-      """All of `can`: one message in five has the lines. A socket is made once and kept, like the others"""
+      """All of `can`: one message in five has the lines, one in three the objects. A socket is made once and kept, like the others"""
       if not feed.watching:
         snapshot.camera = None
         return

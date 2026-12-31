@@ -81,43 +81,6 @@ class TestSnapshot(unittest.TestCase):
     self.assertEqual(say((-50.0, 3.5, -2.0)), "後車 83 km/h，沒有比我們快，請自己再確認")
     self.assertEqual(say((-50.0, 3.5, -2.0), (-68.9, 3.5, 5.0)), "後車 108 km/h，約 12 秒後追上，請自己再確認")
 
-  def test_short_and_moving_is_a_scooter(self):
-    car = server.scene.Vehicle
-    cars = [car(-15.0, 3.5, "corner", False), car(-20.0, -3.5, "corner", False)]
-    def after(length, v_rel, reports):
-      sizes = server.RadarSizes()
-      points = [Obj(radarSource="corner430", trackId=2100, dRel=-15.0, yRel=3.5, vRel=v_rel, trackState=round(length * 10)),
-                Obj(radarSource="corner430", trackId=2101, dRel=-20.0, yRel=-3.5, vRel=0.0, trackState=44)]
-      for i in range(reports):
-        out = sizes.update(cars, points, 10.0, 0.0, 5 + i / 20)
-      return out
-    self.assertEqual(after(2.2, 1.0, 10), {0: "scooter"})
-    self.assertEqual(after(2.2, 1.0, 9), {})     # not after one glimpse
-    self.assertEqual(after(2.2, -10.0, 40), {})  # it stands
-    for length, want in ((4.4, {}), (0.0, {}), (5.0, {0: None}), (12.0, {0: None})):
-      self.assertEqual(after(length, 1.0, 40), want)
-
-  def test_a_scooter_that_passes_us_stays_one(self):
-    car, camera = server.scene.Vehicle, server.StockCamera(1.5)
-    for side in (3.0, -3.0):
-      sizes, shown = server.RadarSizes(), []
-      for i in range(300):
-        d = -30.0 + i * 0.2  # 4 m/s faster than us, ahead the front radar has it, with another number, 2 m further on and without a length
-        behind = d < 3.0
-        points = [Obj(radarSource="corner430", trackId=2100, dRel=d, yRel=side, vRel=4.0, trackState=22 if 40 < i else 44)] if behind else []
-        vehicles = [car(d if behind else d + 2.0, side, "corner" if behind else "front", False)]
-        if 160 < i < 170:  # for half a second no radar has it
-          points, vehicles = [], []
-        now = 1000 - 100 * side + i / 20
-        out = camera.scooters(vehicles, now, sizes.update(vehicles, points, 10.0, 0.0, now))
-        if vehicles:
-          shown.append(bool(out))
-      self.assertEqual(shown.index(True), 50)
-      self.assertTrue(all(shown[50:]))
-    # the picture of the camera goes first
-    camera.kinds.targets[-1].picture = "car"
-    self.assertEqual(camera.scooters([car(31.8, -3.0, "front", False)], now + 0.05), [])
-
   def test_speeds(self):
     car = server.scene.Vehicle
     cars = [car(20.0, 0.0, "lead", False), car(-15.0, 3.5, "corner", False), car(40.0, 7.0, "front", True), car(30.0, -3.5, "corner", False),
@@ -315,6 +278,43 @@ class TestStockCamera(unittest.TestCase):
     for i in range(20):
       out = self.camera.scooters([(18.0, -2.0)], 10 + i / 200)
     self.assertEqual(out, [])
+
+  def objects(self, *found):
+    """Two objects a frame: (number, forward, left, kind)"""
+    raw = 0
+    for i, (number, d, lat, kind) in enumerate(found):
+      raw |= (35 << 24 | number << 44 | kind << 60 | round(d / 0.05) << 64 | round((lat + 102.4) / 0.05) << 78) << 128 * i
+    return raw.to_bytes(32, "little")
+
+  def test_what_the_cars_camera_calls_a_scooter(self):
+    vehicles = [(20.0, -2.0, "front"), (40.0, 0.0, "front"), (30.0, 3.5, "front")]
+    for i in range(6):
+      self.camera.frame(10 + i / 8, 0x181, self.objects((5, 22.0, -2.3, 3), (6, 37.0, 0.2, 2)))
+      self.camera.frame(10 + i / 8, 0x182, self.objects((7, 30.0, 3.5, 1), (8, 20.0, 2.0, 3)))  # a kind we do not use, and one that nobody has
+      out = [self.camera.scooters(vehicles, 10 + i / 8 + k / 20) for k in range(2)]
+      self.assertEqual(out, [[0] if i >= 4 else []] * 2)
+    self.assertEqual(self.camera.kinds.now(), ["scooter", "car", None])
+    self.assertEqual(self.camera.kinds.unknown()[0][2], 31.7)  # the picture is asked only for the third
+
+  def test_a_scooter_that_we_pass_stays_one(self):
+    shown = []
+    for i in range(500):
+      d, now = 40.0 - 0.15 * i, 10 + i / 20
+      if d > 1 and i % 3 == 0:
+        self.camera.frame(now, 0x180, self.objects((5, d + 2, -2.5, 3)))
+      vehicles = [] if 262 < i < 270 else [(d if d > 0 else d - 2.0, -2.5, "corner")]
+      out = self.camera.scooters(vehicles, now)
+      if vehicles:
+        shown.append(bool(out))
+    self.assertTrue(12 <= shown.index(True) <= 15 and all(shown[15:]))
+    self.camera.kinds.targets[-1].picture = "car"  # the picture of the C4 goes first
+    self.assertEqual(self.camera.scooters([(-37.0, -2.5)], 35.05), [])
+
+  def test_old_objects_and_the_other_0x180(self):
+    self.camera.frame(10.0, 0x180, self.objects((5, 20.0, -2.0, 3)))
+    self.assertEqual(self.camera.told([(20.0, -2.0)], 10.1), ["scooter"])
+    self.assertEqual(self.camera.told([(20.0, -2.0)], 10.5), [None])
+    self.assertEqual(self.camera.told([(-20.0, -2.0)], 10.1), [None])
 
   def test_other_messages_are_dropped_unread(self):
     self.camera.message(b"\x00" * 64)
