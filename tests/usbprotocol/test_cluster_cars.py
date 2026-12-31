@@ -247,6 +247,35 @@ int fill(uint8_t *d, uint8_t l, uint32_t t) { return cars_fill(&s, d, l, t); }
       mask |= ((1 << size) - 1) << start
     self.assertEqual((int.from_bytes(self.data, "little") ^ int.from_bytes(own, "little")) & ~mask, 0)
 
+  def test_the_radars_know_the_distance_better_than_the_camera(self):
+    out = []
+    for i in range(400):
+      at = 35 + i * 0.02
+      if not 160 < i < 220:  # for three seconds only the camera has it
+        self.around(0x279, at, 3.4, 0.4)
+      self.ahead(0x180, at + 4.8, 3.2, 0.9)
+      out.append((at, self.step().get("LF")))
+    shown = [(at, icon[0]) for at, icon in out if icon]
+    self.assertGreater(len(shown), 370)
+    self.assertLess(max(abs(icon - at) for at, icon in shown), 1.6)
+    self.assertLess(max(abs(b[1] - a[1]) for a, b in zip(shown, shown[1:], strict=False)), 0.4)
+
+  def test_the_camera_alone_then_the_radars(self):
+    out = []
+    for i in range(200):
+      if i > 80:
+        self.around(0x279, 35, 3.4, 0.0)
+      self.ahead(0x180, 40, 3.4, 0.0)
+      out.append(self.step(v=20).get("LF"))
+    self.assertTrue(all(out[40:]))  # without a gap
+    self.assertAlmostEqual(out[79][0], 40, delta=0.3)
+    self.assertAlmostEqual(out[130][0], 35, delta=0.3)
+    self.assertLess(max(abs(b[0] - a[0]) for a, b in zip(out[40:], out[41:], strict=False)), 1.0)
+
+  def test_two_cars_ahead_stay_two(self):
+    out = self.drive(5, [("around", 20.0, 3.4, 0.0), ("ahead", 23.0, 3.4, 0.0), ("around", 33.0, 3.4, 0.0), ("ahead", 36.0, 3.4, 0.0)])
+    self.assertTrue(all(abs(o["LF"][0] - 20) < 0.5 for o in out[40:]))
+
   def test_any_data(self):
     rng = random.Random(1)
     addresses = [*range(0x180, 0x185), *range(0x241, 0x250), *range(0x279, 0x288)]

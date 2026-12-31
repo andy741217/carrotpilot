@@ -13,7 +13,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define CARS_ALL_SLOTS 40      // 0x279-0x287, 0x241-0x24F: all around us, center of a car. 0x180-0x184, two each: ahead, its rear bumper
+#define CARS_ALL_SLOTS 40      // 0x279-0x287, 0x241-0x24F: radars, all around us, center of a car. 0x180-0x184, two each: the car's camera, its rear bumper
 #define CARS_BANK_SIZE 15
 #define CARS_AHEAD_FIRST 30
 #define CARS_TRACKS 24
@@ -50,6 +50,11 @@
 #define CARS_DRAW_SIDE_SPEED 1.2f  // m/s
 #define CARS_DRAW_NEAR 10.0f   // m, closer than this small side jitter does not move the icon
 #define CARS_DRAW_DEADZONE 0.15f  // m
+// Ahead both see a car. In the next lanes at 30 to 60 m the radars are 0.2 m off, the camera 1.4 m and more, up to 5 m. So it only fills the gaps
+#define CARS_RADAR_HOLD 0.3f   // s after the last radar report that the camera has nothing to say
+#define CARS_CAMERA_OFF 8.0f   // m that the camera can be off
+#define CARS_CAMERA_GAIN 0.1f
+#define CARS_DRAW_JUMP_FAR 9.0f
 #define CARS_SURE 0.25f        // s in the next lane before a car is shown
 #define CARS_STAY_IN 0.3f      // m that a car that is shown may come closer to us to the side than a new one
 #define CARS_STAY_OUT 0.5f     // m farther to the side
@@ -75,6 +80,8 @@ typedef struct {
   float way;        // m driven in one go
   float standing;   // s
   bool front;       // quarter, with hysteresis
+  float radar;      // s since the radars saw it
+  float camera_off; // m that the camera sees it too far away
 } cars_track_t;
 
 typedef struct {
@@ -182,8 +189,7 @@ static void cars_radar(cars_state_t *s, uint32_t addr, uint8_t len, const uint8_
     o->y = cars_signed(dat, 76U, 11U, 0.1f) + CARS_LATERAL_OFFSET;
     o->vx = cars_signed(dat, 87U, 11U, 0.1f);
     o->vy = cars_signed(dat, 98U, 10U, 0.1f);
-    // Farther ahead the other list is better
-    o->valid = (x < 10.0f) && (x > -40.0f) && ((x < -1.0f) || (cars_abs(o->y) > CARS_MIN_Y));
+    o->valid = (x < (CARS_MAX_FRONT + 12.0f)) && (x > -40.0f) && ((x < -1.0f) || (cars_abs(o->y) > CARS_MIN_Y));
   }
   if ((addr >= 0x180U) && (addr <= 0x184U) && (len == 32U)) {
     for (uint32_t i = 0U; i < 2U; i++) {
@@ -273,32 +279,40 @@ static void cars_predict(cars_state_t *s, float dt) {
       k->x += k->vx * dt;
       k->y += k->vy * dt;
       k->missing += dt;
+      k->radar += dt;
       const bool beside = (k->x > -8.0f) && (k->x < 8.0f) && k->car;
       k->used = k->missing <= (beside ? CARS_HOLD_BESIDE : CARS_HOLD);
     }
   }
 }
 
-static bool cars_same(float dx, float dy, float dv) {
-  return (cars_abs(dx) < 4.0f) && (cars_abs(dy) < 1.7f) && (cars_abs(dv) < 3.0f);
+static bool cars_near(float dx, float dy, float dv, float reach) {
+  return (cars_abs(dx) < reach) && (cars_abs(dy) < 1.7f) && (cars_abs(dv) < 3.0f);
 }
 
-static void cars_measure(cars_state_t *s, const cars_object_t *o, float age, bool taken[CARS_TRACKS]) {
+static bool cars_same(float dx, float dy, float dv) {
+  return cars_near(dx, dy, dv, 4.0f);
+}
+
+static void cars_measure(cars_state_t *s, const cars_object_t *o, float age, bool camera, bool taken[CARS_TRACKS]) {
   const float x = o->x + (o->vx * age);
   const float y = o->y + (o->vy * age);
   int best = -1;
   float best_miss = 0.0f;
   int empty = -1;
   bool again = false;
+  int first = -1;
   for (int i = 0; i < CARS_TRACKS; i++) {
     const cars_track_t *k = &s->tracks[i];
     if (!k->used) {
       empty = i;
-    } else if (cars_same(x - k->x, y - k->y, o->vx - k->vx)) {
+    } else if (cars_near(x - k->x - (camera ? k->camera_off : 0.0f), y - k->y, o->vx - k->vx,
+                         ((x > CARS_BESIDE) && (camera != (k->radar > CARS_RADAR_HOLD))) ? CARS_CAMERA_OFF : 4.0f)) {
       if (taken[i]) {
         again = true;  // the lists overlap, an earlier one has this car already
+        first = i;
       } else {
-        const float miss = cars_abs(x - k->x) + (1.5f * cars_abs(y - k->y));
+        const float miss = cars_abs(x - k->x - (camera ? k->camera_off : 0.0f)) + (1.5f * cars_abs(y - k->y));
         if ((best < 0) || (miss < best_miss)) {
           best = i;
           best_miss = miss;
@@ -309,10 +323,23 @@ static void cars_measure(cars_state_t *s, const cars_object_t *o, float age, boo
     }
   }
   if (again) {
-    // nothing new
+    if (camera && (first >= 0)) {
+      cars_track_t *k = &s->tracks[first];
+      k->camera_off += CARS_CAMERA_GAIN * (x - k->x - k->camera_off);
+    }
+  } else if ((best >= 0) && camera && (s->tracks[best].radar <= CARS_RADAR_HOLD) && (x > CARS_BESIDE)) {
+    s->tracks[best].missing = 0.0f;  // still there, and the radars know better where
+    taken[best] = true;
   } else if (best >= 0) {
     cars_track_t *k = &s->tracks[best];
-    k->x += 0.5f * (x - k->x);
+    if (!camera && (k->radar > CARS_RADAR_HOLD) && (x > CARS_BESIDE)) {
+      k->camera_off = cars_clip(k->camera_off + k->x - x, -CARS_CAMERA_OFF, CARS_CAMERA_OFF);  // until now the camera's word
+      k->x = x;
+    }
+    if (!camera) {
+      k->radar = 0.0f;
+    }
+    k->x += 0.5f * (x - (camera ? k->camera_off : 0.0f) - k->x);
     k->y += 0.3f * (y - k->y);
     k->vx += 0.5f * (o->vx - k->vx);
     k->vy += 0.3f * (o->vy - k->vy);
@@ -330,6 +357,8 @@ static void cars_measure(cars_state_t *s, const cars_object_t *o, float age, boo
     k->way = 0.0f;
     k->standing = 0.0f;
     k->front = x > 0.0f;
+    k->radar = camera ? 1.0f : 0.0f;
+    k->camera_off = 0.0f;
     k->draw_x = x;
     k->draw_vx = o->vx;
     k->draw_y = y;
@@ -385,7 +414,7 @@ static void cars_draw(cars_state_t *s, float dt) {
       k->draw_vx += CARS_DRAW_SPEED_GAIN * (k->vx - k->draw_vx);
       k->draw_x += k->draw_vx * dt;
       k->draw_x += beside ? cars_clip(CARS_DRAW_GAIN_BESIDE * off, -CARS_DRAW_CATCH_UP * dt, CARS_DRAW_CATCH_UP * dt) : (CARS_DRAW_GAIN * off);
-      if (cars_abs(k->x - k->draw_x) > CARS_DRAW_JUMP) {
+      if (cars_abs(k->x - k->draw_x) > ((k->draw_x > CARS_BESIDE) ? CARS_DRAW_JUMP_FAR : CARS_DRAW_JUMP)) {
         k->draw_x = k->x;
       }
       if (!k->car) {
@@ -513,7 +542,7 @@ static void cars_step(cars_state_t *s, uint32_t now) {
     if (o->valid) {
       const uint32_t age = now - o->t;
       if (age < CARS_FRESH_US) {
-        cars_measure(s, o, (float)age * 1e-6f, taken);
+        cars_measure(s, o, (float)age * 1e-6f, i >= CARS_AHEAD_FIRST, taken);
       }
       o->valid = false;  // every report counts once
     }
