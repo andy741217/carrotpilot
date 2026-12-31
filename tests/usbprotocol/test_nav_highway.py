@@ -15,7 +15,10 @@ SEG = {"Offset": (0, 13), "PathIndex": (13, 9), "CalculatedRoute": (22, 2), "Fun
        "DirectionLanes": (36, 4), "SpeedLimitUnder5": (40, 3), "DividedRoad": (43, 2), "CyclicCounter": (45, 3), "Retransmission": (48, 8)}
 CURVE = {"Offset": (0, 13), "PathIndex": (13, 10), "Distance": (23, 10), "Value0": (33, 10), "Value1": (43, 10), "ProfileType": (53, 5),
          "CyclicCounter": (58, 3)}
+BEGIN = {"Offset": (0, 13), "PathIndex": (13, 8), "SubPathIndex": (21, 6), "FuncRoadClass": (32, 3), "FormOfWay": (48, 4), "CyclicCounter": (56, 3)}
 EMPTY = b"\xff" * 8
+FULL = 64  # ticks for all messages once
+TRIALS = 20
 
 
 def read(data, fields):
@@ -76,7 +79,7 @@ void status(uint8_t *d) { nav_status(&n, d); }
     info, position = read(self.change(0x4A3)[1], INFO), read(self.change(0x4B4)[1], POS)
     self.assertEqual(info, {"LinkClass": 1, "SpdUnit": 1, "SpdLimit": 100, "CountryCode": 276, "MapSource": 1})
     seen = set()
-    for _ in range(200):
+    for _ in range(3 * FULL):
       address, data = self.tick()
       seen.add(address)
       if data == EMPTY or not address:
@@ -84,7 +87,9 @@ void status(uint8_t *d) { nav_status(&n, d); }
       if address == 0x4B8:
         self.assertEqual({k: v for k, v in read(data, META).items() if k != "CyclicCounter"},
                          {"CountryCode": 276, "Major": 2, "Minor": 3, "DrivingSide": 1, "SpeedUnit": 0})
-      elif address == 0x4B9:
+      elif address == 0x4BF:
+        self.assertEqual((read(data, BEGIN)["SubPathIndex"], read(data, BEGIN)["FormOfWay"]), (position["PathIndex"], 1))
+      elif address in (0x4B9, 0x4C1):
         segment = read(data, SEG)
         for name in ("PathIndex", "FuncRoadClass", "FormOfWay", "DirectionLanes", "SpeedLimit"):
           self.assertEqual(segment[name], position[name], name)
@@ -92,11 +97,11 @@ void status(uint8_t *d) { nav_status(&n, d); }
       else:
         curve = read(data, CURVE)
         self.assertEqual((curve["PathIndex"], curve["Value0"], curve["Value1"], curve["ProfileType"]), (position["PathIndex"], 511, 511, 1))
-    self.assertEqual(seen, {0, 0x4B8, 0x4B9, 0x4BA})
+    self.assertEqual(seen, {0, 0x4B8, 0x4B9, 0x4BA, 0x4C1})  # the first trial is without 0x4BF
 
   def test_three_times_then_three_times_empty_and_counters_go_up_by_one(self):
     last, block = {}, []
-    for _ in range(40 * 12):
+    for _ in range(FULL * 12):
       address, data = self.tick()
       if not address:
         self.assertEqual(block, [])
@@ -108,7 +113,7 @@ void status(uint8_t *d) { nav_status(&n, d); }
         self.assertNotEqual(block[0][1], EMPTY)
         self.assertEqual({d for _, d in block[3:]}, {EMPTY})
         address, data = block[0]
-        count = read(data, {0x4B8: META, 0x4B9: SEG, 0x4BA: CURVE}[address])["CyclicCounter"]
+        count = read(data, {0x4B8: META, 0x4B9: SEG, 0x4BA: CURVE, 0x4C1: SEG, 0x4BF: BEGIN}[address])["CyclicCounter"]
         if address in last:
           self.assertEqual(count, (last[address] + 1) % 8)
         last[address], block = count, []
@@ -139,10 +144,11 @@ void status(uint8_t *d) { nav_status(&n, d); }
       self.tick()
     out = [self.tick(on=False) for _ in range(20)]
     self.assertFalse(self.change(0x4A3)[0])
-    self.assertEqual([a for a, _ in out], [0x4B9] * 6 + [0] * 14)
-    self.assertEqual({d for _, d in out[3:6]}, {EMPTY})
-    segment = read(out[0][1], SEG)
-    self.assertEqual((segment["PathIndex"], segment["FuncRoadClass"], segment["FormOfWay"]), (0, 4, 3))
+    self.assertEqual([a for a, _ in out], [0x4B9] * 6 + [0x4C1] * 6 + [0] * 8)
+    for i in (0, 6):
+      self.assertEqual({d for _, d in out[i + 3:i + 6]}, {EMPTY})
+      segment = read(out[i][1], SEG)
+      self.assertEqual((segment["PathIndex"], segment["FuncRoadClass"], segment["FormOfWay"]), (0, 4, 3))
     self.assertEqual(self.tick()[0], 0x4B8)  # and from the start again
 
   def test_what_the_adas_unit_says(self):
@@ -154,7 +160,8 @@ void status(uint8_t *d) { nav_status(&n, d); }
     self.lib.hear(0x1EA, 32, (1 << 72 | 1 << 184).to_bytes(32, "little"), 0)
     buf = ctypes.create_string_buffer(8)
     self.lib.status(buf)
-    self.assertEqual(buf.raw[:6], bytes((ord("N"), 1, 2, 2, 1, 0b1001)))
+    self.assertEqual(buf.raw[:6], bytes((ord("N"), 1, 2, 2, 1, 0x10 | 0b1001)))
+    self.assertEqual(buf.raw[6:], bytes((TRIALS, 1)))
     scene = ctypes.create_string_buffer(32)
     self.assertTrue(self.lib.show(scene))
     self.assertEqual(int.from_bytes(scene.raw, "little"), 2 << 32)
@@ -199,7 +206,8 @@ void status(uint8_t *d) { nav_status(&n, d); }
     self.assertAlmostEqual(out[0][0], 2.0, delta=0.02)
     status = self.status()
     self.assertEqual((status["lfa"], status["seen"], status["presses"]), (2, 1, 1))
-    self.assertEqual(self.camera(60, lfa=0), [])  # the driver switched it off: not on again
+    self.assertEqual(self.camera(60, lfa=2), [])
+    self.assertEqual(len(self.camera(60, lfa=0, answers_after=1)), 2)  # it went off on the way: once more
 
   def test_lfa_press_is_the_cameras_frame_but_for_the_button(self):
     for _, sent, ours in self.camera(3):
@@ -215,7 +223,7 @@ void status(uint8_t *d) { nav_status(&n, d); }
     self.assertEqual((self.status()["presses"], self.status()["acc"]), (15, 0))
     self.assertEqual(self.camera(5, on=False), [])
     self.assertEqual(len(self.camera(60, answers_after=1)), 2)  # it answers at last
-    self.assertEqual(self.camera(60), [])  # and never again
+    self.assertEqual(self.camera(60, lfa=2), [])  # not while it is on
 
   def test_no_lfa_press_is_wasted_in_p(self):
     self.assertEqual(self.camera(300, v=0.0), [])
@@ -236,6 +244,45 @@ void status(uint8_t *d) { nav_status(&n, d); }
       for t in range(0, 10_000_000, 10_000):
         self.lib.hear(0x1E0, 16, bytes(16), t)
         self.assertFalse(self.lib.press(address, size, bytes(size), t))
+
+  def drive(self, seconds, hda=0, lfa=2, acc=1, v=25.0):
+    """Returns what was sent, by address"""
+    out = {}
+    for _ in range(int(seconds * 8)):
+      self.lib.hear(0x1E0, 16, (hda << 30 | lfa << 47).to_bytes(16, "little"), self.now % 2**32)
+      self.lib.hear(0x1A0, 32, (acc << 68).to_bytes(32, "little"), self.now % 2**32)
+      address, data = self.tick(v=v)
+      out.setdefault(address, set()).add(data)
+    return out
+
+  def trial(self):
+    buf = ctypes.create_string_buffer(8)
+    self.lib.status(buf)
+    return buf.raw[7]
+
+  def test_trials_in_turn_only_while_all_else_is_there(self):
+    for missing in ({"lfa": 0}, {"acc": 0}, {"acc": 4}, {"v": 3.0}):
+      self.drive(100, **missing)
+      self.assertEqual(self.trial(), 1, missing)
+    seen = set()
+    for i in range(TRIALS):
+      self.assertEqual(self.trial(), i + 1)
+      out = self.drive(23.5)
+      meta = [read(d, META | {"OptADAS": (40, 5)}) for d in out[0x4B8] if d != EMPTY]
+      what = {(m["CountryCode"], m["OptADAS"], 0x4BF in out, 0x4C1 in out) for m in meta}
+      self.assertEqual(len(what), 1)
+      self.assertEqual({m["CountryCode"] for m in meta}, {read(self.change(0x4A3)[1], INFO)["CountryCode"]})
+      seen |= what
+      self.drive(0.5)
+    self.assertEqual(len(seen), TRIALS)
+    self.assertEqual(self.trial(), 1)  # and again
+
+  def test_stays_where_hda_comes_on(self):
+    self.drive(24 * 4 + 10)
+    self.assertEqual(self.trial(), 5)
+    self.drive(1, hda=2)
+    self.drive(200)
+    self.assertEqual(self.trial(), 5)
 
   def test_lfa_option_in_the_log(self):
     self.tick()

@@ -6,12 +6,14 @@
 // What the DRV gets, all in ADASIS v2.3, and all of it fits together:
 //   0x4A3 the road here, 0x4B4 our place on path 8, which moves on as we drive: changed on their way, 5 times a second
 //   0x4B8 the map itself, 0x4B9 the road from a place on, 0x4BA a road without curves, so that the DRV has no curve to slow down for
+//   0x4C1 the road once more, sunnypilot's option NAV_SEGMENT_UPDATE by its name, 0x4BF where path 8 begins. Neither was ever recorded: our guess
+// What the DRV misses is not known. So one drive tries NAV_TRIALS in turn, each while its cruise and its LFA are on, and stays where HDA comes on.
 // As recorded from cars with HDA on, the latter go out three times and then three times empty (all bits set).
 // Layouts: _hyundai_reversed_ccnc_canfd.dbc in sunnypilot/opendbc f02abfaa, reverse engineered.
 //
 // HDA also needs the DRV's own LFA (the car's manual says so). After sunnypilot, the DRV takes the LFA button from the camera's 0x50 on the A-CAN. The
-// camera's wire is not cut here, so a press is a copy of the camera's last frame right behind it, with only the button set. It ends for good as soon as
-// the DRV shows its LFA, because the button is a toggle.
+// camera's wire is not cut here, so a press is a copy of the camera's last frame right behind it, with only the button set. It ends as soon as the
+// DRV shows its LFA, because the button is a toggle, and begins again when its LFA has gone off on the way.
 //
 // Only while openpilot sends steering and speed itself: then those of the DRV never reach the car. Without it the car drives with the DRV's, and must
 // not be told of a freeway in town.
@@ -21,7 +23,6 @@
 #include <stdint.h>
 
 #define NAV_PATH 8U
-#define NAV_COUNTRY 276U      // ISO 3166, one with HDA for a European car
 #define NAV_LIMIT 100U        // km/h
 #define NAV_LIMIT_CODE 21U    // up to 100 km/h
 #define NAV_LANES 3U
@@ -35,7 +36,24 @@
 #define NAV_LFA_FRAMES 2U       // of the camera's 100 a second, for one press
 #define NAV_LFA_PAUSE 2000000U  // us between two presses, and before the first one. The DRV shows its LFA some 0.14 s after one
 #define NAV_LFA_FRESH 300000U   // us, the DRV sends 0x1E0 every 50 ms
-#define NAV_STEPS 40U         // of 125 ms: every 5 s all again
+#define NAV_STEPS 64U         // of 125 ms: every 8 s all again
+#define NAV_TRIAL_TICKS 192U  // of 125 ms, 24 s: three times all of it
+
+typedef struct {
+  uint16_t country;  // ISO 3166
+  uint8_t adas;      // Country_OptADAS of 0x4B8, nobody knows its values
+  bool again;        // 0x4C1
+  bool begin;        // 0x4BF
+} nav_trial_t;
+
+static const nav_trial_t NAV_TRIALS[] = {
+  {276U, 0U, true, false}, {276U, 0U, true, true},
+  {276U, 1U, true, true}, {276U, 2U, true, true}, {276U, 3U, true, true}, {276U, 4U, true, true}, {276U, 7U, true, true}, {276U, 8U, true, true},
+  {276U, 16U, true, true}, {276U, 31U, true, true},
+  {410U, 0U, true, true}, {410U, 1U, true, true}, {804U, 0U, true, true}, {804U, 1U, true, true}, {616U, 0U, true, true}, {616U, 1U, true, true},
+  {578U, 0U, true, true}, {578U, 1U, true, true}, {826U, 0U, true, true}, {826U, 1U, true, true},
+};
+#define NAV_TRIAL_COUNT ((uint8_t)(sizeof(NAV_TRIALS) / sizeof(NAV_TRIALS[0])))
 
 typedef struct {
   bool on;
@@ -45,7 +63,9 @@ typedef struct {
   uint32_t last_us;
   bool timed;
   uint8_t step;
-  uint8_t position_count, segment_count, curve_count, map_count;
+  uint8_t position_count, segment_count, curve_count, map_count, again_count, begin_count;
+  uint8_t trial;          // of NAV_TRIALS
+  uint32_t trial_ticks;   // that it had a chance
   uint8_t piece;
   uint8_t hda;            // what the DRV says: HDA_CntrlModSta of its 0x1E0
   uint8_t acc;            // ACCMode of its 0x1A0
@@ -53,7 +73,7 @@ typedef struct {
   uint8_t hda_seen;       // times that HDA came on
   uint8_t lfa;            // HDA_LFA_SymSta of its 0x1E0
   uint8_t lfa_option;     // LFA_OptUsmSta of the same: 0 not applied, 1 off, 2 on
-  bool lfa_seen;          // its LFA was on: no more presses
+  bool lfa_seen;          // its LFA was on
   bool hud_seen;
   uint32_t hud_us;
   uint8_t presses;        // as many as it takes, counted up to 15 for the log
@@ -74,6 +94,10 @@ static void nav_init(nav_state_t *n) {
   n->segment_count = 0U;
   n->curve_count = 0U;
   n->map_count = 0U;
+  n->again_count = 0U;
+  n->begin_count = 0U;
+  n->trial = 0U;
+  n->trial_ticks = 0U;
   n->piece = 0U;
   n->hda = 0U;
   n->acc = 0U;
@@ -119,7 +143,7 @@ static void nav_drive(nav_state_t *n, bool drives, float v_ego, uint32_t now_us)
     n->step = 0U;
     n->closing = 0U;
   } else if (!drives && n->on) {
-    n->closing = 6U;
+    n->closing = 12U;
   } else {
     // as before
   }
@@ -127,6 +151,14 @@ static void nav_drive(nav_state_t *n, bool drives, float v_ego, uint32_t now_us)
     n->way += v_ego * dt;
     if (n->way >= (float)NAV_OFFSETS) {
       n->way -= (float)NAV_OFFSETS;
+    }
+  }
+  if (drives && (n->hda_seen == 0U) && (n->lfa != 0U) && ((n->acc == 1U) || (n->acc == 2U)) && (v_ego > NAV_LFA_SPEED)) {
+    n->trial_ticks++;
+    if (n->trial_ticks >= NAV_TRIAL_TICKS) {
+      n->trial_ticks = 0U;
+      n->trial = (uint8_t)((n->trial + 1U) % NAV_TRIAL_COUNT);
+      n->step = 0U;
     }
   }
   n->on = drives;
@@ -144,7 +176,7 @@ static bool nav_change(nav_state_t *n, uint32_t addr, uint8_t len, uint8_t *dat)
       nav_put(dat, 0U, 3U, 1U);                // LinkClass: freeway
       nav_put(dat, 6U, 2U, 1U);                // SpdUnit, as recorded with 100 km/h
       nav_put(dat, 8U, 8U, NAV_LIMIT);
-      nav_put(dat, 16U, 11U, NAV_COUNTRY);
+      nav_put(dat, 16U, 11U, NAV_TRIALS[n->trial].country);
       nav_put(dat, 27U, 3U, 1U);               // MapSource, as our head unit says itself
       nav_put(dat, 32U, 6U, 0x3EU);            // as recorded
       ret = true;
@@ -169,7 +201,7 @@ static bool nav_change(nav_state_t *n, uint32_t addr, uint8_t len, uint8_t *dat)
   return ret;
 }
 
-static void nav_segment(const nav_state_t *n, uint8_t *dat, uint32_t path, uint32_t place, bool freeway) {
+static void nav_segment(uint8_t count, uint8_t *dat, uint32_t path, uint32_t place, bool freeway) {
   nav_fill(dat, 0U);
   nav_put(dat, 0U, 13U, place);
   nav_put(dat, 13U, 9U, path);
@@ -179,7 +211,7 @@ static void nav_segment(const nav_state_t *n, uint8_t *dat, uint32_t path, uint3
   nav_put(dat, 36U, 4U, freeway ? NAV_LANES : 1U);
   nav_put(dat, 40U, 3U, freeway ? 4U : 0U);    // as recorded
   nav_put(dat, 43U, 2U, freeway ? 2U : 1U);    // DividedRoad
-  nav_put(dat, 45U, 3U, n->segment_count);
+  nav_put(dat, 45U, 3U, count);
 }
 
 // What there is to send to the DRV now, once per nav_drive(). Returns the address, 0 for nothing
@@ -188,19 +220,26 @@ static uint32_t nav_next(nav_state_t *n, uint8_t *dat) {
   if (!n->on) {
     if (n->closing > 0U) {
       // a common road again
-      if (n->closing > 3U) {
-        nav_segment(n, dat, 0U, 0U, false);
+      const bool again = n->closing <= 6U;
+      if (((n->closing - 1U) % 6U) >= 3U) {
+        nav_segment(again ? n->again_count : n->segment_count, dat, 0U, 0U, false);
       } else {
         nav_fill(dat, 0xFFU);
       }
       n->closing--;
-      if (n->closing == 3U) {
+      if (n->closing == 6U) {
         n->segment_count = (n->segment_count + 1U) % 8U;
+      } else if (n->closing == 0U) {
+        n->again_count = (n->again_count + 1U) % 8U;
+      } else {
+        // still the same
       }
-      ret = 0x4B9U;
+      ret = again ? 0x4C1U : 0x4B9U;
     }
   } else {
-    // 0-5 the map, 6-11 the road here, 12-17 the road ahead, 18-23 its curves, 24-29 the road further on, 30-35 the curves there, then a pause
+    // six steps each: the map, where the path begins, the road here and once more, the road ahead and once more, its curves, the road further on and
+    // once more, the curves there, then a pause
+    const nav_trial_t *trial = &NAV_TRIALS[n->trial];
     const uint8_t part = n->step / 6U;
     const uint8_t time = n->step % 6U;
     const uint32_t here = ((uint32_t)n->way / NAV_PIECE) * NAV_PIECE;
@@ -212,20 +251,41 @@ static uint32_t nav_next(nav_state_t *n, uint8_t *dat) {
       ret = 0x4B8U;
       nav_fill(dat, 0U);
       nav_put(dat, 0U, 3U, 1U);                // MapProvider, as MapSource
-      nav_put(dat, 3U, 10U, NAV_COUNTRY);
+      nav_put(dat, 3U, 10U, trial->country);
       nav_put(dat, 30U, 2U, 2U);               // version 2.3
       nav_put(dat, 32U, 4U, 3U);
       nav_put(dat, 36U, 2U, 1U);               // we drive on the right
       nav_put(dat, 38U, 2U, 0U);               // km/h
+      nav_put(dat, 40U, 5U, trial->adas);
       nav_put(dat, 45U, 3U, n->map_count);
-    } else if ((part == 1U) || (part == 2U) || (part == 4U)) {
+    } else if (part == 1U) {
+      if (trial->begin) {
+        ret = 0x4BFU;
+        nav_fill(dat, 0U);
+        nav_put(dat, 0U, 13U, nav_place(start));
+        nav_put(dat, 13U, 8U, NAV_PATH);
+        nav_put(dat, 21U, 6U, NAV_PATH);
+        nav_put(dat, 27U, 5U, 30U);            // RelativeProb: this way for sure
+        nav_put(dat, 32U, 3U, 1U);             // FuncRoadClass
+        nav_put(dat, 48U, 4U, 1U);             // FormOfWay
+        nav_put(dat, 52U, 4U, NAV_LANES);
+        nav_put(dat, 56U, 3U, n->begin_count);
+        nav_put(dat, 59U, 5U, 1U);             // LastStubAtOffset
+      }
+    } else if ((part == 2U) || (part == 4U) || (part == 7U)) {
       ret = 0x4B9U;
-      const uint32_t ahead = (part == 1U) ? 0U : ((part == 2U) ? NAV_PIECE : (2U * NAV_PIECE));
-      nav_segment(n, dat, NAV_PATH, nav_place(start + ahead), true);
-    } else if ((part == 3U) || (part == 5U)) {
+      const uint32_t ahead = (part == 2U) ? 0U : ((part == 4U) ? NAV_PIECE : (2U * NAV_PIECE));
+      nav_segment(n->segment_count, dat, NAV_PATH, nav_place(start + ahead), true);
+    } else if ((part == 3U) || (part == 5U) || (part == 8U)) {
+      if (trial->again) {
+        ret = 0x4C1U;
+        const uint32_t ahead = (part == 3U) ? 0U : ((part == 5U) ? NAV_PIECE : (2U * NAV_PIECE));
+        nav_segment(n->again_count, dat, NAV_PATH, nav_place(start + ahead), true);
+      }
+    } else if ((part == 6U) || (part == 9U)) {
       ret = 0x4BAU;
       nav_fill(dat, 0U);
-      nav_put(dat, 0U, 13U, nav_place(start + ((part == 3U) ? 0U : NAV_PIECE)));
+      nav_put(dat, 0U, 13U, nav_place(start + ((part == 6U) ? 0U : NAV_PIECE)));
       nav_put(dat, 13U, 10U, NAV_PATH);
       nav_put(dat, 23U, 10U, NAV_PIECE);       // Distance to the second value
       nav_put(dat, 33U, 10U, NAV_STRAIGHT);
@@ -246,6 +306,10 @@ static uint32_t nav_next(nav_state_t *n, uint8_t *dat) {
         n->segment_count = (n->segment_count + 1U) % 8U;
       } else if (ret == 0x4BAU) {
         n->curve_count = (n->curve_count + 1U) % 8U;
+      } else if (ret == 0x4C1U) {
+        n->again_count = (n->again_count + 1U) % 8U;
+      } else if (ret == 0x4BFU) {
+        n->begin_count = (n->begin_count + 1U) % 8U;
       } else {
         // pause
       }
@@ -295,7 +359,7 @@ static void nav_listen(nav_state_t *n, uint32_t addr, uint8_t len, const uint8_t
 static bool nav_press(nav_state_t *n, uint32_t addr, uint8_t len, uint8_t *dat, uint32_t now_us) {
   bool ret = false;
   if ((addr == 0x50U) && (len == 16U)) {
-    const bool may = n->on && (n->v > NAV_LFA_SPEED) && !n->lfa_seen && n->hud_seen && ((now_us - n->hud_us) < NAV_LFA_FRESH);
+    const bool may = n->on && (n->v > NAV_LFA_SPEED) && (n->lfa == 0U) && n->hud_seen && ((now_us - n->hud_us) < NAV_LFA_FRESH);
     // the camera asks for no steering: torque 0 is 1024
     const bool idle = (nav_get(dat, 52U, 1U) == 0U) && (nav_get(dat, 41U, 11U) == 1024U);
     const bool driver = nav_get(dat, NAV_LFA_BUTTON, 1U) != 0U;
@@ -331,16 +395,16 @@ static bool nav_show(const nav_state_t *n, uint8_t *dat) {
 }
 
 // For the log of the C4, twice a second: 'N', on (bit 0) and of the DRV its LFA (1-2), its LFA option (3-5) and whether its LFA ever was on (6),
-// HDA of the DRV, how often it came on, its cruise (0-2) and our presses of the LFA button (4-7, 15: or more), the cars it shows itself, m on the path
+// HDA of the DRV, how often it came on, its cruise (0-2) and our presses of the LFA button (4-7, 15: or more), the cars it
+// shows itself (0-3, and 1 in 4-7 for this layout), how many trials there are and the one going on, from 1
 static void nav_status(const nav_state_t *n, uint8_t *dat) {
-  const uint32_t way = (uint32_t)n->way;
   dat[0] = (uint8_t)'N';
   dat[1] = (uint8_t)((n->on ? 1U : 0U) | (uint32_t)(n->lfa << 1U) | (uint32_t)(n->lfa_option << 3U) | (n->lfa_seen ? 0x40U : 0U));
   dat[2] = n->hda;
   dat[3] = n->hda_seen;
   dat[4] = (uint8_t)(n->acc | (uint32_t)(n->presses << 4U));
-  dat[5] = n->cars;
-  dat[6] = (uint8_t)(way & 0xFFU);
-  dat[7] = (uint8_t)(way >> 8U);
+  dat[5] = n->cars | 0x10U;
+  dat[6] = NAV_TRIAL_COUNT;
+  dat[7] = n->trial + 1U;
 }
 #endif
