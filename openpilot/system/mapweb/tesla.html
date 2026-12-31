@@ -62,7 +62,7 @@ html:not(.more) #deck>:is(#top,#split,#dark,#style){display:none}
 /* Only in reverse and while the car parks by itself: at the right, under the small map */
 #park{position:fixed;right:calc(1rem + env(safe-area-inset-right));top:calc(2rem + var(--maph) + env(safe-area-inset-top));width:var(--col);height:calc(var(--sh) - var(--maph) - 7.2rem - env(safe-area-inset-bottom));max-height:27rem;display:flex;gap:.6rem;align-items:center;background:var(--card);border-radius:1.1rem;padding:.6rem .9rem .6rem .5rem;box-shadow:0 .2rem 1rem #0005;pointer-events:none;z-index:2}
 html:not(.split) #park{top:calc(1.1rem + env(safe-area-inset-top))}#park.stop{box-shadow:0 0 0 .25rem #e5302a}
-#park svg{height:100%;flex:0 0 56%;fill:none;stroke-linecap:round;stroke-linejoin:round}#park .z{stroke:#8883;stroke-width:.17}#park .l1{stroke:#e0b400}#park .l2{stroke:#f07a00}#park .l3{stroke:#e5302a}#park .way{stroke-width:.11}#park .swing{stroke:var(--dim);stroke-width:.06;stroke-dasharray:.02 .16}#park .body{fill:var(--bg);stroke:var(--ink);stroke-width:.07}#park .glass{fill:#8888}#park text{fill:var(--dim);font-size:.42px;stroke:none}
+#park svg{overflow:visible;height:100%;flex:0 0 56%;fill:none;stroke-linecap:round;stroke-linejoin:round}#park .z{stroke:#8883;stroke-width:.17}#park .l1{stroke:#e0b400}#park .l2{stroke:#f07a00}#park .l3{stroke:#e5302a}#park .way{stroke-width:.11}#park .swing{stroke:var(--dim);stroke-width:.06;stroke-dasharray:.02 .16}#park .body{fill:var(--bg);stroke:var(--ink);stroke-width:.07}#park .glass{fill:#8888}#park text{fill:var(--dim);font-size:.42px;stroke:none}
 #park div{flex:1}#park b,#park span{display:block;line-height:1.3}#park b{font-size:1.45rem;font-weight:600}#park span{color:var(--dim);font-size:1rem;font-variant-numeric:tabular-nums}#park .t1{color:var(--warn)}#park .t2{color:#e06000}#park .t3{color:#e5302a}.night #park .t3{color:#ff7a70}#park hr{border:0;border-top:1px solid #8884;margin:.6rem 0}
 .tag{position:fixed;left:0;top:0;font:600 .95rem system-ui,sans-serif;color:var(--ink);background:var(--card);border-radius:.5rem;padding:.05rem .45rem;pointer-events:none;font-variant-numeric:tabular-nums}
 #full svg{width:1.4rem;height:1.4rem;display:block;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
@@ -489,7 +489,7 @@ function follow(bend,x,y,s){const t=bend*s,c=cos(t),n=sin(t),flat=abs(bend)<1e-4
 function showPark(p,z){
   const box=$("park"),now=JSON.stringify([p||null,z||null]);if(box.dataset.now===now)return;box.dataset.now=now;box.hidden=!p;if(!p)return;
   z=z||[0,0,0,0,0,0];
-  const auto=p.auto,back=p.reverse||auto?.gear==="R",dir=back?-1:1,end=back?BODY.rear:BODY.front,top=max(...z),{half,front,rear}=BODY;
+  const auto=p.auto,back=auto?.gear?auto.gear==="R":p.reverse,dir=back?-1:1,end=back?BODY.rear:BODY.front,top=max(...z),{half,front,rear}=BODY;
   const at=([x,y])=>x.toFixed(2)+" "+(-y).toFixed(2),line=(x,y,a,b)=>{let d="";for(let i=0;i<=8;i++)d+=(i?"L":"M")+at(follow(p.bend,x,y,dir*(a+(b-a)*i/8)));return d};
   const bar=s=>`M${at(follow(p.bend,-half,end,dir*s))}L${at(follow(p.bend,half,end,dir*s))}`;
   const way=[["#e5302a",0,.5],["#e0b400",.5,1.2],["#28a558",1.2,WAY]].map(([color,a,b])=>`<path class="way" stroke="${color}" d="${line(-half,end,a,b)}${line(half,end,a,b)}${bar(b)}"/>`).join("");
@@ -500,7 +500,7 @@ function showPark(p,z){
   const zones=z.map((v,i)=>v||(i<3)!==!!back?[1,2,3].map(level=>arc(i,level)).join(""):"").join("");
   const body=`<rect class="body" x="${-half}" y="${-front}" width="${2*half}" height="${front-rear}" rx=".5"/><path class="glass" d="M-.68-2.35Q0-2.75.68-2.35L.6-1.75H-.6ZM-.6.35H.6L.66.72Q0 .9-.66.72Z"/>`;
   const turned=a=>abs(a)<5?"正":(a>0?"左 ":"右 ")+abs(a)+"°";let words=`<b>${auto?"自動停車":"倒車"}</b><span>方向盤 ${turned(p.wheel)}</span>`;
-  if(auto)words+=`<hr><b>${{search:"找車位中",found:"找到車位",ask:"準備中",on:auto.stop?"停":auto.gear==="R"?"往後走":auto.gear==="D"?"往前走":"進行中",end:"結束中"}[auto.state]}</b><span>${auto.gear?"要 "+auto.gear+" 檔":""}</span>${auto.wheel===undefined?"":`<span>要打 ${turned(auto.wheel)}</span>`}${auto.says?`<b class="t1">${{stop:"請停車",press:"按住停車鈕",brake:"放開煞車"}[auto.says]}</b>`:""}`;
+  if(auto)words+=`<hr><b>${{search:"找車位中",found:"找到車位",ask:"準備中",on:auto.says?"停著等你":auto.stop?auto.wheel!==undefined&&abs(auto.wheel-p.wheel)>30?"停著打方向盤":"停下，準備換方向":auto.gear==="R"?"往後走":auto.gear==="D"?"往前走":"進行中",end:"結束中"}[auto.state]}</b>${auto.wheel===undefined?"":`<span>要打 ${turned(auto.wheel)}</span>`}${auto.says?`<b class="t1">${{stop:"請停車",press:"按住停車鈕",brake:"放開煞車"}[auto.says]}</b>`:""}`;
   if(top)words+=`<hr><b class="t${top}">${z.map((v,i)=>v===top?ZONE[i]:"").filter(Boolean).slice(0,2).join("、")}</b><b class="t${top}">${top===3?30:top===2?60:120} 公分內</b>`;
   box.className=top===3?"stop":"";
   box.innerHTML=`<svg viewBox="-2.6 ${back?-5:-6.9} 5.2 8.8">${zones}${swing}${way}${body}</svg><div>${words}</div>`;

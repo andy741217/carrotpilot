@@ -308,7 +308,7 @@ class AutoPark:
   STATES = {4: "ask", 5: "on", 7: "end"}
   LOOKS = {128: "search", 129: "found", 130: "found", 1: "found"}  # its message in standby, once the button was pressed in D
   SAYS = {130: "stop", 1: "press", 26: "brake"}  # what it waits for, by what followed: stop here, keep the button pressed, brake off
-  GEARS = {1: "P", 2: "R", 3: "N", 4: "D"}
+  WAYS = {13: "D", 14: "R"}  # its message all the way ahead or back. The gear that it asks for is there for a moment only
 
   def __init__(self):
     self.seen = {a: (-math.inf, 0) for a in self.SIZES}
@@ -344,14 +344,14 @@ class AutoPark:
     self.seen[address] = t, int.from_bytes(data, "little")
 
   def show(self, now) -> dict | None:
-    """state, the gear it wants, go or stop, and the steering wheel in degrees, positive to the left as our own"""
+    """state, the way it goes as D or R, go or stop, and the steering wheel in degrees, positive to the left as our own"""
     (t, steer), (u, drive) = self.seen[self.STEER], self.seen[self.DRIVE]
     state = self.STATES.get(drive >> 120 & 7)
     if state is None and drive >> 124 & 1:
       state = self.LOOKS.get(drive >> 56 & 255)
     if not 0 <= now - u < self.FRESH or state is None:
       return None
-    out = {"state": state, "gear": self.GEARS.get(drive >> 128 & 7), "stop": int(drive >> 144 & 7 != 0)}
+    out = {"state": state, "gear": self.WAYS.get(drive >> 56 & 255), "stop": int(drive >> 144 & 7 != 0)}
     says = self.SAYS.get(drive >> 56 & 255)
     if says:
       out["says"] = says

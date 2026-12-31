@@ -178,8 +178,8 @@ class TestUltrasonic(unittest.TestCase):
 
 class TestAutoPark(unittest.TestCase):
   @staticmethod
-  def frames(state, gear=0, stop=0, wheel=0.0, steering=5):
-    drive = state << 120 | gear << 128 | stop << 144
+  def frames(state, message=0, stop=0, wheel=0.0, steering=5):
+    drive = state << 120 | message << 56 | stop << 144
     return (steering << 90 | (round(wheel * 10) & 0xFFFF) << 96).to_bytes(24, "little"), drive.to_bytes(32, "little")
 
   def feed(self, park, t, *args, **kw):
@@ -190,8 +190,8 @@ class TestAutoPark(unittest.TestCase):
     park = server.AutoPark()
     self.assertIsNone(park.show(10.0))
     for args, shown in (((3,), None), ((4, 0, 0, 0.0, 4), {"state": "ask", "gear": None, "stop": 0}),
-                        ((5, 2, 0, -438.0), {"state": "on", "gear": "R", "stop": 0, "wheel": -438}),
-                        ((5, 4, 5, 120.4), {"state": "on", "gear": "D", "stop": 1, "wheel": 120}), ((7, 1, 6, 0.0, 3), {"state": "end", "gear": "P", "stop": 1})):
+                        ((5, 14, 0, -438.0), {"state": "on", "gear": "R", "stop": 0, "wheel": -438}),
+                        ((5, 13, 5, 120.4), {"state": "on", "gear": "D", "stop": 1, "wheel": 120}), ((7, 8, 6, 0.0, 3), {"state": "end", "gear": None, "stop": 1})):
       self.feed(park, 10.0, *args)
       self.assertEqual(park.show(10.4), shown)
       self.assertIsNone(park.show(10.6))  # old
@@ -207,7 +207,7 @@ class TestAutoPark(unittest.TestCase):
 
   def test_only_from_the_car(self):
     from openpilot.cereal import messaging
-    steer, drive = self.frames(5, 2)
+    steer, drive = self.frames(5, 14)
     for source, seen in ((128, False), (2, False), (0, True), (1, True)):
       park, event = server.AutoPark(), messaging.new_message("can", 2)
       for frame, address, data in zip(event.can, (0x165, 0x16A), (steer, drive), strict=True):
@@ -228,7 +228,7 @@ class TestAutoPark(unittest.TestCase):
       self.assertAlmostEqual(left["bend"], 0.161, places=2)  # 6.2 m, as measured in reverse
       self.assertEqual(right["bend"], -left["bend"])
       self.assertIsNone(card("park", 0.0, 10.4))
-      self.feed(snapshot.auto_park, 11.0, 5, 4)
+      self.feed(snapshot.auto_park, 11.0, 5, 13)
       self.assertEqual(card("drive", 0.0, 11.1)["auto"]["gear"], "D")
       self.assertIsNone(card("drive", 0.0, 12.0))
 
