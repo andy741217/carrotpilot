@@ -85,6 +85,21 @@ class TestHereCheck(unittest.TestCase):
     self.assertIn("LANE_TYPE: 100%", said.getvalue())
     self.assertIn("EMPTY: 0%", said.getvalue())
 
+  def test_without_here(self):
+    with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(io.StringIO()) as said, \
+         mock.patch.multiple(here_check, KEY_FILE=Path(root) / "key", OUT_FILE=Path(root) / "out.json.gz", LANE_FOLDER=Path(root) / "lanes", share=mock.Mock(),
+                             ours=mock.Mock(return_value=[])), \
+         mock.patch.object(here_check, "key", side_effect=AssertionError), mock.patch.object(here_check, "fetch", side_effect=AssertionError), \
+         mock.patch("sys.argv", ["here_check.py", "--no-here", "23.03", "120.19"]):
+      with self.assertRaises(SystemExit):
+        here_check.main()  # nothing seen yet
+      (Path(root) / "lanes").mkdir()
+      (Path(root) / "lanes" / "20270101.csv").write_text("time,lat,lon\n" + "1,23.03,120.19\n" * 200)
+      here_check.main()
+      self.assertIn("20270101.csv", json.loads(gzip.open(Path(root) / "out.json.gz", "rt").read())["seen"])
+      here_check.share.assert_called_once()
+    self.assertIn("200 筆車道，大約 1.0 公里", said.getvalue())
+
   def test_a_refused_key(self):
     refused = here_check.urllib.error.HTTPError("", 401, "", {}, io.BytesIO(("bad " + "k" * 43).encode()))
     with mock.patch.object(here_check.urllib.request, "urlopen", side_effect=refused), self.assertRaises(SystemExit) as stop:

@@ -5,6 +5,7 @@ of it, together with the offline map and what the car has seen of the lanes, int
 On the C4:  python3 /data/openpilot/tools/ev6/here_check.py            around the last place of the car
             python3 /data/openpilot/tools/ev6/here_check.py 23.03 120.19   around another one
             python3 /data/openpilot/tools/ev6/here_check.py --new-key      with another key
+            python3 /data/openpilot/tools/ev6/here_check.py --no-here      without HERE and a key: only what the car has seen
 """
 import collections
 import getpass
@@ -159,12 +160,14 @@ def share(path):
 
 def main():
   words = [w for w in sys.argv[1:] if not w.startswith("--")]
-  secret = key("--new-key" in sys.argv)
+  here = "--no-here" not in sys.argv
+  secret = key("--new-key" in sys.argv) if here else ""
   lat, lon = place(words)
-  wanted = [(f"{layer}_FC{kind}", tile) for kind in range(1, 6) for layer in LAYERS for tile in tiles(lat, lon, kind)]
+  wanted = [(f"{layer}_FC{kind}", tile) for kind in range(1, 6) for layer in LAYERS for tile in tiles(lat, lon, kind)] if here else []
   if len(wanted) > MOST_CALLS:
     sys.exit(f"要抓 {len(wanted)} 次，太多了。")
-  print(f"車在 {lat:.4f}, {lon:.4f}。跟 HERE 要 {len(wanted)} 塊資料…")
+  if here:
+    print(f"車在 {lat:.4f}, {lon:.4f}。跟 HERE 要 {len(wanted)} 塊資料…")
   found, failed = collections.defaultdict(list), []
   for i, (layer, tile) in enumerate(wanted, 1):
     try:
@@ -172,8 +175,7 @@ def main():
     except (RuntimeError, ValueError, OSError) as e:
       failed.append(f"{layer} {tile}: {e}")
     print(f"\r  {i}/{len(wanted)}", end="", flush=True)
-  print()
-  for layer in LAYERS:
+  for layer in LAYERS if here else ():
     rows = [row for kind in range(1, 6) for row in found[f"{layer}_FC{kind}"]]
     print(f"\n{layer}：{len(rows)} 筆")
     if rows and layer in ("LANE", "LINK_ATTRIBUTE"):
@@ -181,6 +183,10 @@ def main():
   for line in failed[:5]:
     print("失敗：" + line)
   seen = {path.name: path.read_text() for path in sorted(LANE_FOLDER.glob("*.csv"))[-5:]} if LANE_FOLDER.is_dir() else {}
+  lines = sum(max(len(text.splitlines()) - 1, 0) for text in seen.values())
+  print(f"\n車子記了 {lines} 筆車道，大約 {lines * 5 / 1000:.1f} 公里。")
+  if not here and not lines:
+    sys.exit("還沒有記錄。開著手機頁開一趟再來。")
   with gzip.open(OUT_FILE, "wt", encoding="utf-8") as f:
     json.dump({"place": [lat, lon], "here": found, "failed": failed, "ours": ours(lat, lon), "seen": seen}, f, ensure_ascii=False)
   print(f"\n檔案 {OUT_FILE.stat().st_size / 1024:.0f} KB。裡面有地圖、你開過的位置和看到的車道線，沒有金鑰。")
