@@ -299,17 +299,20 @@ class Ultrasonic:
 
 class AutoPark:
   """What the parking computer does while the car parks by itself: 0x16A says the gear and whether to go, 0x165 the steering wheel. Read only.
-  Decoded from two parkings, see SPAS1 and SPAS2 in the DBC"""
-  STEER, DRIVE = 0x165, 0x16A
-  SIZES = {STEER: 24, DRIVE: 32}
+  Decoded from two parkings, see SPAS1 and SPAS2 in the DBC. With openpilot switched off carState is all zeros and the body's CAN is on bus 1, not
+  0: the gear and the steering wheel come from here then, 0x35 and 0x125"""
+  STEER, DRIVE, PEDAL, WHEEL = 0x165, 0x16A, 0x35, 0x125
+  SIZES = {STEER: 24, DRIVE: 32, PEDAL: 32, WHEEL: 16}
   RAW = {a: a.to_bytes(4, "little") for a in SIZES}
   EVERY, FRESH = 0.1, 0.5  # s
   STATES = {4: "ask", 5: "on", 7: "end"}
+  LOOKS = {128: "search", 129: "found"}  # its message in standby, once the button was pressed in D
   GEARS = {1: "P", 2: "R", 3: "N", 4: "D"}
 
   def __init__(self):
     self.seen = {a: (-math.inf, 0) for a in self.SIZES}
     self.wait = dict.fromkeys(self.SIZES, 0)
+    self.bus = 0
 
   def message(self, raw):
     """One serialized `can` event, 100 a second"""
@@ -326,6 +329,15 @@ class AutoPark:
       if frame.address in due and frame.src in (0, 1) and len(frame.dat) == self.SIZES[frame.address]:
         self.frame(event.logMonoTime / 1e9, frame.address, bytes(frame.dat))
         self.wait[frame.address] = round(self.EVERY * 100)
+        self.bus = frame.src
+
+  def car(self, now) -> tuple[bool, float] | None:
+    """In reverse, and the steering wheel in degrees, positive to the left. None while carState has them"""
+    (t, pedal), (u, wheel) = self.seen[self.PEDAL], self.seen[self.WHEEL]
+    if self.bus != 1 or not (0 <= now - t < self.FRESH and 0 <= now - u < self.FRESH):
+      return None
+    angle = wheel >> 24 & 0xFFFF
+    return pedal >> 192 & 7 == 7, (angle - (angle >> 15 << 16)) / 10
 
   def frame(self, t, address, data):
     self.seen[address] = t, int.from_bytes(data, "little")
@@ -334,6 +346,8 @@ class AutoPark:
     """state, the gear it wants, go or stop, and the steering wheel in degrees, without the side: that is not proven yet"""
     (t, steer), (u, drive) = self.seen[self.STEER], self.seen[self.DRIVE]
     state = self.STATES.get(drive >> 120 & 7)
+    if state is None and drive >> 124 & 1:
+      state = self.LOOKS.get(drive >> 56 & 255)
     if not 0 <= now - u < self.FRESH or state is None:
       return None
     out = {"state": state, "gear": self.GEARS.get(drive >> 128 & 7), "stop": int(drive >> 144 & 7 != 0)}
@@ -370,6 +384,17 @@ class Snapshot:
     self.route_id = 0
     self.route_json = b""
     self.last = 0.0
+
+  def park(self, cs, now) -> dict | None:
+    """The small picture in reverse and while the car parks by itself, with the way that it goes with the wheel as it is"""
+    auto, car = self.auto_park.show(now), self.auto_park.car(now)
+    if car is None and cs is not None:
+      car = str(getattr(cs, "gearShifter", "")) == "reverse", cs.steeringAngleDeg
+    if car is None or not (car[0] or auto is not None):
+      return None
+    reverse, wheel = car
+    bend = math.tan(WHEELBASE * STEER_TO_CURVE * wheel) / WHEELBASE
+    return {"reverse": int(reverse), "bend": round(bend, 4), "wheel": round(wheel)} | ({"auto": auto} if auto is not None else {})
 
   def lane(self, model, now, speed):
     """m from us to the middle of our lane, to the left: only to lay the map right, GPS is some metres wrong. The car's own camera goes first"""
@@ -443,7 +468,13 @@ class Snapshot:
     out = {"notes": [], "metric": self.metric, "vehicles": [], "returns": [], "path": None, "pose": None, "blind": [0, 0]}
     cs, model, radar = fresh("carState"), fresh("modelV2"), fresh("radarTracks")
     out["live"] = cs is not None
-    if cs is None:
+    near = self.ultrasonic.show(now)
+    if near is not None:
+      out["near"] = near
+    park = self.park(cs, now)
+    if park is not None:
+      out["park"] = park
+    if cs is None:  # also with openpilot switched off, as for a parking by the car itself: the small picture is all that there is then
       return dumps(out)
 
     here = fresh("liveMapDataSP")
@@ -473,14 +504,6 @@ class Snapshot:
     drv = self.drv.show(now)
     if drv is not None:
       out["drv"] = drv
-    near = self.ultrasonic.show(now)
-    if near is not None:
-      out["near"] = near
-    auto = self.auto_park.show(now)
-    reverse = str(getattr(cs, "gearShifter", "")) == "reverse"
-    if reverse or auto is not None:  # the small picture with the way that the car goes with the wheel as it is
-      bend = math.tan(WHEELBASE * STEER_TO_CURVE * cs.steeringAngleDeg) / WHEELBASE
-      out["park"] = {"reverse": int(reverse), "bend": round(bend, 4), "wheel": round(cs.steeringAngleDeg)} | ({"auto": auto} if auto is not None else {})
 
     out["lamps"] = [int(cs.brakePressed or cs.aEgo < BRAKING), int(cs.leftBlinker), int(cs.rightBlinker)]
     signals = fresh("customReservedRawData2")

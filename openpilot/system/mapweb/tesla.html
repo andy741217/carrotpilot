@@ -470,7 +470,7 @@ function accept(m){
   $("notes").replaceChildren(...m.notes.map(n=>Object.assign(document.createElement("div"),{textContent:NOTES[n]||n})));
   showModes(m);$("where").firstChild.textContent=m.road||"";
   const a=$("alert");a.hidden=!m.alert;if(m.alert)a.replaceChildren(m.alert[0],Object.assign(document.createElement("small"),{textContent:m.alert[1]}));
-  tour(m);guide(m);showSignals(m);showNear(m.live&&!m.park&&m.near);showPark(m.live&&m.park,m.near);
+  tour(m);guide(m);showSignals(m);showNear(m.live&&!m.park&&m.near);showPark(m.park,m.near);
 }
 // The car's six ultrasonic zones while something is near: front left, middle, right, rear left, middle, right. Three bands each, more of
 // them the nearer the obstacle, from the outside in. There are no centimetres on the CAN
@@ -500,7 +500,7 @@ function showPark(p,z){
   const zones=z.map((v,i)=>v||(i<3)!==!!back?[1,2,3].map(level=>arc(i,level)).join(""):"").join("");
   const body=`<rect class="body" x="${-half}" y="${-front}" width="${2*half}" height="${front-rear}" rx=".5"/><path class="glass" d="M-.68-2.35Q0-2.75.68-2.35L.6-1.75H-.6ZM-.6.35H.6L.66.72Q0 .9-.66.72Z"/>`;
   let words=`<b>${auto?"自動停車":"倒車"}</b><span>方向盤 ${abs(p.wheel)<5?"正":(p.wheel>0?"左 ":"右 ")+abs(p.wheel)+"°"}</span>`;
-  if(auto)words+=`<hr><b>${{ask:"準備中",on:auto.stop?"停":auto.gear==="R"?"往後走":auto.gear==="D"?"往前走":"進行中",end:"結束中"}[auto.state]}</b><span>${auto.gear?"要 "+auto.gear+" 檔":""}</span>${auto.wheel===undefined?"":`<span>方向盤要 ${auto.wheel}°</span>`}`;
+  if(auto)words+=`<hr><b>${{search:"找車位中",found:"找到車位",ask:"準備中",on:auto.stop?"停":auto.gear==="R"?"往後走":auto.gear==="D"?"往前走":"進行中",end:"結束中"}[auto.state]}</b><span>${auto.gear?"要 "+auto.gear+" 檔":""}</span>${auto.wheel===undefined?"":`<span>方向盤要 ${auto.wheel}°</span>`}`;
   if(top)words+=`<hr><b class="t${top}">${z.map((v,i)=>v===top?ZONE[i]:"").filter(Boolean).slice(0,2).join("、")}</b><b class="t${top}">${top===3?30:top===2?60:120} 公分內</b>`;
   box.className=top===3?"stop":"";
   box.innerHTML=`<svg viewBox="-2.6 ${back?-5:-6.9} 5.2 8.8">${zones}${swing}${way}${body}</svg><div>${words}</div>`;
@@ -655,7 +655,7 @@ function draw(now){
   load=mix(load,dt,.02);if(load>.055&&ratio>1){ratio=max(1,ratio*.75);load=.033;gl.setPixelRatio(ratio);resize()}  // too slow for this many pixels
   const stale=performance.now()-received>1500,on=state&&state.live&&!stale,cover=$("cover");cover.hidden=!!on;
   if(performance.now()-asked>5000){config();daytime()}
-  if(!on){const weak=!!state&&state.live&&stale&&performance.now()-received<4000;cover.classList.toggle("soft",weak);cover.textContent=weak?"訊號不穩…":!state||stale?"連線中斷，重新連線中…":"等待車輛啟動";$("alert").hidden=$("go").hidden=$("trip").hidden=$("sign").hidden=true;for(const t of tag)t.hidden=true;if(!state||stale)$("nav").hidden=true;pathNow=place=pose=null;showSignals({});showNear(null);showPark(null);$("diag").hidden=!state||stale;moveMap(k);return}
+  if(!on){const weak=!!state&&state.live&&stale&&performance.now()-received<4000;cover.classList.toggle("soft",weak);cover.textContent=weak?"訊號不穩…":!state||stale?"連線中斷，重新連線中…":"等待車輛啟動";$("alert").hidden=$("go").hidden=$("trip").hidden=$("sign").hidden=true;for(const t of tag)t.hidden=true;if(!state||stale)$("nav").hidden=true;pathNow=place=pose=null;showSignals({});showNear(null);if(!state||stale)showPark(null);$("diag").hidden=!state||stale;moveMap(k);return}
   $("diag").hidden=true;  // only while the car is off
   place=glide(place,geo&&local(geo),dt,k);pose=glide(pose,state.pose,dt,k);
   const m=state,v=m.speed/(m.metric?3.6:2.237),blink=floor(now/380)%2;

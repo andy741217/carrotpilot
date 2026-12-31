@@ -196,6 +196,12 @@ class TestAutoPark(unittest.TestCase):
       self.assertEqual(park.show(10.4), shown)
       self.assertIsNone(park.show(10.6))  # old
 
+  def test_looks_for_a_space(self):
+    park = server.AutoPark()
+    for on, message, state in ((1, 128, "search"), (1, 129, "found"), (1, 133, None), (0, 128, None)):
+      park.frame(10.0, park.DRIVE, (3 << 120 | on << 124 | message << 56).to_bytes(32, "little"))
+      self.assertEqual((park.show(10.1) or {}).get("state"), state)
+
   def test_only_from_the_car(self):
     from openpilot.cereal import messaging
     steer, drive = self.frames(5, 2)
@@ -222,6 +228,21 @@ class TestAutoPark(unittest.TestCase):
       self.feed(snapshot.auto_park, 11.0, 5, 4)
       self.assertEqual(card("drive", 0.0, 11.1)["auto"]["gear"], "D")
       self.assertIsNone(card("drive", 0.0, 12.0))
+
+
+  def test_with_openpilot_switched_off(self):
+    """carState is not valid then, the body's CAN is on bus 1"""
+    from openpilot.cereal import messaging
+    with tempfile.TemporaryDirectory() as root:
+      for bus, shown in ((1, True), (0, False)):
+        snapshot = server.Snapshot(root, 1.52, True)
+        event = messaging.new_message("can", 2)
+        for frame, address, data in zip(event.can, (0x35, 0x125), ((7 << 192).to_bytes(32, "little"), ((-3000 & 0xFFFF) << 24).to_bytes(16, "little")), strict=True):
+          frame.address, frame.src, frame.dat = address, bus, data
+        snapshot.auto_park.message(event.to_bytes())
+        out = json.loads(snapshot.update(Sm(), event.logMonoTime / 1e9))
+        self.assertFalse(out["live"])
+        self.assertEqual(out.get("park", {}).get("wheel"), -300 if shown else None)
 
 
 def packed(*fields):
