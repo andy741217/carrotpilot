@@ -236,6 +236,12 @@ int fill(uint8_t *d, uint8_t l, uint32_t t) { return cars_fill(&s, d, l, t); }
         self.openpilot(lead=lead)
         self.assertEqual(set(self.step()), shown)
 
+  def test_the_empty_slots_with_hda_on_and_hardly_any_speed(self):
+    own = put([(start, 3, 4) for *_, start in SLOTS.values()], 32)  # as recorded, no distance in any of them
+    self.drive(2, [("ahead", 20.0, 3.4, 0.0)], message=own)
+    self.assertEqual((bits(self.data, 72, 3), bits(self.data, 96, 3)), (1, 4))
+    self.assertAlmostEqual(bits(self.data, 46, 11) / 10, 20.0, delta=0.3)
+
   def test_only_empty_slots_are_written(self):
     own = put([(72, 3, 2), (46, 11, 123), (64, 7, 31)], 32)
     out = self.drive(2, [("ahead", 20.0, 3.4, 0.0), ("ahead", 25.0, -3.4, 0.0)], message=own)[-1]

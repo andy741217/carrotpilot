@@ -641,8 +641,9 @@ static bool cars_fill(cars_state_t *s, uint8_t *dat, uint8_t len, uint32_t now) 
       for (int slot = 0; slot < 4; slot++) {
         const uint8_t *f = FIELDS[slot];
         const int track = s->slots[slot].track;
-        // A car that the ADAS unit shows itself stays as it is
-        if ((track >= 0) && (cars_bits(dat, f[4], 3U) == 0U) && !cars_is_lead(s, slot, now)) {
+        // A car that the ADAS unit shows itself stays as it is. With HDA on and hardly any speed it says 4 without a distance in all of them: nobody
+        const bool empty = (cars_bits(dat, f[4], 3U) == 0U) || (cars_bits(dat, f[0], f[1]) == 0U);
+        if ((track >= 0) && empty && !cars_is_lead(s, slot, now)) {
           const cars_track_t *k = &s->tracks[track];
           const float distance = cars_clip(cars_abs(k->draw_x), 0.4f, (slot < 2) ? CARS_MAX_FRONT : 25.5f);
           const float lateral = cars_clip(cars_abs(k->draw_y) - 0.5f, 2.7f, 6.3f);

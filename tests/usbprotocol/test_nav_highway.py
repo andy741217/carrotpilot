@@ -156,7 +156,7 @@ void status(uint8_t *d) { nav_status(&n, d); }
     for hda in (0, 1, 2, 0, 2):
       self.lib.hear(0x1E0, 16, hud(hda), 0)
     self.lib.hear(0x1A0, 32, (1 << 68).to_bytes(32, "little"), 0)
-    self.lib.hear(0x1EA, 32, (1 << 72 | 1 << 184).to_bytes(32, "little"), 0)
+    self.lib.hear(0x1EA, 32, (1 << 72 | 200 << 46 | 4 << 96 | 4 << 160 | 1 << 184 | 50 << 163).to_bytes(32, "little"), 0)  # 4 without a distance: nobody
     buf = ctypes.create_string_buffer(8)
     self.lib.status(buf)
     self.assertEqual(buf.raw[:6], bytes((ord("N"), 1, 2, 2, 1, 0x10 | 0b1001)))

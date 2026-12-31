@@ -48,7 +48,7 @@ typedef struct {
 } nav_trial_t;
 
 // Of 21 tried on the EV6 HDA came on, and the DRV showed the cars beside it, with the first one here: Country_OptADAS 1. The second one was the one
-// before it, only for the case that the change from one to the other was what did it.
+// before it. HDA came on within 0.3 s of the change, when only 0x4B8 and 0x4A3 had been sent anew, so 0x4BF did not do it.
 static const nav_trial_t NAV_TRIALS[] = {
   {276U, 1U, true, true, false}, {276U, 0U, true, false, false},
 };
@@ -344,10 +344,10 @@ static void nav_listen(nav_state_t *n, uint32_t addr, uint8_t len, const uint8_t
   } else if ((addr == 0x1A0U) && (len == 32U)) {
     n->acc = (uint8_t)nav_get(dat, 68U, 3U);
   } else if ((addr == 0x1EAU) && (len == 32U)) {
-    static const uint8_t SHOWN[4] = {72U, 96U, 160U, 184U};
+    static const uint8_t SHOWN[4][3] = {{72U, 46U, 11U}, {96U, 75U, 11U}, {160U, 139U, 8U}, {184U, 163U, 8U}};  // and the distance: start, size
     n->cars = 0U;
     for (uint32_t i = 0U; i < 4U; i++) {
-      if (nav_get(dat, SHOWN[i], 3U) != 0U) {
+      if ((nav_get(dat, SHOWN[i][0], 3U) != 0U) && (nav_get(dat, SHOWN[i][1], SHOWN[i][2]) != 0U)) {
         n->cars |= (uint8_t)(1U << i);
       }
     }
