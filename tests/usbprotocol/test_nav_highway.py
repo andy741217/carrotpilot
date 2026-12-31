@@ -164,12 +164,12 @@ void status(uint8_t *d) { nav_status(&n, d); }
   # a frame of the EV6's camera, as recorded
   CAMERA = bytes.fromhex("000000" "02400008006400010000000000")
 
-  def camera(self, seconds, answers_after=None, on=True, frame=CAMERA, hud=True, lfa=0):
+  def camera(self, seconds, answers_after=None, on=True, frame=CAMERA, hud=True, lfa=0, v=25.0):
     """The A-CAN with the camera's 0x50, and the DRV that switches LFA with every press, 0.14 s later. Returns (time in s, frame) of ours"""
     out, start, held, change = [], self.now, False, None
     for i in range(int(seconds * 100)):
       now = (start + i * 10_000) % 2**32
-      self.lib.drive(on, 25.0, now)
+      self.lib.drive(on, v, now)
       if change is not None and i >= change:
         lfa, change = 2 - lfa, None
       if hud and i % 5 == 0:
@@ -214,10 +214,16 @@ void status(uint8_t *d) { nav_status(&n, d); }
     self.assertEqual(self.status()["presses"], 5)
     self.assertEqual(self.camera(5, on=False) + self.camera(60), [])  # nor after openpilot comes back
 
+  def test_no_lfa_press_is_wasted_in_p(self):
+    self.assertEqual(self.camera(300, v=0.0), [])
+    out = self.camera(20, v=8.0, answers_after=1)
+    self.assertEqual(len(out), 2)
+    self.assertEqual(self.status()["seen"], 1)
+
   def test_no_lfa_press(self):
     torque = int.from_bytes(self.CAMERA, "little")
     steers, asks, button = torque | 1 << 52, torque + (5 << 41), torque | 1 << 56
-    for case in ({"on": False}, {"hud": False}, {"lfa": 1}, {"lfa": 2}, *({"frame": f.to_bytes(16, "little")} for f in (steers, asks, button))):
+    for case in ({"on": False}, {"v": 0.0}, {"v": 5.5}, {"hud": False}, {"lfa": 1}, {"lfa": 2}, *({"frame": f.to_bytes(16, "little")} for f in (steers, asks, button))):
       with self.subTest(**case):
         self.lib.init()
         self.assertEqual(self.camera(20, **case), [])

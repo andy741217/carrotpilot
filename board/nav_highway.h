@@ -31,6 +31,7 @@
 #define NAV_STATUS 0x18DAF1E6U  // to the log: a 29 bit diagnostic address that no ECU of the car has
 #define NAV_LFA_ICON 47U        // bit of 0x1E0, two of them, 0: off
 #define NAV_LFA_BUTTON 56U      // bit of 0x50
+#define NAV_LFA_SPEED 5.6f      // m/s: openpilot sends from the start on, and presses in P would be wasted
 #define NAV_LFA_FRAMES 2U       // of the camera's 100 a second, for one press
 #define NAV_LFA_PAUSE 2000000U  // us between two presses, and before the first one. The DRV shows its LFA some 0.14 s after one
 #define NAV_LFA_PRESSES 5U      // at most, until the car is switched off
@@ -41,6 +42,7 @@ typedef struct {
   bool on;
   uint32_t closing;       // frames that still have to take the freeway back
   float way;              // m on the path
+  float v;                // m/s
   uint32_t last_us;
   bool timed;
   uint8_t step;
@@ -65,6 +67,7 @@ static void nav_init(nav_state_t *n) {
   n->on = false;
   n->closing = 0U;
   n->way = 0.0f;
+  n->v = 0.0f;
   n->last_us = 0U;
   n->timed = false;
   n->step = 0U;
@@ -128,6 +131,7 @@ static void nav_drive(nav_state_t *n, bool drives, float v_ego, uint32_t now_us)
     }
   }
   n->on = drives;
+  n->v = v_ego;
   n->last_us = now_us;
   n->timed = true;
 }
@@ -292,7 +296,7 @@ static void nav_listen(nav_state_t *n, uint32_t addr, uint8_t len, const uint8_t
 static bool nav_press(nav_state_t *n, uint32_t addr, uint8_t len, uint8_t *dat, uint32_t now_us) {
   bool ret = false;
   if ((addr == 0x50U) && (len == 16U)) {
-    const bool may = n->on && !n->lfa_seen && n->hud_seen && ((now_us - n->hud_us) < NAV_LFA_FRESH);
+    const bool may = n->on && (n->v > NAV_LFA_SPEED) && !n->lfa_seen && n->hud_seen && ((now_us - n->hud_us) < NAV_LFA_FRESH);
     // the camera asks for no steering: torque 0 is 1024
     const bool idle = (nav_get(dat, 52U, 1U) == 0U) && (nav_get(dat, 41U, 11U) == 1024U);
     const bool driver = nav_get(dat, NAV_LFA_BUTTON, 1U) != 0U;
