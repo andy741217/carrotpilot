@@ -232,8 +232,8 @@ class TestRoadMap(unittest.TestCase):
     self.assertEqual(road_map.repaint(MIDDLE, ("dashed", True)), road_map.SMALL)
     self.assertEqual(road_map.repaint(MIDDLE, ("dashed", False)), MIDDLE)  # these cannot both be true
     self.assertEqual(road_map.repaint(DASHED, ("double", True)), DASHED)
-    self.assertEqual(road_map.repaint(DASHED, ("solid", False)), EDGE)
-    self.assertEqual(road_map.repaint(EDGE, ("solid", True)), road_map.YELLOW)
+    self.assertEqual(road_map.repaint(DASHED, ("solid", False)), DASHED)  # between lanes that go the same way
+    self.assertEqual(road_map.repaint(EDGE, ("solid", True)), EDGE)  # at the side
 
   def test_oncoming_stay_left_of_the_yellow_line(self):
     for bearing, east in ((0.0, LANE / 2), (180.0, -LANE / 2)):

@@ -116,12 +116,12 @@ LOOKS = {("dashed", False): DASHED, ("dashed", True): SMALL,
 
 
 def repaint(look, seen) -> int:
-  """What a line of the map looks like where the car sees one. What divides us from the oncoming traffic is yellow, the car often calls it white.
-  Where both cannot be true the map stays as it is: yellow between two lanes that go our way, or white dashes towards the oncoming traffic"""
-  kind, yellow = seen
-  if look == YELLOW or (look == DASHED and yellow) or (look == MIDDLE and seen == ("dashed", False)):
+  """What a line of the map looks like where the car sees one. Only the line towards the oncoming traffic follows the car: between lanes that go the same way
+  there are always dashes, and at the side always a solid white line. That line is yellow, the car often calls it white"""
+  kind, _ = seen
+  if look not in (MIDDLE, SMALL) or seen == ("dashed", False):
     return look
-  return LOOKS[kind, yellow or look in (MIDDLE, SMALL, YELLOW)]
+  return LOOKS[kind, True]
 
 
 def opposite(points, way, left, starts, ways, long, which, widths) -> np.ndarray:
