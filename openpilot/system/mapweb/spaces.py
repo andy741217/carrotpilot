@@ -1,0 +1,180 @@
+"""Free parking spaces beside the car, out of the sector scan of the two corner radars. For the picture on the phone only: nothing here moves the car.
+
+Each side gives 56 distances 20 times a second, and it sees what stands. From the 21st on they are 2.5 degrees apart, from straight to the side to
+straight ahead, seen from the front corner of the car: with any other place, or turned the other way, the picture of a row of parked cars gets blurred
+once the car turns (two parkings of 2027-01-01). The first 20 are not understood well enough and are left out.
+"""
+import math
+import struct
+from collections import deque
+
+import numpy as np
+
+WHEELBASE, STEER_RATIO, UNDERSTEER = 2.9, 16.0, 0.97
+CORNER = 4.0, 0.95  # m, the radar from the middle of the rear axle: ahead, and to its side
+FIRST, STEP = 20, math.radians(2.5)
+OFFSETS = (3, 8, 12, 16, 20, 24, 28)
+ANGLES = (np.arange(56 - FIRST) + 0.5) * STEP
+MAX_RANGE = 9.0
+KEEP = 28.0  # m of driving
+MAX_SPEED = 25 / 3.6
+CELL = 0.2
+BACK, AHEAD = 22.0, 9.0  # m from the rear axle, where spaces are looked for
+FACE = 1.3, 6.5  # m from the middle of the car to the row
+DEEP = 2.0  # m behind the faces of the row that have to be free
+HITS, PASSES = 3, 3
+MIN_WIDTH, MAX_WIDTH = 2.2, 9.0
+FITS = 2.3  # m, for a car of 1.89 m. Its doors need more
+PAST = 3.5  # m from the middle of a space to our rear axle where the car's own parking said stop, and went straight in. One example
+
+
+class Spaces:
+  def __init__(self):
+    self.x = self.y = self.heading = self.way = 0.0
+    self.t = None
+    self.scans = deque()  # (way, side 1 left -1 right, radar x, radar y, points as an array of x and y)
+    self.parts = {1: {}, -1: {}}
+
+  def move(self, t, speed, angle):
+    """speed in m/s, negative in reverse, and the steering wheel in degrees, positive to the left"""
+    if self.t is not None and 0 <= t - self.t < 0.5:
+      step = speed * (t - self.t)
+      self.heading += math.tan(math.radians(angle / STEER_RATIO)) / WHEELBASE * UNDERSTEER * step
+      self.x += math.cos(self.heading) * step
+      self.y += math.sin(self.heading) * step
+      self.way += abs(step)
+    elif self.t is not None:
+      self.scans.clear()  # nobody knows where we are now
+    self.t = t
+    if abs(speed) > MAX_SPEED:
+      self.scans.clear()
+    while self.scans and self.way - self.scans[0][0] > KEEP:
+      self.scans.popleft()
+
+  def scan(self, side, part, data):
+    """One of the eight messages of a side"""
+    parts = self.parts[side]
+    parts[part] = [struct.unpack_from("<H", data, offset)[0] for offset in OFFSETS]
+    if part != 7 or len(parts) != 8:
+      return
+    distance = np.array([v for i in range(8) for v in parts[i]][FIRST:]) / 100
+    parts.clear()
+    if self.scans and self.scans[-1][1] == side and self.way - self.scans[-1][0] < 0.02 or \
+       len(self.scans) > 1 and self.scans[-2][1] == side and self.way - self.scans[-2][0] < 0.02:
+      return  # we stand
+    seen = (distance > 0.3) & (distance < MAX_RANGE)
+    ahead, left = CORNER[0] + distance * np.sin(ANGLES), side * (CORNER[1] + distance * np.cos(ANGLES))
+    c, s = math.cos(self.heading), math.sin(self.heading)
+    points = np.stack((self.x + ahead * c - left * s, self.y + ahead * s + left * c), 1)[seen]
+    self.scans.append((self.way, side, self.x + CORNER[0] * c - side * CORNER[1] * s, self.y + CORNER[0] * s + side * CORNER[1] * c, points))
+
+  def seen(self, side):
+    """Radar places and points of a side as we stand now: ahead of the rear axle, and away from us to that side"""
+    scans = [q for q in self.scans if q[1] == side and len(q[4])]
+    if not scans:
+      return None
+    c, s = math.cos(self.heading), math.sin(self.heading)
+    turn = np.array(((c, -s * side), (s, c * side)))
+    points = (np.concatenate([q[4] for q in scans]) - (self.x, self.y)) @ turn
+    radar = (np.repeat([q[2:4] for q in scans], [len(q[4]) for q in scans], axis=0) - (self.x, self.y)) @ turn
+    return radar, points
+
+  def find(self, side):
+    """(face of the row, cells that are taken, spaces as [from, to]), in m ahead of the rear axle"""
+    both = self.seen(side)
+    if both is None:
+      return None
+    radar, points = both
+    n = round((BACK + AHEAD) / CELL)
+    cell = np.floor((points[:, 0] + BACK) / CELL).astype(int)
+    near = (cell >= 0) & (cell < n) & (points[:, 1] > FACE[0]) & (points[:, 1] < FACE[1])
+    depth = np.floor(points[near, 1] / CELL).astype(int)
+    grid = np.zeros((n, round(FACE[1] / CELL) + 1), int)
+    np.add.at(grid, (cell[near], depth), 1)
+    solid = grid + np.pad(grid, ((0, 0), (0, 1)))[:, 1:] >= HITS
+    first = np.where(solid.any(1), solid.argmax(1) * CELL, np.inf)
+    if np.isfinite(first).sum() < 8:
+      return None
+    face = float(np.percentile(first[np.isfinite(first)], 30))
+    taken = first < face + 1.2
+    # a cell is free when the radar looked through it well behind the faces
+    line = face + DEEP
+    through = points[:, 1] > line
+    a, b = radar[through], points[through]
+    cross = a[:, 0] + (b[:, 0] - a[:, 0]) * (line - a[:, 1]) / (b[:, 1] - a[:, 1])
+    k = np.floor((cross + BACK) / CELL).astype(int)
+    passed = np.bincount(k[(k >= 0) & (k < n)], minlength=n)
+    spaces, start = [], None
+    for i in range(n):
+      if taken[i]:
+        if start is not None and MIN_WIDTH <= (i - start) * CELL <= MAX_WIDTH and passed[start:i].sum() >= PASSES * (i - start) / 2:
+          spaces.append([round(start * CELL - BACK, 1), round(i * CELL - BACK, 1)])
+        start = i + 1
+    return face, taken, spaces
+
+  def show(self) -> dict | None:
+    """The side with the space that is closest to being right for a parking backwards: taken and free as [from, to], and how far to go still"""
+    best = None
+    for side in (1, -1):
+      row = self.find(side)
+      if row is None:
+        continue
+      face, taken, spaces = row
+      edges = np.flatnonzero(np.diff(np.concatenate(([0], taken.astype(int), [0]))))
+      blocks = [[round(float(a * CELL - BACK), 1), round(float(b * CELL - BACK), 1)] for a, b in edges.reshape(-1, 2)]
+      out = {"side": side, "face": round(face, 1), "taken": blocks, "free": spaces}
+      fit = [q for q in spaces if q[1] - q[0] >= FITS]
+      rank = math.inf
+      if fit:
+        space = min(fit, key=lambda q: abs((q[0] + q[1]) / 2 + PAST))
+        out |= {"best": spaces.index(space), "go": round((space[0] + space[1]) / 2 + PAST, 1)}
+        rank = abs(out["go"])
+      if best is None or rank < best[0]:
+        best = rank, out
+    return best[1] if best else None
+
+
+class SpacesFeed:
+  """The same out of the serialized `can` events. The body's CAN and the radars are on bus 0 and 1, or on 1 and 0 with openpilot switched off"""
+  SPEED, WHEEL, GEAR = 0xA0, 0x125, 0x35
+  SIZES = {SPEED: 24, WHEEL: 16, GEAR: 32}
+  RADARS = {base + i: (side, i) for base, side in ((0x270, 1), (0x288, -1)) for i in range(8)}
+  RAW = [a.to_bytes(4, "little") for a in RADARS]
+
+  def __init__(self):
+    self.spaces = Spaces()
+    self.speed = self.wheel = 0.0
+    self.back = False
+    self.wait = 0
+
+  def message(self, raw):
+    self.wait -= 1
+    if self.wait > 0 or not any(a in raw for a in self.RAW):
+      return
+    from openpilot.cereal import messaging
+    event = messaging.log_from_bytes(raw)
+    radar = []
+    for frame in event.can:
+      address = frame.address
+      if frame.src > 1:
+        continue
+      if address in self.RADARS:
+        if len(frame.dat) == 32:
+          radar.append((*self.RADARS[address], bytes(frame.dat)))
+      elif address in self.SIZES and len(frame.dat) == self.SIZES[address]:
+        self.body(address, bytes(frame.dat))
+    self.spaces.move(event.logMonoTime / 1e9, -self.speed if self.back else self.speed, self.wheel)
+    if self.speed > MAX_SPEED:
+      self.wait = 20  # nothing to look for, look at the speed again soon
+      return
+    for q in radar:
+      self.spaces.scan(*q)
+
+  def body(self, address, data):
+    if address == self.GEAR:
+      self.back = data[24] & 7 == 7
+    elif address == self.WHEEL:
+      self.wheel = int.from_bytes(data[3:5], "little", signed=True) / 10
+    else:
+      value = int.from_bytes(data, "little")
+      self.speed = sum(value >> bit & 0x3FFF for bit in (64, 80, 96, 112)) / 4 * 0.03125 / 3.6

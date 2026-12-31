@@ -3,6 +3,7 @@ import http.client
 import importlib.util
 import json
 import math
+import struct
 import sys
 import tempfile
 import threading
@@ -246,6 +247,56 @@ class TestAutoPark(unittest.TestCase):
         out = json.loads(snapshot.update(Sm(), event.logMonoTime / 1e9))
         self.assertFalse(out["live"])
         self.assertEqual(out.get("park", {}).get("wheel"), -300 if shown else None)
+
+
+class TestSpaces(unittest.TestCase):
+  """A row of cars beside us that the radar in the front corner looks along, as we drive by"""
+  @staticmethod
+  def drive(cars, side=1, way=16.0, face=3.4, wall=8.4, speed=1.0):
+    from openpilot.system.mapweb import spaces as module
+    found, t = module.Spaces(), 10.0
+    for step in range(round(way / speed * 20)):
+      t += 0.05
+      found.move(t, speed, 0.0)
+      ox, oy = found.x + module.CORNER[0], module.CORNER[1]
+      ranges = [0] * 20
+      for a in module.ANGLES:
+        hits = [(wall - oy) / math.cos(a)]
+        for lo, hi in cars:
+          x = ox + (face - oy) * math.tan(a)
+          if lo <= x <= hi:
+            hits.append((face - oy) / math.cos(a))
+          elif ox < lo and face < oy + (lo - ox) / math.tan(a) < wall:
+            hits.append((lo - ox) / math.sin(a))
+        ranges.append(min(round(min(hits) * 100), 65535))
+      for part in range(8):
+        data = bytearray(32)
+        for offset, value in zip(module.OFFSETS, ranges[part * 7:part * 7 + 7], strict=True):
+          struct.pack_into("<H", data, offset, value)
+        found.scan(side, part, bytes(data))
+    return found
+
+  def test_finds_the_space_and_where_to_stop(self):
+    cars = [(4.0, 6.0), (6.5, 8.5), (11.3, 13.3), (13.8, 15.8), (16.3, 18.3)]  # 2.8 m free around 9.9
+    for side in (1, -1):
+      shown = self.drive(cars, side, way=12.0).show()
+      self.assertEqual((shown["side"], len(shown["free"]), shown["best"]), (side, 1, 0))
+      lo, hi = shown["free"][0]
+      self.assertAlmostEqual(lo, 8.5 - 12, delta=0.35)
+      self.assertAlmostEqual(hi, 11.3 - 12, delta=0.35)
+      self.assertAlmostEqual(shown["go"], 9.9 - 12 + 3.5, delta=0.3)
+
+  def test_nothing_in_a_full_row_or_without_one(self):
+    full = [(4.0 + 2.5 * i, 6.0 + 2.5 * i) for i in range(8)]
+    self.assertEqual(self.drive(full).show()["free"], [])
+    self.assertIsNone(self.drive([], wall=30.0).show())
+
+  def test_forgets_when_we_are_fast_or_data_is_missing(self):
+    cars = [(4.0, 6.0), (6.5, 8.5), (11.3, 13.3), (13.8, 15.8)]
+    for t, speed in ((0.05, 9.0), (2.0, 1.0)):
+      found = self.drive(cars)
+      found.move(found.t + t, speed, 0.0)
+      self.assertIsNone(found.show())
 
 
 def packed(*fields):

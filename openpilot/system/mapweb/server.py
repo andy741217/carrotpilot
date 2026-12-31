@@ -38,6 +38,7 @@ from openpilot.system.mapweb.lane_log import LaneLog
 from openpilot.system.mapweb.road_map import LaneCount, OwnRoad, keep_dashes, markings, repaint, street_lamps, surfaces
 from openpilot.system.mapweb.stock_camera import StockCamera
 from openpilot.system.mapweb.vehicle_types import Recogniser
+from openpilot.system.mapweb.spaces import SpacesFeed
 
 PORT = 8099
 RATE = 20.0
@@ -370,6 +371,8 @@ class Snapshot:
     self.drv = DrvStatus()
     self.ultrasonic = Ultrasonic()
     self.auto_park = AutoPark()
+    self.spaces = SpacesFeed()
+    self.space_t, self.space = -math.inf, None
     self.recogniser = None  # what the picture of the C4 shows, see vehicle_types.py
     self.loader = tiles.RoadLoader(Path(map_root) / "offline", log)
     self.own = OwnRoad(tiles.LANE, scene.GPS_TO_BUMPER)
@@ -397,6 +400,11 @@ class Snapshot:
     if car is None or not (car[0] or auto is not None):
       return None
     reverse, wheel = car
+    if auto is not None and auto["state"] in ("search", "found"):  # the free spaces that the radars see
+      if now - self.space_t > 0.4:
+        self.space_t, self.space = now, self.spaces.spaces.show()
+      if self.space is not None:
+        auto["row"] = self.space
     bend = math.tan(WHEELBASE * STEER_TO_CURVE * wheel) / WHEELBASE
     return {"reverse": int(reverse), "bend": round(bend, 4), "wheel": round(wheel)} | ({"auto": auto} if auto is not None else {})
 
@@ -1167,6 +1175,7 @@ def main():
         snapshot.drv.message(raw)
         snapshot.ultrasonic.message(raw)
         snapshot.auto_park.message(raw)
+        snapshot.spaces.message(raw)
         if snapshot.camera is not None:
           camera.message(raw)
 
