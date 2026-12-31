@@ -6,7 +6,9 @@ Layouts: commaai/opendbc 96c175e hyundai_canfd.dbc. Checked with two drives of a
 and the pictures of the C4: the lines agree up to about 40 m in town and 60 m at 105 km/h, and the three narrow vehicles were scooters.
 By day (one minute in town, 2026-12-26 15:28) the lines are just as good, but 0x2BA is empty: it is made for the headlights. vehicle_types.py is for that.
 The object list has no such gap by day. Six drives of an EV6 up to 45 km/h (2026-12-31): 14 of 17 scooters are about 0.6 m wide by the angles of 0x2BA, 15
-of 17 cars about 1.6 m. The other five do not fit, mostly another vehicle at that angle. Its distance is off by up to 4 m. Kind 1 is not used, it may be a truck.
+of 17 cars about 1.6 m. The other five do not fit, mostly another vehicle at that angle. Its distance is off by up to 4 m. 0x2BC has their length. Kind 1
+alone also stands for cars, so a truck or bus has to be long and wide as well: 13 of 22. Kind 5 stood or walked and was half a metre wide, 11 times. No
+picture showed a truck or a person yet. 0x2BB has the way they point, not used: the way that a vehicle drives says it better, and it mixes up both ends.
 
 Also reads the object lists of the corner radars (0x241-0x24F, 0x279-0x287), see Lengths.
 Never checked: a lane change, trucks and buses: no drive had one, so LARGE in vehicle_types.py is only their usual width.
@@ -19,11 +21,16 @@ from openpilot.system.mapweb.vehicle_types import Kinds
 
 LINES, VEHICLES = 0x1B5, 0x2BA
 OBJECTS = range(0x180, 0x185)  # A-CAN: 1 with the ESCC, 0 without. The E-CAN has another 0x180, with 8 bytes
-NEXT = [a.to_bytes(4, "little") for a in OBJECTS[1:]]
+NEXT = [a.to_bytes(4, "little") for a in (*OBJECTS[1:], 0x2BC)]
 AROUND = (*range(0x241, 0x250), *range(0x279, 0x288))  # A-CAN too, 24 bytes, 20 times a second
 AROUND_RAW = [a.to_bytes(4, "little") for a in AROUND]
 BUSES = (0, 1)       # E-CAN, 1 only without the ESCC. Neither LINES nor VEHICLES is on the A-CAN
-KINDS = {2: "car", 3: "scooter"}
+LENGTHS = 0x2BC      # A-CAN, of the ten objects, in their order
+KINDS = {2: "car", 3: "scooter", 5: "person"}
+TRUCK = 1
+LARGE = 6.0, 2.0     # m long and wide
+PEOPLE = 60.0, 8.0   # m ahead and aside
+SURE_PERSON = 4      # reports, about 8 a second
 ONE_IN = 4           # the list comes 33 times a second, this is enough
 OBJECT_KEEP = 0.4    # s
 GOOD = (2, 3)        # quality of a line
@@ -64,12 +71,9 @@ def read_vehicles(raw):
 
 
 def read_objects(raw):
-  """{number: (forward from the bumper, left, kind or None)} of the two objects of one frame. The fields are in hyundai_canfd_corner_radar_180_generated.dbc"""
-  out = {}
-  for slot in (raw & (1 << 128) - 1, raw >> 128):
-    if bits(slot, 24, 7):  # 0: empty
-      out[bits(slot, 44, 7)] = bits(slot, 64, 13) * 0.05, bits(slot, 78, 12) * 0.05 - 102.4, KINDS.get(bits(slot, 60, 3))
-  return out
+  """[number, forward from the bumper, left, kind, width] of the two objects of one frame, or None. See hyundai_canfd_corner_radar_180_generated.dbc"""
+  return [[bits(slot, 44, 7), bits(slot, 64, 13) * 0.05, bits(slot, 78, 12) * 0.05 - 102.4, bits(slot, 60, 3), bits(slot, 51, 7) * 0.025]
+          if bits(slot, 24, 7) else None for slot in (raw & (1 << 128) - 1, raw >> 128)]  # 0: empty
 
 
 class Lengths:
@@ -161,6 +165,8 @@ class StockCamera:
     self.boxes, self.boxes_at, self.used = [], -1e9, -1e9
     self.kinds = Kinds()       # what is known of each vehicle, also from the picture of the C4
     self.objects, self.news, self.skipped = {}, False, 0  # number -> (time, forward, left, kind)
+    self.long = [0.0] * 10     # m, by the place in the list
+    self.persons = {}          # number -> [time, forward, left, reports]
     self.lengths, self.shifts = Lengths(), {}  # the latter: as Lengths.places() returns
     self.large = []            # as scooters() returns, for trucks and buses
 
@@ -175,7 +181,7 @@ class StockCamera:
     from openpilot.cereal import messaging
     event = messaging.log_from_bytes(raw)
     for frame in event.can:
-      if (frame.address in (LINES, VEHICLES) or frame.address in OBJECTS) and frame.src in BUSES and len(frame.dat) == 32:
+      if (frame.address in (LINES, VEHICLES, LENGTHS) or frame.address in OBJECTS) and frame.src in BUSES and len(frame.dat) == 32:
         self.frame(event.logMonoTime / 1e9, frame.address, bytes(frame.dat))
       elif frame.address in AROUND and frame.src in BUSES and len(frame.dat) == 24:
         data = bytes(frame.dat)
@@ -185,8 +191,20 @@ class StockCamera:
   def frame(self, t, address, data):
     raw = int.from_bytes(data, "little")
     if address in OBJECTS:
-      self.objects.update((number, (t, *found)) for number, found in read_objects(raw).items())
+      for i, found in enumerate(read_objects(raw), 2 * (address - OBJECTS[0])):
+        if found is None:
+          continue
+        number, x, y, kind, width = found
+        name = "large" if kind == TRUCK and self.long[i] >= LARGE[0] and width >= LARGE[1] else KINDS.get(kind)
+        if name == "person":
+          known = self.persons.get(number)
+          self.persons[number] = [t, x, y, known[3] + (t - known[0] > 0.01) if known and t - known[0] < OBJECT_KEEP else 1]
+          name = None
+        self.objects[number] = t, x, y, name
       self.news = True
+      return
+    if address == LENGTHS:
+      self.long = [bits(raw, 24 + 8 * i, 8) * 0.05 for i in range(10)]
       return
     if address == VEHICLES:
       self.boxes, self.boxes_at = read_vehicles(raw), t
@@ -251,6 +269,12 @@ class StockCamera:
         out[i] = self.objects[n]
         taken.add(n)
     return [o and o[3] for o in out]
+
+  def people(self, vehicles, now) -> list:
+    """[forward, left] of those on foot ahead. Not one that a vehicle of the map is as well: a rider"""
+    self.persons = {n: p for n, p in self.persons.items() if -0.1 < now - p[0] < OBJECT_KEEP}
+    return [[round(x, 1), round(y, 2)] for _, x, y, seen in self.persons.values() if seen >= SURE_PERSON and 0 < x < PEOPLE[0] and abs(y) < PEOPLE[1] and
+            not any(abs(d - x) < 3.0 and abs(lat - y) < 1.0 for d, lat, *_ in vehicles)]
 
   def scooters(self, vehicles, now) -> list[int]:
     """vehicles: (forward from the bumper, left, ...). Which of them are scooters, by their place in the list. Also finds self.large"""

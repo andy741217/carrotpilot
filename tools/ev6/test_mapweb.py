@@ -369,6 +369,25 @@ class TestStockCamera(unittest.TestCase):
     self.camera.kinds.targets[0].told = "car"
     self.assertEqual(self.camera.kinds.now(), ["car"])
 
+  def test_people_and_trucks(self):
+    def frame(address, number, d, lat, kind, width, now):
+      raw = int.from_bytes(self.objects((number, d, lat, kind)), "little") | round(width / 0.025) << 51
+      self.camera.frame(now, address, raw.to_bytes(32, "little"))
+    vehicles = [(30.0, 3.5, "front"), (40.0, -3.5, "front"), (10.0, -3.0, "corner")]
+    for i in range(8):
+      now = 10 + i / 8
+      lengths = (8.5, 0, 8.5, 0, 1.2, 0, 1.2, 0, 1.2, 0)  # two objects a frame, the second of each is empty here
+      self.camera.frame(now, 0x2BC, (sum(round(m / 0.05) << 24 + 8 * k for k, m in enumerate(lengths))).to_bytes(32, "little"))
+      frame(0x180, 1, 30.0, 3.5, 1, 2.5, now)   # a truck
+      frame(0x181, 2, 40.0, -3.5, 1, 1.7, now)  # as long, but as narrow as a car
+      frame(0x182, 3, 20.0, -4.0, 5, 0.5, now)
+      frame(0x183, 4, 11.0, -3.2, 5, 0.5, now)  # at the place of a vehicle: its rider
+      frame(0x184, 5, 80.0, -4.0, 5, 0.5, now)  # far away
+      self.assertEqual(self.camera.scooters(vehicles, now), [])
+      self.assertEqual(self.camera.people(vehicles, now), [[20.0, -4.0]] if i >= 3 else [])
+    self.assertEqual(self.camera.large, [0])
+    self.assertEqual(self.camera.people(vehicles, now + 0.5), [])
+
   def test_other_messages_are_dropped_unread(self):
     self.camera.message(b"\x00" * 64)
     self.assertEqual(self.camera.seen, [None, None])
