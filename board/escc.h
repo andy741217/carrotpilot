@@ -15,6 +15,12 @@ static cars_state_t cars;
 #else
 #include "board/escc_canfd_core.h"
 static escc_state_t escc;
+#ifdef ESCC_NAV
+#include "board/nav_highway.h"
+static nav_state_t nav;
+static CANPacket_t nav_frame;  // its own of 0x4A3, for the kind of frame that ours have to be
+static bool nav_frame_seen = false;
+#endif
 #endif
 
 static void escc_new_checksum(CANPacket_t *msg) {
@@ -57,6 +63,15 @@ static int escc_forward(int bus_number, CANPacket_t *msg) {
   } else if (bus_number == ESCC_CAR_BUS) {
     cars_ego(&cars, msg->addr, len, msg->data, now);
     cars_openpilot(&cars, msg->addr, len, msg->data, now);
+    #ifdef ESCC_NAV
+    if ((ret == ESCC_DRV_BUS) && (msg->addr == 0x4A3U) && (len == 8U)) {
+      (void)memcpy(&nav_frame, msg, sizeof(nav_frame));
+      nav_frame_seen = true;
+    }
+    if ((ret == ESCC_DRV_BUS) && nav_change(&nav, msg->addr, len, msg->data)) {
+      can_set_checksum(msg);
+    }
+    #endif
     #ifndef ESCC_CLUSTER_ONLY
     if (escc_steering_for_drv(&escc, msg->addr, len, msg->data)) {
       escc_new_checksum(msg);
@@ -64,10 +79,20 @@ static int escc_forward(int bus_number, CANPacket_t *msg) {
     #endif
   } else if (bus_number != ESCC_DRV_BUS) {
     cars_radar(&cars, msg->addr, len, msg->data, now);
-  } else if ((ret == ESCC_CAR_BUS) && (msg->addr == 0x1EAU) && cars_fill(&cars, msg->data, len, now)) {
-    escc_new_checksum(msg);
   } else {
-    // as it is
+    bool changed = false;
+    #ifdef ESCC_NAV
+    nav_listen(&nav, msg->addr, len, msg->data);
+    #endif
+    if ((ret == ESCC_CAR_BUS) && (msg->addr == 0x1EAU)) {
+      changed = cars_fill(&cars, msg->data, len, now);
+      #ifdef ESCC_NAV
+      changed = ((len == 32U) && nav_show(&nav, msg->data)) || changed;
+      #endif
+    }
+    if (changed) {
+      escc_new_checksum(msg);
+    }
   }
   return ret;
 }
@@ -100,6 +125,32 @@ static void escc_stop(void) {
   escc_quiet_ticks = 0U;
 }
 
+#ifdef ESCC_NAV
+static void escc_nav_tick(void) {
+  static uint8_t quarter = 0U;
+  CANPacket_t out;
+  ENTER_CRITICAL();
+  // both steering and speed from openpilot: nothing of the DRV's reaches the car
+  nav_drive(&nav, escc.active[0] && escc.active[1], cars.v_seen ? cars.v_ego : 0.0f, microsecond_timer_get());
+  (void)memcpy(&out, &nav_frame, sizeof(out));
+  const uint32_t addr = nav_frame_seen ? nav_next(&nav, out.data) : 0U;
+  EXIT_CRITICAL();
+  if (addr != 0U) {
+    out.addr = addr;
+    can_set_checksum(&out);
+    can_send(&out, ESCC_DRV_BUS, true);
+  }
+  quarter = (quarter + 1U) % 4U;
+  if (nav_frame_seen && (quarter == 0U)) {
+    out.addr = NAV_STATUS;
+    out.extended = 1U;
+    nav_status(&nav, out.data);
+    can_set_checksum(&out);
+    can_send(&out, ESCC_CAR_BUS, true);
+  }
+}
+#endif
+
 // 8 Hz
 static void escc_tick_8hz(void) {
   static uint32_t last_car = 0U;
@@ -120,6 +171,10 @@ static void escc_tick_8hz(void) {
       #ifndef ESCC_CLUSTER_ONLY
       escc_init(&escc);
       #endif
+      #ifdef ESCC_NAV
+      nav_init(&nav);
+      nav_frame_seen = false;
+      #endif
       escc_quiet_ticks = 0U;
       escc_running = true;
       set_intercept_relay(true, false);
@@ -135,6 +190,11 @@ static void escc_tick_8hz(void) {
   ENTER_CRITICAL();
   escc_tick(&escc, microsecond_timer_get());
   EXIT_CRITICAL();
+  #endif
+  #ifdef ESCC_NAV
+  if (escc_running) {
+    escc_nav_tick();
+  }
   #endif
   led_set(LED_GREEN, escc_running);
 }
