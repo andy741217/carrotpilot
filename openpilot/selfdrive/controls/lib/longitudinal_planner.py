@@ -20,6 +20,7 @@ from openpilot.selfdrive.car.cruise import V_CRUISE_MAX, V_CRUISE_UNSET
 from openpilot.selfdrive.navigation.route import SLOW_BRAKE, Arrival, TurnSpeed
 from openpilot.common.swaglog import cloudlog
 
+from openpilot.sunnypilot.selfdrive.controls.lib.cut_in import CutIn
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
@@ -49,6 +50,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.turn_speed = TurnSpeed()
     self.curve_slowdown = CurveSlowdown(dt) if CP.carFingerprint == "KIA_EV6" and slow_in_curves() else None
     self.slowing_in_curve = False
+    self.cut_in = CutIn(CP)
     self.arrival = Arrival()
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
@@ -96,6 +98,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       self.curve_speed.reset()
       if self.curve_slowdown is not None:
         self.curve_slowdown.reset()
+      self.cut_in.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -152,6 +155,11 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         self.slowing_in_curve = most is not None
         cloudlog.info(f"curve slowdown {'on' if self.slowing_in_curve else 'off'} at {v_ego * 3.6:.0f} km/h, {CS.steeringAngleDeg:.0f} deg")
       if most is not None:
+        candidates.append((most, LongitudinalPlanSource.cruise, False))
+
+    if not reset_state:
+      most = self.cut_in.update(sm, a_prev, time.monotonic())
+      if most is not None:  # it can only lower the acceleration
         candidates.append((most, LongitudinalPlanSource.cruise, False))
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
