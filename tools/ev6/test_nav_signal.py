@@ -444,5 +444,49 @@ class TestNavSignal(unittest.TestCase):
     self.assertEqual(lamp(route=True, limit=True, plan_alive=False), (True, False))
 
 
+class TestOvertake(unittest.TestCase):
+  """The lamp of sunnypilot/selfdrive/controls/lib/auto_overtake.py"""
+  def drive(self):
+    drive = Drive()
+    drive.speed, drive.signal.enabled = 28.0, False  # no need for the signals of the route
+    return drive
+
+  def state(self, drive):
+    data = json.loads(bytes(drive.signal.state(drive.now).customReservedRawData2))
+    return data["on"], data["by"], data["lit"]
+
+  def test_on_and_off_and_hidden_from_car_state(self):
+    drive = self.drive()
+    self.assertEqual(self.state(drive), ("", "", 0))
+    drive.signal.overtake = True
+    self.assertTrue(all(side == "left" for side in drive.run(8)))
+    self.assertEqual(self.state(drive), ("left", "overtake", 1))
+    self.assertEqual(set(drive.seen), {OFF})
+    self.assertEqual(drive.signal.showing(), "")  # no go-ahead for a turn
+    drive.signal.overtake = False
+    self.assertFalse(any(drive.run(2)))
+
+  def test_the_stalk_ends_it(self):
+    for side in ("left", "right"):
+      drive = self.drive()
+      drive.signal.overtake = True
+      drive.run(3)
+      drive.stalk = side
+      drive.run(0.3)
+      drive.stalk = None
+      self.assertFalse(any(drive.run(4)))  # still asked for
+      self.assertTrue(drive.seen[-1][side == "right"])
+
+  def test_not_without_light_nor_while_op_is_off(self):
+    drive = self.drive()
+    drive.works, drive.signal.overtake = False, True
+    drive.run(4)
+    self.assertFalse(any(drive.run(4)))
+    self.assertEqual(self.state(drive)[2], 0)
+    drive = self.drive()
+    drive.active, drive.signal.overtake = False, True
+    self.assertFalse(any(drive.run(4)))
+
+
 if __name__ == "__main__":
   unittest.main()

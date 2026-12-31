@@ -386,6 +386,9 @@ class SelfdriveD:
                                                     LaneChangeState.laneChangeFinishing):
       self.events.add(EventName.laneChange)
 
+    elif self.sm['modelDataV2SP'].overtakeSignal:
+      self.events_sp.add(custom.OnroadEventSP.EventName.overtaking)
+
     # Handle lane turn
     lane_turn_direction = self.sm['modelDataV2SP'].laneTurnDirection
     if lane_turn_direction == TurnDirection.turnLeft:

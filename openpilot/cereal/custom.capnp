@@ -362,6 +362,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     bigModelReady @25;
     overtakeLeft @26;
     laneChangeRearCar @27;
+    overtaking @28;
   }
 }
 
@@ -479,6 +480,7 @@ struct ModelDataV2SP @0xa1680744031fdb2d {
   blendfulLaneWidth @9 :Float32;
   leftLaneChangeRearBlock @10 :Bool;  # a car comes up from behind, see rear_guard.py
   rightLaneChangeRearBlock @11 :Bool;
+  overtakeSignal @12 :Bool;  # openpilot wants to signal left to overtake, see auto_overtake.py
 
   enum TurnDirection {
     none @0;

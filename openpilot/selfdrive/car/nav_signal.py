@@ -9,6 +9,8 @@ stops at once and does not come back for that turn.
 
 The phone page has two buttons for the lamps as well. That is only light: no lane change and no turn, not even at a junction of the route. The
 page has to repeat a press all the time, so the lamp goes off when the phone is gone.
+
+The third that asks for it is the overtaking (sunnypilot/selfdrive/controls/lib/auto_overtake.py), which decides about the lane change itself.
 """
 import functools
 import json
@@ -238,7 +240,8 @@ class NavSignal:
     self.testing, self.test_end = None, 0.0
     self.phone = None  # (side or "", id, time), from the thread that reads the params
     self.pushed, self.phone_id, self.phone_end = None, None, 0.0
-    self.source = None  # who wants what we send: "nav", "phone" or "test"
+    self.source = None  # who wants what we send: "nav", "phone", "overtake" or "test"
+    self.overtake, self.refused = False, False  # openpilot wants to go left, and the driver or the car did not let us
     self.turn, self.drive = None, False
     self.failures, self.given_up = 0, False
     self.lamps = (False, False)
@@ -275,6 +278,7 @@ class NavSignal:
     self.pushed = None
     if self.sending is None:
       return
+    self.refused |= self.source == "overtake"  # until it is asked for anew
     text = f"nav signal {self.sending} off after {now - self.started:.1f} s: {reason}, {self.bus.flashes[self.sending] - self.flashes} flashes"
     self.log(text)
     if self.testing is not None:
@@ -312,6 +316,9 @@ class NavSignal:
       self.turn = next_turn(_Sm(sm, CS), now) if on else None
       source, side = "nav", self.wish.update(self.turn, CS.steeringAngleDeg, now)
       reason = "done" if on else "not active"
+      self.refused = self.overtake and (self.refused or pressed)
+      if side is None and self.overtake and not self.refused and self.drive and CS.canValid and not self.given_up:
+        source, side = "overtake", "left"
       if phone is not None:
         source, side, reason = "phone", phone if CS.canValid else None, "phone"
 
@@ -381,7 +388,7 @@ class NavSignal:
   def state(self, now):
     """For the page: who signals which side, or why nobody does. lamps: what is lit, no matter by whom. The rlog keeps it too"""
     data = {"on": self.sending or "", "by": self.source or "", "driver": self.driver_side(), "auto": self.automatic(now),
-            "lamps": [int(x) for x in self.lamps]}
+            "lamps": [int(x) for x in self.lamps], "lit": int(self.sending is not None and self.bus.flashes[self.sending] > self.flashes)}
     return messaging.new_message(None, valid=True, customReservedRawData2=json.dumps(data).encode())
 
 

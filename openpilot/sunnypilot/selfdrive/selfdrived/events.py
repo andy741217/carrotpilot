@@ -265,6 +265,14 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.LOW, VisualAlert.none, AudibleAlertSP.promptSingleHigh, 4.),
   },
 
+  EventNameSP.overtaking: {
+    ET.WARNING: Alert(
+      "Overtaking on the Left",
+      "Check yourself, stalk or brake to stop",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, 0.2),
+  },
+
   EventNameSP.bigModelReady: {
     ET.PERMANENT: Alert(
       "Big Model Ready",

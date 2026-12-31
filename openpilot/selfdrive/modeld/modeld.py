@@ -41,6 +41,7 @@ from openpilot.system.camerad.cameras.nv12_info import get_nv12_info
 from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.controls.lib import ev6_angle_servo
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+from openpilot.sunnypilot.selfdrive.controls.lib.auto_overtake import AutoOvertake
 from openpilot.sunnypilot.selfdrive.controls.lib.rear_guard import RearGuard
 from openpilot.selfdrive.navigation.route import next_turn, requested_turn
 from openpilot.selfdrive.navigation.route_signal import RouteSignal
@@ -362,6 +363,7 @@ def main(demo=False):
 
   DH = DesireHelper()
   rear_guard = RearGuard(CP)
+  auto_overtake = AutoOvertake(CP)
   route_signal = RouteSignal()
   RELC = RoadEdgeLaneChangeController()
   camera_offset = CameraOffsetHelper()
@@ -494,10 +496,12 @@ def main(demo=False):
       nav_turn = requested_turn(turn, v_ego, prev_action.shouldStop)
       own_signal = route_signal.update(turn, v_ego, time.monotonic())
       rear_guard.update(sm['carState'], time.monotonic())
+      auto_overtake.update(sm, modelv2_send.modelV2, DH.lane_change_state, time.monotonic())
       DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, left_edge, right_edge, nav_turn, own_signal,
-                rear_guard.left, rear_guard.right)
+                rear_guard.left, rear_guard.right, auto_overtake.go)
       mdv2sp_send.modelDataV2SP.leftLaneChangeRearBlock = rear_guard.left
       mdv2sp_send.modelDataV2SP.rightLaneChangeRearBlock = rear_guard.right
+      mdv2sp_send.modelDataV2SP.overtakeSignal = auto_overtake.signal
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       mdv2sp_send.valid = modelv2_send.valid

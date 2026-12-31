@@ -38,16 +38,18 @@ class DesireHelper:
     self.turn_repulse = 98
     self.nav_turn = None
     self.nav_turn_timer = 0.0
+    self.overtaking = False
 
   @staticmethod
   def get_lane_change_direction(CS):
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
 
   def update(self, carstate, lateral_active, lane_change_prob, left_edge_detected=False, right_edge_detected=False, nav_turn=None, route_signal=None,
-             left_rear=False, right_rear=False):
+             left_rear=False, right_rear=False, overtake=False):
     """nav_turn: 'left' or 'right' where the route turns, see selfdrive/navigation/route.py
     route_signal: 'left' or 'right' while openpilot itself signals at that turn. It counts for the turn only, never for a lane change
-    left_rear, right_rear: a car comes up from behind in that lane. It holds a lane change back like one in the blind spot, but not a turn"""
+    left_rear, right_rear: a car comes up from behind in that lane. It holds a lane change back like one in the blind spot, but not a turn
+    overtake: openpilot changes to the left lane by itself, after its own signal, see auto_overtake.py. It ends when this goes off"""
     self.alc.update_params()
     self.lane_turn_controller.update_params()
     v_ego = carstate.vEgo
@@ -85,7 +87,19 @@ class DesireHelper:
       self.lane_change_direction = LaneChangeDirection.none
       self.lane_change_timer = 0.0
     else:
-      if self.lane_change_state == LaneChangeState.off and one_blinker and not self.prev_one_blinker and not below_lane_change_speed:
+      if self.overtaking and self.lane_change_state == LaneChangeState.laneChangeStarting and not overtake:
+        self.lane_change_state = LaneChangeState.off
+        self.lane_change_direction = LaneChangeDirection.none
+        self.lane_change_timer = 0.0
+
+      elif (overtake and not self.overtaking and self.lane_change_state == LaneChangeState.off and not (carstate.leftBlinker or carstate.rightBlinker) and
+            not below_lane_change_speed):
+        self.lane_change_state = LaneChangeState.laneChangeStarting
+        self.lane_change_direction = LaneChangeDirection.left
+        self.lane_change_timer = 0.0
+        self.overtaking = True
+
+      elif self.lane_change_state == LaneChangeState.off and one_blinker and not self.prev_one_blinker and not below_lane_change_speed:
         self.lane_change_state = LaneChangeState.preLaneChange
         self.lane_change_timer = 0.0
         # Initialize lane change direction to prevent UI alert flicker
@@ -127,6 +141,7 @@ class DesireHelper:
             self.lane_change_state = LaneChangeState.off
             self.lane_change_direction = LaneChangeDirection.none
 
+    self.overtaking = self.overtaking and (overtake or self.lane_change_state == LaneChangeState.laneChangeStarting)
     self.prev_one_blinker = one_blinker and lateral_active
 
     if self.lane_turn_direction != TurnDirection.none:

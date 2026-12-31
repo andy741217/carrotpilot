@@ -82,7 +82,7 @@ class Car:
   def __init__(self, CI=None, RI=None) -> None:
     self.can_sock = messaging.sub_sock('can', timeout=20)
     self.sm = messaging.SubMaster(['pandaStates', 'carControl', 'onroadEvents', 'modelV2', 'customReservedRawData0', 'navInstruction'] +
-                                  ['carControlSP', 'longitudinalPlanSP'])
+                                  ['carControlSP', 'longitudinalPlanSP', 'modelDataV2SP'])
     self.ev6_rear_cluster_points = (0.0, ())  # (monotonic stamp, BCW-confirmed rear-scan points)
     self.ev6_rear_cluster_smoother = RearClusterSmoother()
     self.ev6_corner_cluster_smoother = CornerClusterSmoother()
@@ -503,6 +503,8 @@ class Car:
           self.CI.CS.cluster_nav = cluster_nav(self.sm, CS.vCruise * CV.KPH_TO_MS, CS.vEgo)
           self.CI.CS.lane_change_enabled = self.lane_change_enabled
       self.last_actuators_output, can_sends = self.CI.apply(CC, CC_SP, now_nanos)
+      self.nav_signal.overtake = (self.sm.alive['modelDataV2SP'] and self.sm.valid['modelDataV2SP'] and
+                                  self.sm['modelDataV2SP'].overtakeSignal)
       can_sends = [*can_sends, *self.nav_signal.update(CS, CC, self.sm, time.monotonic())]
       self.pm.send('sendcan', can_list_to_can_capnp(can_sends, msgtype='sendcan', valid=CS.canValid))
 

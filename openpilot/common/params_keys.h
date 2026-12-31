@@ -314,6 +314,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"Ev6CityDelay", {PERSISTENT | BACKUP, BOOL, "0"}},  // in town the wheel follows the model more closely
     {"Ev6NavSignal", {PERSISTENT | BACKUP, BOOL, "1"}},  // turn signals for the turns of a route
     {"Ev6OvertakeHint", {PERSISTENT | BACKUP, BOOL, "0"}},  // tells when the car ahead is slow and the left lane looks free, nothing else
+    {"Ev6AutoOvertake", {PERSISTENT | BACKUP, BOOL, "0"}},  // on a motorway: signals left and changes lanes by itself, see auto_overtake.py
     {"Ev6CutIn", {PERSISTENT | BACKUP, BOOL, "0"}},  // ease off early when a slower car from the next lane moves over in front of us
     {"Ev6RearGuard", {PERSISTENT | BACKUP, BOOL, "0"}},  // no lane change while a car comes up from behind in that lane
     {"Ev6GoogleGuide", {PERSISTENT | BACKUP, INT, "0"}},  // turns of Google Maps on the phone: 0 off, 1 show, 2 also signal and slow down, 3 also turn
