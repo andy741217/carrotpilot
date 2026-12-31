@@ -84,24 +84,38 @@ class TestRoadMap(unittest.TestCase):
     own, r = OwnRoad(LANE, 1.5), roads((2, 5, True, NORTH), (2, 5, False, CROSS))
     own.update(r, place(0, -100), 0.05)
     wild = [(d, lat) for d in (-40, -9, 0, 14, 45, 90, 140) for lat in (-30, -8, -3.3, 0.2, 3.3, 8, 30)]
-    out = own.place([(*v, False, 0.0) for v in wild], 0.05)
+    out = own.place([(*v, False, 0.0) for v in wild])
     for (d, lat), before in zip(out, wild, strict=True):
       along, across = -100 + 1.5 + road_map.VEHICLE + d, lat
       self.assertTrue(abs(across) <= LANE - road_map.KERB + 0.01 or abs(along) <= LANE - road_map.KERB + 0.01, (before, d, lat))
     self.assertEqual(out[3 * 7 + 3], (14, 0.2))  # who is on it stays where he is
 
-  def test_a_lane_that_the_map_does_not_know(self):
-    own, r = OwnRoad(LANE, 1.5), roads((1, 9, True, NORTH))
+  def test_lanes_are_counted_by_what_the_car_sees(self):
+    count = road_map.LaneCount(LANE)
+    double, white = ("double", True), ("dashed", False)
+    # one lane each way with a narrow shoulder: what is beside the line is no lane
+    self.assertEqual(count.look((1.6, -1.5), (5.7, -2.8), (double, ("solid", False)), (None, None), False), 2)
+    self.assertEqual(count.look((1.6, -1.6), (8.8, -6.3), (double, white), (None, None), False), 4)
+    self.assertEqual(count.look((1.6, -1.6), (12.0, -2.5), (white, ("solid", False)), (None, None), False), 4)
+    self.assertEqual(count.look((1.6, -1.6), (2.4, -9.0), (("solid", True), white), (None, None), True), 3)
+    self.assertIsNone(count.look((1.6, None), (5.7, -2.8), (double, None), (None, None), False))
+    self.assertIsNone(count.look((1.6, -1.6), (5.7, -2.8), (None, None), (None, None), False))
+    r = roads((2, 5, False, NORTH), (2, 9, False, CROSS))
+    seen = (1.6, -1.6), (8.8, -6.3), (double, white), (4.8, -4.8)
+    self.assertEqual(count.look((1.6, -1.6), (5.7, -6.0), (double, white), (4.8, -3.5), False), 2)  # a strip for scooters
     for _ in range(20):
-      own.update(r, place(0, -100), 0.05)
-      out = own.place([(-9.0, -3.3, False, 0.0)], 0.05)
-    self.assertEqual(out, [(-9.0, -3.3)])  # not drawn into us
-    self.assertEqual(own.wider, {(0, -1): LANE})
-    left, right = own.edges(r)[0]
-    self.assertAlmostEqual(float(left[5, 0]), -LANE / 2, places=3)
-    self.assertAlmostEqual(float(right[5, 0]), LANE * 1.5, places=3)
-    own.update(roads((1, 9, True, NORTH)), place(0, -100), 0.05)
-    self.assertEqual(own.wider, {})
+      self.assertIs(count.update(r, 0, seen, 0.05), r)  # not at once
+    for _ in range(60):
+      wide = count.update(r, 0, seen, 0.05)
+    self.assertEqual([k[0] for k in wide.kinds], [4, 2])  # only the road that we are on
+    self.assertAlmostEqual(np.hypot(*(wide.left[0] - wide.right[0])), 4 * LANE)
+    np.testing.assert_array_equal(wide.center, r.center)  # the map says where it runs
+    self.assertIs(count.update(r, 0, None, 0.05), wide)  # and it stays while nothing is seen
+    again = roads((2, 5, False, NORTH))
+    self.assertEqual(count.update(again, 0, None, 0.05).kinds[0][0], 4)  # also when the map is gathered again
+    count.update(r, 0, None, 0.05)
+    self.assertEqual(count.update(r, 1, None, 0.05).kinds[0][0], 4)  # past a junction
+    self.assertEqual(count.update(r, 1, None, 1.0).kinds, r.kinds)  # another road
 
   def test_we_drive_on_the_right(self):
     """A road in two halves: GPS puts us onto the half of the oncoming traffic, but we are on ours, and they on theirs"""
@@ -115,7 +129,7 @@ class TestRoadMap(unittest.TestCase):
       self.assertAlmostEqual(east + own.shift, 4.5 + LANE / 2, delta=0.1)  # the edge of the road is right beside us: the lane at the right
       x, _ = own.along([place(*q)[1::-1] for q in ((4.5, -150), (4.5, 150))], place(east, -100))
       self.assertGreater(x[-1], 80)
-      for (_, lat), before in zip(own.place([(d, lat, True, 0.0) for d in (10, 40) for lat in (2.0, 6.6, 20.0)], 0.05), (2.0, 6.6, 20.0) * 2, strict=True):
+      for (_, lat), before in zip(own.place([(d, lat, True, 0.0) for d in (10, 40) for lat in (2.0, 6.6, 20.0)]), (2.0, 6.6, 20.0) * 2, strict=True):
         self.assertTrue(-9.6 < 4.5 + LANE / 2 - lat < -0.0, (before, lat))
     lines = markings(r, LANE)
     self.assertEqual(sum(m[0] == MIDDLE for m in lines), 1)
@@ -186,7 +200,7 @@ class TestRoadMap(unittest.TestCase):
     for bearing, east in ((0.0, LANE / 2), (180.0, -LANE / 2)):
       own, r = OwnRoad(LANE, 1.5), roads((2, 5, False, NORTH))
       own.update(r, place(east, 0, bearing), 0.05, 0.0)
-      for _, lat in own.place([(20.0, lat, True, 0.0) for lat in (-9.0, -2.0, 0.0, 3.0, 9.0)], 0.05):
+      for _, lat in own.place([(20.0, lat, True, 0.0) for lat in (-9.0, -2.0, 0.0, 3.0, 9.0)]):
         self.assertGreaterEqual(lat, LANE / 2 + road_map.KERB - 0.01)
 
   def test_street_lamps(self):
@@ -202,9 +216,9 @@ class TestRoadMap(unittest.TestCase):
 
   def test_without_a_map(self):
     own = OwnRoad(LANE, 1.5)
-    self.assertEqual(own.place([(10.0, 20.0, True, 0.0), (10.0, -3.0, False, 0.0)], 0.05), [(10.0, road_map.WIDE), (10.0, -3.0)])
+    self.assertEqual(own.place([(10.0, 20.0, True, 0.0), (10.0, -3.0, False, 0.0)]), [(10.0, road_map.WIDE), (10.0, -3.0)])
     own.update(roads(), place(0, 0), 0.05)
-    self.assertEqual(own.place([(10.0, -20.0, False, 0.0)], 0.05), [(10.0, -road_map.WIDE)])
+    self.assertEqual(own.place([(10.0, -20.0, False, 0.0)]), [(10.0, -road_map.WIDE)])
 
 
 if __name__ == "__main__":

@@ -35,7 +35,7 @@ import numpy as np
 from openpilot.selfdrive.car.moving import STEER_TO_CURVE, ground_speed, turn_rate
 from openpilot.selfdrive.navigation import google_guide, offline_route
 from openpilot.system.mapweb.lane_log import LaneLog
-from openpilot.system.mapweb.road_map import OwnRoad, markings, repaint, street_lamps, surfaces
+from openpilot.system.mapweb.road_map import LaneCount, OwnRoad, markings, repaint, street_lamps, surfaces
 from openpilot.system.mapweb.stock_camera import StockCamera
 from openpilot.system.mapweb.vehicle_types import Recogniser
 
@@ -279,7 +279,8 @@ class Snapshot:
     self.lane_log = None  # keeps what the car sees of the lanes, by place
     self.camera_to_bumper = camera_to_bumper
     self.metric = metric
-    self.roads, self.wider, self.marks = None, {}, []
+    self.roads, self.marks = None, []
+    self.lanes = LaneCount(tiles.LANE)
     self.roads_id = 0
     self.roads_json = b""
     self.geo_json = b""
@@ -301,6 +302,16 @@ class Snapshot:
     else:
       return None
     return sum(sides) / 2 if 2.2 < sides[0] - sides[1] < 4.8 and sides[0] > -1.0 and sides[1] < 1.0 else None
+
+  @staticmethod
+  def sides(model, paint):
+    """What tells how many lanes our road has, see LaneCount"""
+    if model is None or len(model.laneLines) != 4 or len(model.roadEdges) != 2:
+      return None
+    first = lambda curves, sure, i: -float(curves[i].y[0]) if sure and len(curves[i].y) else None  # noqa: E731
+    lines = [first(model.laneLines, model.laneLineProbs[i] > 0.5, i) for i in (1, 2)]
+    edges = [first(model.roadEdges, model.roadEdgeStds[i] < 1.0, i) for i in (0, 1)]
+    return lines, edges, paint, [first(model.laneLines, model.laneLineProbs[i] > 0.5, i) for i in (0, 3)]
 
   @staticmethod
   def edge(model):
@@ -427,7 +438,7 @@ class Snapshot:
     out["returns"] = [rounded(r, 1) for r in returns] if SHOW_STATIONARY else []
     beside = [(lat, bool(oncoming)) for d, lat, _, oncoming, _ in out["vehicles"] if -25.0 < d < 40.0 and 2.2 < abs(lat) < (7.0 if oncoming else 4.6)]
     self.roads_of(sm, out, fresh, age, now, dt, cs, model, beside)
-    for vehicle, (d, lat) in zip(out["vehicles"], self.own.place([(d, lat, on, angle) for d, lat, _, on, angle in out["vehicles"]], dt), strict=True):
+    for vehicle, (d, lat) in zip(out["vehicles"], self.own.place([(d, lat, on, angle) for d, lat, _, on, angle in out["vehicles"]]), strict=True):
       vehicle[:2] = round(d, 1), round(lat, 2)
     return dumps(out)
 
@@ -453,11 +464,12 @@ class Snapshot:
       return
     paint = self.camera.paint.lines(now) if self.camera is not None else [None, None]
     lane, edge = self.lane(model, now, cs.vEgo), self.edge(model)
+    roads = self.lanes.update(roads, self.own.own, self.sides(model, paint) if cs.vEgo > 3.0 else None, dt)
     way = self.own.update(roads, pose, dt, lane, beside, edge, paint)
     if self.lane_log is not None:
       self.lane_log.add(pose, speed, lane, paint, edge, self.own, out["road"])
-    if roads is not self.roads or self.own.wider != self.wider:
-      self.roads, self.wider = roads, dict(self.own.wider)
+    if roads is not self.roads:
+      self.roads = roads
       self.roads_id += 1
       edges, self.marks = self.own.edges(roads), markings(roads, tiles.LANE)
       self.roads_json = dumps({"id": self.roads_id, "roads": [[rounded(edge.ravel(), 1) for edge in both] for both in surfaces(roads, edges)],

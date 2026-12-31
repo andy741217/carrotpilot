@@ -20,6 +20,9 @@ JOINT = 5.0          # m between the ends of two roads that belong together. Eac
 LONGER = 1.5         # m that each road runs past its ends, see OVERLAP in map_tiles.py
 BEND = 0.5           # cos: up to 60 degrees between two roads that go on in each other
 CUT = 1.5            # m that a rounded road may leave the map in a bend. Sharper bends stay as they are
+NARROW = 2.6         # m between two lines that have no lane between them
+COUNT_OTHER = 1.0    # s on another road until its lanes are counted
+COUNT_TIME, COUNT_LEAST, COUNT_SURE = 6.0, 2.0, 0.7  # s that what is seen of the lanes counts, s of it at least, and which part has to agree
 BORROW = 24.0        # m of the road that comes next, which shape the end of a line
 PACE = 3.0           # m between the places of the way ahead
 LANE_TIME, ROAD_TIME, EDGE_TIME = 0.6, 1.5, 2.0  # s
@@ -27,7 +30,6 @@ FARTHEST = 14.0      # m that GPS may be beside the road
 LOOK, TIGHTEST = 6.0, 6.0  # m: how far ahead the wheel looks on the drawn way, and the smallest bend that a car can drive
 KERB = 1.0           # m from the middle of a vehicle to the edge of the road
 VEHICLE = 2.3        # m from the end of a vehicle that the radar sees to its middle
-MISSING, SEEN = 0.7, 0.5  # m that a vehicle is beside the road, and for how many s, before the road gets a lane more there
 WIDE = 7.4           # m to each side on the plain road that is drawn without a map
 LAMP_GAP = 35.0      # m between street lamps, which stand LAMP_ASIDE m beside the road, on both sides of wide ones
 LAMP_ASIDE, WIDE_ROAD, MAX_LAMPS = 0.9, 6.0, 160
@@ -346,6 +348,78 @@ def street_lamps(roads, edges) -> list[list[float]]:
   return kept
 
 
+def recount(roads, pieces, count, lane):
+  """The same roads with `count` lanes on some of their pieces. Where a road runs stays as the map has it"""
+  left, right, half, kinds = roads.left.copy(), roads.right.copy(), roads.half.copy(), list(roads.kinds)
+  for i in pieces:
+    a, b = roads.spans[i]
+    before, kind, one_way = kinds[i]
+    new = half[a:b] + (count - before) * lane / 2
+    grow = (new / half[a:b])[:, None]
+    center = roads.center[a:b]
+    off = left[a:b] - center
+    far = np.hypot(off[:, 0], off[:, 1])[:, None]
+    # one half of a road may reach over to the other one, see close_medians in map_tiles.py
+    left[a:b] = center + np.where(one_way & (far > half[a:b, None] * 1.2), off * np.maximum(1.0, new[:, None] / far), off * grow)
+    right[a:b] = center + (right[a:b] - center) * grow
+    half[a:b], kinds[i] = new, (count, kind, one_way)
+  return roads._replace(left=left, right=right, half=half, kinds=kinds)
+
+
+class LaneCount:
+  """How many lanes our road has, from what the car sees of it: the map often does not know. It holds as long as the map says the same of the road"""
+  def __init__(self, lane):
+    self.lane = lane
+    self.road, self.votes, self.count = None, {}, None
+    self.base, self.pieces, self.made = None, [], None
+    self.other = 0.0
+
+  def look(self, lines, edges, paint, outer, one_way) -> int | None:
+    """lines, edges, outer: m to the left of us of the lines beside us, of the edges of the road and of the next lines further out, None when not sure.
+    None: it cannot be told"""
+    if None in (*lines, *edges) or not 2.4 < lines[0] - lines[1] < 4.4:
+      return None
+    # a strip that is too narrow for a car, for scooters or parking, is no lane
+    lines = [o if o is not None and 1.0 < abs(o - line) < NARROW else line for line, o in zip(lines, outer, strict=True)]
+    beside = [int((abs(edge - line) + 0.1) / 3.1) for edge, line in zip(edges, lines, strict=True)]
+    count = 1 + sum(beside)
+    if one_way:
+      return min(count, 6)
+    if paint[0] is None:
+      return None
+    if paint[0] != ("dashed", False) or count == 2:  # the middle of the road is right beside us
+      ours = 1 + beside[1]
+      return min(2 * ours, 8)
+    return min(count, 8) if count % 2 == 0 else None
+
+  def update(self, roads, own, seen, dt):
+    """The roads with the lanes that are seen. own: the piece we are on. seen: (lines, edges, paint, outer) for look(), or None"""
+    if roads is not self.base:
+      self.base, self.made = roads, None
+      self.strands = [s[2] for s in strands(roads)] if roads.spans else []
+    if own is None or own >= len(roads.kinds):
+      return self.made or roads
+    if roads.kinds[own] != self.road:
+      self.other += dt
+      if self.road is not None and self.other < COUNT_OTHER:  # at a junction the other road is the nearest one for a moment
+        return self.made or roads
+      self.road, self.votes, self.count = roads.kinds[own], {}, None
+    self.other = 0.0
+    look = self.look(*seen, self.road[2]) if seen is not None else None
+    if look is not None:
+      self.votes = {n: v * math.exp(-dt / COUNT_TIME) for n, v in self.votes.items()}
+      self.votes[look] = self.votes.get(look, 0.0) + dt
+      best = max(self.votes, key=self.votes.get)
+      if self.votes[best] > COUNT_SURE * max(sum(self.votes.values()), COUNT_LEAST):
+        self.count = best
+    pieces = next((s for s in self.strands if own in s), [own])
+    want = self.count if self.count not in (None, self.road[0]) else None
+    if self.made is None or (want, pieces) != self.pieces:
+      self.pieces = want, pieces
+      self.made = roads if want is None else recount(roads, pieces, want, self.lane)
+    return self.made
+
+
 class OwnRoad:
   """Which road we are on, how far the map has to move sideways, and the way ahead"""
   def __init__(self, lane, bumper):
@@ -354,8 +428,6 @@ class OwnRoad:
     self.seen = None  # (lanes of our road, one way, we drive against its direction on the map, m from its middle to our lane)
     self.settled = False  # not while the map still moves over to the right lane
     self.roads, self.own, self.spot, self.marks = None, None, None, None
-    self.wider = {}    # {(road, side): m}, side: 1 to the left of its points, -1 to the right
-    self.waiting = {}  # {(road, side): s that a vehicle has been there without a lane}
 
   @staticmethod
   def nearest(center, spans, kinds):
@@ -428,20 +500,20 @@ class OwnRoad:
     half, middle = count * self.lane / 2, (ours - count / 2) * self.lane
     return sum(at + lat < middle if oncoming else not -half < at + lat < middle for lat, oncoming in beside)
 
-  def place(self, vehicles, dt) -> list[tuple[float, float]]:
+  def place(self, vehicles) -> list[tuple[float, float]]:
     """[(d, lat)] of vehicles (d, lat, oncoming, angle), the same ones moved onto the road, oncoming ones onto
-    their half. Where a lane is missing beside ours the road gets one, see `wider`"""
+    their half"""
     if self.roads is None or not len(self.center):
       return [(d, min(max(lat, -WIDE), WIDE)) for d, lat, *_ in vehicles]
     p, w = self.start, self.along_
-    out, missing = [], set()
+    out = []
     for d, lat, oncoming, angle in vehicles:
       at = np.array([d + VEHICLE + self.bumper, lat])
       t = np.clip(((at - p) * w).sum(axis=1) / self.long2, 0.0, 1.0)
       foot = p + w * t[:, None]
       off = at - foot
       side_ = (w[:, 0] * off[:, 1] - w[:, 1] * off[:, 0]) / self.long  # m to the left of the road's middle, as the map has it
-      low, high = -np.maximum(self.room + self.more[:, 1], 0.0), np.maximum(np.where(self.single, self.lanes_ - KERB, self.room) + self.more[:, 0], 0.0)
+      low, high = -np.maximum(self.room, 0.0), np.maximum(np.where(self.single, self.lanes_ - KERB, self.room), 0.0)
       goes = (w[:, 0] * math.cos(angle) + w[:, 1] * math.sin(angle)) / self.long * (-1 if oncoming else 1)  # 1: the way of the map, -1: against it
       wrong = self.single & (goes < -0.7)
       if oncoming:  # in his own half, never in ours
@@ -453,33 +525,16 @@ class OwnRoad:
       over = np.where(np.abs(side_ - put) < 1e-6, np.maximum(gap - 1.0, 0.0), gap)  # at a bend there is a little room between two pieces
       k = int(np.argmin(over + WRONG_WAY * wrong))
       if over[k] > 0:
-        side = 1 if side_[k] > 0 else -1
-        ours = self.settled and self.road[k] == self.own and not oncoming and -20.0 < d < 60.0
-        if ours and MISSING < over[k] < self.lane + 1.5 and (self.own, side) not in self.wider:
-          missing.add((self.own, side))
         x, y = target[k]
         out.append((float(x) - VEHICLE - self.bumper, float(y)))
       else:
         out.append((d, lat))
-    self.waiting = {key: self.waiting.get(key, 0.0) + dt for key in missing}
-    for key, waited in self.waiting.items():
-      if waited > SEEN:
-        self.wider[key] = self.lane
     return out
 
-  def edges(self, roads) -> list[tuple[np.ndarray, np.ndarray]]:
-    """The left and the right edge of every road, with the lanes that the map did not know"""
-    out = []
-    for i, (a, b) in enumerate(roads.spans):
-      sides = []
-      for side, edge in ((1, roads.left), (-1, roads.right)):
-        line, more = edge[a:b], self.wider.get((i, side), 0.0) if roads is self.roads else 0.0
-        if more:
-          across = line - roads.center[a:b]
-          line = line + across / np.maximum(np.hypot(across[:, 0], across[:, 1]), 1e-6)[:, None] * more
-        sides.append(line)
-      out.append((sides[0], sides[1]))
-    return out
+  @staticmethod
+  def edges(roads) -> list[tuple[np.ndarray, np.ndarray]]:
+    """The left and the right edge of every road"""
+    return [(roads.left[a:b], roads.right[a:b]) for a, b in roads.spans]
 
   def lay(self, roads, center):
     """The roads as pieces in our frame, moved sideways like the drawn ones"""
@@ -495,7 +550,6 @@ class OwnRoad:
     kinds = np.array(roads.kinds, dtype=float).reshape(-1, 3)[self.road] if roads.kinds else np.zeros((len(index), 3))
     self.single, self.lanes_ = kinds[:, 2] > 0, kinds[:, 0] * self.lane / 2  # beside the lanes of a half is the line that divides it from the other
     self.middle = (np.ceil(kinds[:, 0] / 2) - kinds[:, 0] / 2) * self.lane
-    self.more = np.array([[self.wider.get((i, 1), 0.0), self.wider.get((i, -1), 0.0)] for i in self.road.tolist()]).reshape(-1, 2)
     if not len(index):
       self.center = self.center[:0]
 
@@ -514,7 +568,7 @@ class OwnRoad:
     turn = np.array([[s, -c], [c, s]])  # east, north -> forward, left
     center = (roads.center - (east, north)) @ turn if len(roads.center) else roads.center
     if roads is not self.roads:
-      self.roads, self.wider, self.waiting = roads, {}, {}
+      self.roads = roads
     own = self.nearest(center, roads.spans, roads.kinds)
     self.own = None if own is None else own[0]
     way = self.follow(roads, center, own, dt, lane, beside, edge, paint)
