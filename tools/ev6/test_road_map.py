@@ -90,6 +90,18 @@ class TestRoadMap(unittest.TestCase):
       self.assertTrue(abs(across) <= LANE - road_map.KERB + 0.01 or abs(along) <= LANE - road_map.KERB + 0.01, (before, d, lat))
     self.assertEqual(out[3 * 7 + 3], (14, 0.2))  # who is on it stays where he is
 
+  def test_dashes_stay_when_the_map_is_gathered_again(self):
+    def dashes(marks, move):
+      return sorted(((float(m[2]) + move) % road_map.PERIOD, m[1]) for m in marks if m[0] == DASHED)
+    first = markings(roads((4, 5, False, NORTH)), LANE)
+    for on in (3.0, 47.0):  # so many m further on
+      later = markings(roads((4, 5, False, [(0, -200 - on), (0, 200 - on)])), LANE)
+      kept = road_map.keep_dashes(later, (0.0, -on), first)
+      for (y, x), (z, w) in zip(dashes(kept, on), dashes(first, 0.0), strict=True):
+        self.assertAlmostEqual(x, w, places=1)
+        self.assertLess(min(abs(y - z), 10 - abs(y - z)), 0.1)
+      self.assertEqual([m[0] for m in kept], [m[0] for m in later])
+
   def test_lanes_are_counted_by_what_the_car_sees(self):
     count = road_map.LaneCount(LANE)
     double, white = ("double", True), ("dashed", False)

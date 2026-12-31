@@ -35,7 +35,7 @@ import numpy as np
 from openpilot.selfdrive.car.moving import STEER_TO_CURVE, ground_speed, turn_rate
 from openpilot.selfdrive.navigation import google_guide, offline_route
 from openpilot.system.mapweb.lane_log import LaneLog
-from openpilot.system.mapweb.road_map import LaneCount, OwnRoad, markings, repaint, street_lamps, surfaces
+from openpilot.system.mapweb.road_map import LaneCount, OwnRoad, keep_dashes, markings, repaint, street_lamps, surfaces
 from openpilot.system.mapweb.stock_camera import StockCamera
 from openpilot.system.mapweb.vehicle_types import Recogniser
 
@@ -469,9 +469,13 @@ class Snapshot:
     if self.lane_log is not None:
       self.lane_log.add(pose, speed, lane, paint, edge, self.own, out["road"])
     if roads is not self.roads:
-      self.roads = roads
+      before, self.roads = self.roads, roads
       self.roads_id += 1
-      edges, self.marks = self.own.edges(roads), markings(roads, tiles.LANE)
+      edges, marks = self.own.edges(roads), markings(roads, tiles.LANE)
+      if before is not None:
+        degree = math.radians(1) * scene.EARTH
+        marks = keep_dashes(marks, ((before.lon - roads.lon) * degree * math.cos(math.radians(roads.lat)), (before.lat - roads.lat) * degree), self.marks)
+      self.marks = marks
       self.roads_json = dumps({"id": self.roads_id, "roads": [[rounded(edge.ravel(), 1) for edge in both] for both in surfaces(roads, edges)],
                                 "lamps": street_lamps(roads, edges),
                                 "marks": self.marks})

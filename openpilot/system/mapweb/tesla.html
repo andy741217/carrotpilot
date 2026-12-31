@@ -185,10 +185,13 @@ const SHAPES={
     g.add(leg(1,1),leg(-1,-1),ball(0,0,1.12,.14,.2,.36,amber),ball(.02,.23,1.1,.065,.055,.31,amber),ball(-.02,-.23,1.1,.065,.055,.31,amber),ball(0,0,1.62,.12,.11,.14,helmet));
     g.paint=[];return[g,.6,.6,1.75,.7]}
 };
+// Lamps near the camera fade out as a whole
+const stands="whole=smoothstep(19.,25.,distance((modelMatrix*vec4(foot,0.,1.)).xyz,cameraPosition));";
 // The shadow that the sun throws: every part once more, pressed flat onto the ground away from the sun. The stencil keeps it even where parts overlap
-const shade=new T.ShaderMaterial({blending:T.CustomBlending,depthTest:false,depthWrite:false,side:T.DoubleSide,stencilWrite:true,stencilRef:1,stencilFunc:T.NotEqualStencilFunc,stencilZPass:T.ReplaceStencilOp,uniforms:{sun:common.sun,reach:common.reach},
-  vertexShader:"uniform vec3 sun;varying vec2 p;void main(){vec4 w=modelMatrix*vec4(position,1.);w.xy-=sun.xy/max(sun.z,.3)*max(w.z,0.);w.z=0.;p=w.xy;gl_Position=projectionMatrix*viewMatrix*w;}",
-  fragmentShader:"uniform vec2 reach;varying vec2 p;void main(){gl_FragColor=vec4(.05,.08,.14,.42*(1.-smoothstep(reach.x*.8,reach.y*.9,length(p))));}"});
+const shadow_=lamp=>new T.ShaderMaterial({blending:T.CustomBlending,depthTest:false,depthWrite:false,side:T.DoubleSide,stencilWrite:true,stencilRef:1,stencilFunc:T.NotEqualStencilFunc,stencilZPass:T.ReplaceStencilOp,uniforms:{sun:common.sun,reach:common.reach},
+  vertexShader:(lamp?"attribute vec2 foot;":"")+"varying float whole;uniform vec3 sun;varying vec2 p;void main(){"+(lamp?stands:"whole=1.;")+"vec4 w=modelMatrix*vec4(position,1.);w.xy-=sun.xy/max(sun.z,.3)*max(w.z,0.);w.z=0.;p=w.xy;gl_Position=projectionMatrix*viewMatrix*w;}",
+  fragmentShader:"varying float whole;uniform vec2 reach;varying vec2 p;void main(){if(whole<.01)discard;gl_FragColor=vec4(.05,.08,.14,whole*.42*(1.-smoothstep(reach.x*.8,reach.y*.9,length(p))));}"});
+const shade=shadow_(false);
 function cast(g){const all=[];g.traverse(m=>{if(m.isMesh&&m.renderOrder===0)all.push(m)});for(const m of all){const s=new T.Mesh(m.geometry,shade);s.renderOrder=-5.5;s.frustumCulled=false;m.add(s)}return g}
 const build=type=>{const g=cast(form(type)),w=type==="scooter"?1.3:3.4,m=new T.Mesh(new T.PlaneGeometry(4.2,w),red);m.position.set(-g.userData.l/2-1.95,0,0);m.renderOrder=-4.5;m.visible=false;g.add(m);g.glow=m;return g};
 function form(type){
@@ -307,10 +310,9 @@ function stroke(lines){
 // ---- Street lamps along the roads: poles, their heads, and the light on the ground, all in the frame of the map ----
 const street=new T.Group();street.matrixAutoUpdate=false;street.visible=false;scene.add(street);let posts=[];
 const HEAD=4.7,REACH=1.8,POOL=13;  // m: how high the lamp is, how far over the road, and how wide its light falls
-const near_=`float d=distance(w.xyz,cameraPosition);`;
-const pole=new T.ShaderMaterial({uniforms:{c:{value:new T.Color()},haze:common.horizon,reach:common.reach},
-  vertexShader:"varying vec3 w;void main(){w=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}",
-  fragmentShader:`varying vec3 w;uniform vec3 c,haze;uniform vec2 reach;void main(){${near_}if(d<17.)discard;gl_FragColor=vec4(mix(c,haze,smoothstep(reach.x*.8,reach.y*1.1,length(w.xy))),1.);}`});
+const pole=new T.ShaderMaterial({blending:T.CustomBlending,uniforms:{c:{value:new T.Color()},haze:common.horizon,reach:common.reach},
+  vertexShader:"attribute vec2 foot;varying float whole;varying vec3 w;void main(){w=(modelMatrix*vec4(position,1.)).xyz;"+stands+"gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}",
+  fragmentShader:`varying vec3 w;varying float whole;uniform vec3 c,haze;uniform vec2 reach;void main(){if(whole<.01)discard;gl_FragColor=vec4(mix(c,haze,smoothstep(reach.x*.8,reach.y*1.1,length(w.xy))),whole);}`});
 const pool=new T.ShaderMaterial({blending:T.CustomBlending,blendSrc:T.OneFactor,blendDst:T.OneFactor,depthTest:false,depthWrite:false,side:T.DoubleSide,uniforms:{reach:common.reach},
   vertexShader:"attribute vec2 q;varying vec2 u;varying vec3 w;void main(){u=q;w=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}",
   fragmentShader:"varying vec2 u;varying vec3 w;uniform vec2 reach;void main(){float r=min(length(u),1.),a=(1.-r)*(1.-r)*(1.+2.*r);gl_FragColor=vec4(vec3(1.,.74,.42)*.3*a*(1.-smoothstep(reach.x*.9,reach.y*1.1,length(w.xy))),1.);}"});
@@ -318,19 +320,20 @@ const bulb=new T.ShaderMaterial({blending:T.CustomBlending,blendSrc:T.OneFactor,
   vertexShader:"uniform float tall;varying float far;void main(){vec4 v=modelViewMatrix*vec4(position,1.);far=length(v.xyz);gl_Position=projectionMatrix*v;gl_PointSize=clamp(tall*2.6/far,3.,90.);}",
   fragmentShader:"varying float far;uniform vec2 reach;void main(){if(far<17.)discard;float r=length(gl_PointCoord-.5)*2.;gl_FragColor=vec4((vec3(1.,.8,.5)*pow(max(1.-r,0.),2.5)*.7+vec3(1.,.95,.8)*smoothstep(.24,.12,r))*(1.-smoothstep(reach.x*1.3,reach.y*1.5,far)),1.);}"});
 const poles=new T.Mesh(new T.BufferGeometry(),pole),pools=new T.Mesh(new T.BufferGeometry(),pool),glow=new T.Points(new T.BufferGeometry(),bulb);
-poles.renderOrder=-1;pools.renderOrder=-6.5;glow.renderOrder=20;const poleShade=new T.Mesh(poles.geometry,shade);poleShade.renderOrder=-5.5;for(const m of[poles,pools,glow,poleShade]){m.frustumCulled=false;street.add(m)}
+poles.renderOrder=-1;pools.renderOrder=-6.5;glow.renderOrder=20;const poleShade=new T.Mesh(poles.geometry,shadow_(true));poleShade.renderOrder=-5.5;for(const m of[poles,pools,glow,poleShade]){m.frustumCulled=false;street.add(m)}
 function light_up(list){
-  posts=list;const p=[],ix=[],q=[],u=[],qx=[],h=[];
+  posts=list;const b=[],p=[],ix=[],q=[],u=[],qx=[],h=[];
   // a bar from a to b, square, r thick
   const bar=(a,b,r)=>{const d=b.map((v,i)=>v-a[i]),up=abs(d[2])>1?[1,0,0]:[0,0,1],l=hypot(...d),c=(m,n)=>[m[1]*n[2]-m[2]*n[1],m[2]*n[0]-m[0]*n[2],m[0]*n[1]-m[1]*n[0]],s=c(d,up).map(v=>v/l*r),t=c(d,s).map(v=>v/l),o=p.length/3;
     for(const e of[a,b])for(const[i,j]of[[1,1],[-1,1],[-1,-1],[1,-1]])p.push(...e.map((v,k)=>v+s[k]*i+t[k]*j));
     for(let i=0;i<4;i++){const j=(i+1)%4;ix.push(o+i,o+j,o+4+i,o+j,o+4+j,o+4+i)}ix.push(o+4,o+5,o+6,o+4,o+6,o+7)};
   for(const[x,y,a,b]of list){
     const X=x+a*REACH,Y=y+b*REACH,o=q.length/3;bar([x,y,0],[x,y,HEAD],.08);bar([x,y,HEAD],[X,Y,HEAD+.25],.05);bar([X-a*.35,Y-b*.35,HEAD+.2],[X+a*.35,Y+b*.35,HEAD+.27],.1);
+    while(b.length*3<p.length*2)b.push(x,y);
     for(const[i,j]of[[1,1],[-1,1],[-1,-1],[1,-1]]){q.push(X+a*.8+i*POOL,Y+b*.8+j*POOL,0);u.push(i,j)}qx.push(o,o+1,o+2,o,o+2,o+3);h.push(X,Y,HEAD+.1);
   }
   const fill=(m,sets,index)=>{const g=new T.BufferGeometry();for(const[n,v,s]of sets)g.setAttribute(n,new T.Float32BufferAttribute(v,s));if(index)g.setIndex(index);m.geometry.dispose();m.geometry=g;m.visible=m===poles||opt.night;if(!list.length)m.visible=false};
-  fill(poles,[["position",p,3]],ix);poleShade.geometry=poles.geometry;fill(pools,[["position",q,3],["q",u,2]],qx);fill(glow,[["position",h,3]]);
+  fill(poles,[["position",p,3],["foot",b,2]],ix);poleShade.geometry=poles.geometry;fill(pools,[["position",q,3],["q",u,2]],qx);fill(glow,[["position",h,3]]);
 }
 // 0 to 1: how much light of the lamps falls on our own roof
 function underLamps(){
@@ -371,6 +374,8 @@ function fuse(rgba,n,r,scale){
   for(let i=0;i<N;i++){const e=a[i];if(e>-.8&&e<.8){const x=i%n,y=Math.floor(i/n),k=e/(e+r);px[i]=x+(ax[i]-x)*k;py[i]=y+(ay[i]-y)*k}}
   spread();
   for(let i=0;i<N;i++)a[i]=a[i]>=0?-r:Math.min(Math.hypot(px[i]-i%n,py[i]-Math.floor(i/n))-r,r);
+  // evened out along the edges: what the cells make wavy is a few of them long
+  for(let k=0;k<3;k++)for(const o of[1,n]){let b=ax;for(let i=2*o;i<N-2*o;i++)b[i]=(6*a[i]+4*(a[i-o]+a[i+o])+a[i-2*o]+a[i+2*o])/16;for(let i=2*o;i<N-2*o;i++)a[i]=b[i]}
   const out=new Uint8Array(n*n);  // softened a little, which takes the steps of the cells away
   for(let y=1;y<n-1;y++)for(let x=1;x<n-1;x++){const i=y*n+x,s=(4*a[i]+2*(a[i-1]+a[i+1]+a[i-n]+a[i+n])+a[i-n-1]+a[i-n+1]+a[i+n-1]+a[i+n+1])/16;out[i]=Math.max(0,Math.min(255,Math.round((s*scale+4)/8*255)))}
   return out;

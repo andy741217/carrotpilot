@@ -11,6 +11,7 @@ DASHED, EDGE, MIDDLE, SMALL, YELLOW, DOUBLE, HIDDEN = 0, 1, 2, 3, 4, 5, 9  # whi
 # dashes, a yellow line, double white. HIDDEN: at the side of a small road, drawn when the car sees a line there
 RADIUS = 170.0       # m around the place where the roads were gathered
 STEP = 3.0           # m between the places that are looked at
+DASH, PERIOD = 4.0, 10.0  # m: white dashes in Taiwan, and from one to the next, as the page draws them
 SHORTEST = 6.0       # m of line between two junctions
 MOTORWAY = 2         # up to this class roads cross on bridges
 MAJOR = 9            # up to this class roads have a line at the side, and end the lines of those that they cross
@@ -33,7 +34,8 @@ VEHICLE = 2.3        # m from the end of a vehicle that the radar sees to its mi
 WIDE = 7.4           # m to each side on the plain road that is drawn without a map
 LAMP_GAP = 35.0      # m between street lamps, which stand LAMP_ASIDE m beside the road, on both sides of wide ones
 LAMP_ASIDE, WIDE_ROAD, MAX_LAMPS = 0.9, 6.0, 160
-MEDIAN, DIVIDED = 9.0, 30.0  # m: two halves of a road whose lanes are nearer than the first meet at a double yellow line, up to the second they have a median
+ISLAND = 1.0         # m between two halves of a road, from when on they have a median between them that shows
+MEDIAN, DIVIDED = 4.6, 30.0  # m: two halves of a road whose lanes are nearer than the first meet at a double yellow line, up to the second they have a median
 WRONG_WAY = 8.0      # m that a road where a vehicle would drive against the traffic counts as further away
 BORDER, DASHES, SIDE = 4.0, 2.0, 1.0  # m: what counts against a lane that does not fit to how the lines are painted, see painted()
 EDGE_WEIGHT = 1.7    # what a m between the edge of the road that is seen and the one in the map counts
@@ -214,7 +216,13 @@ def evenly(line, begin, end) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 def surfaces(roads, edges) -> list[tuple[np.ndarray, np.ndarray]]:
   """The left and the right edge of the roads as they are drawn: gentle bends are round like the lines on them, `edges` has all the others"""
-  out = []
+  out, edges = [], list(edges)
+  for i, (a, b) in enumerate(roads.spans):
+    if roads.kinds and roads.kinds[i][2]:  # wider halves reach over to each other, see close_medians in map_tiles.py
+      off = edges[i][0] - roads.center[a:b]
+      far, half = np.hypot(*off.T), roads.half[a:b]
+      island = far > half + ISLAND / 2 + 0.45
+      edges[i] = np.where(island[:, None], roads.center[a:b] + off * (half / np.maximum(far, 1e-6))[:, None], edges[i][0]), edges[i][1]
   for line, _, members, begin, end in strands(roads):
     points, along, mine = evenly(line, begin, end)
     off = np.hypot(*(points - spread(line, STEP)).T).max()
@@ -299,6 +307,43 @@ def markings(roads, lane) -> list[list]:
           straight = (way[run] @ way[run[0]]).min() > 0.9998  # 1 degree
           keep = np.unique(np.append(run[::2], run[-1])) if straight else run
           out.append([look, *(round(float(v), 2) for v in line[keep].ravel())])
+  return out
+
+
+def keep_dashes(marks, move, old) -> list[list]:
+  """`marks` with their dashes where the ones of `old` are, so that nothing jumps when the roads are gathered again. move: from the frame of old to ours"""
+  before = []
+  for look, *line in old:
+    if look in (DASHED, SMALL):
+      p = np.array(line).reshape(-1, 2) + move
+      before.append((p, np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(p, axis=0).T))))))
+  out = []
+  for look, *line in marks:
+    if look in (DASHED, SMALL) and before:
+      p = np.array(line).reshape(-1, 2)
+      s = np.concatenate(([0.0], np.cumsum(np.hypot(*np.diff(p, axis=0).T))))
+      order = np.argsort(np.hypot(*p.T))[:3]  # nearest to us
+      for v in order.tolist():
+        found = None
+        for q, t in before:
+          w = np.diff(q, axis=0)
+          size = np.maximum((w ** 2).sum(axis=1), 1e-9)
+          u = np.clip(((p[v] - q[:-1]) * w).sum(axis=1) / size, 0.0, 1.0)
+          away = np.hypot(*(q[:-1] + w * u[:, None] - p[v]).T)
+          j = int(np.argmin(away))
+          if away[j] < 0.4:
+            ahead = p[min(v + 1, len(p) - 1)] - p[max(v - 1, 0)]
+            place = t[j] + u[j] * math.sqrt(size[j])
+            found = place if ahead @ w[j] > 0 else DASH - place
+            break
+        if found is not None:
+          cut = (s[v] - found) % PERIOD
+          if 0.05 < cut < PERIOD - 0.05 and s[-1] - cut > SHORTEST:
+            keep = s > cut
+            start = np.array([np.interp(cut, s, p[:, k]) for k in (0, 1)])
+            line = np.round(np.vstack((start, p[keep])), 2).ravel().tolist()
+          break
+    out.append([look, *line])
   return out
 
 
