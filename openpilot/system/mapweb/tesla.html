@@ -59,10 +59,15 @@ html:not(.more) #deck>:is(#top,#split,#dark,#style){display:none}
 #cover.soft{background:none;align-items:flex-start;font-size:1rem;color:#ffc14d;pointer-events:none}
 #near{position:fixed;left:calc(1.75rem + env(safe-area-inset-left));bottom:calc(var(--low) + 1.2rem);width:10.5rem;background:var(--card);border-radius:1.1rem;padding:.7rem .5rem .6rem;text-align:center;pointer-events:none;z-index:2}#near svg{display:block;width:8.6rem;margin:auto;fill:none;stroke-linecap:round}
 #near path{stroke:#8883;stroke-width:7}#near .l1{stroke:#e0b400}#near .l2{stroke:#f07a00}#near .l3{stroke:#e5302a}#near rect{fill:#8885;stroke:var(--dim);stroke-width:2}#near b{display:block;font-size:1.15rem;line-height:1.25;font-weight:600}#near svg+b{margin-top:.4rem}#near.stop{box-shadow:0 0 0 .22rem #e5302a}#near.stop b{color:#e5302a}.night #near.stop b{color:#ff7a70}
+/* Only in reverse and while the car parks by itself: at the right, under the small map */
+#park{position:fixed;right:calc(1rem + env(safe-area-inset-right));top:calc(2rem + var(--maph) + env(safe-area-inset-top));width:var(--col);height:calc(var(--sh) - var(--maph) - 7.2rem - env(safe-area-inset-bottom));max-height:27rem;display:flex;gap:.6rem;align-items:center;background:var(--card);border-radius:1.1rem;padding:.6rem .9rem .6rem .5rem;box-shadow:0 .2rem 1rem #0005;pointer-events:none;z-index:2}
+html:not(.split) #park{top:calc(1.1rem + env(safe-area-inset-top))}#park.stop{box-shadow:0 0 0 .25rem #e5302a}
+#park svg{height:100%;flex:0 0 56%;fill:none;stroke-linecap:round;stroke-linejoin:round}#park .z{stroke:#8883;stroke-width:.17}#park .l1{stroke:#e0b400}#park .l2{stroke:#f07a00}#park .l3{stroke:#e5302a}#park .way{stroke-width:.11}#park .swing{stroke:var(--dim);stroke-width:.06;stroke-dasharray:.02 .16}#park .body{fill:var(--bg);stroke:var(--ink);stroke-width:.07}#park .glass{fill:#8888}#park text{fill:var(--dim);font-size:.42px;stroke:none}
+#park div{flex:1}#park b,#park span{display:block;line-height:1.3}#park b{font-size:1.45rem;font-weight:600}#park span{color:var(--dim);font-size:1rem;font-variant-numeric:tabular-nums}#park .t1{color:var(--warn)}#park .t2{color:#e06000}#park .t3{color:#e5302a}.night #park .t3{color:#ff7a70}#park hr{border:0;border-top:1px solid #8884;margin:.6rem 0}
 .tag{position:fixed;left:0;top:0;font:600 .95rem system-ui,sans-serif;color:var(--ink);background:var(--card);border-radius:.5rem;padding:.05rem .45rem;pointer-events:none;font-variant-numeric:tabular-nums}
 #full svg{width:1.4rem;height:1.4rem;display:block;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
 @media(max-height:480px){#drv{display:grid;grid-template-columns:auto auto;gap:0 1rem;margin-top:.4rem}#speed{font-size:4.4rem}#deck button{padding:0 .7rem}#sig .arrow{width:3.6rem}}
-@media(orientation:portrait){#near{bottom:calc(var(--low) + 10.5rem)}#hud::before{opacity:.45}#deck button{padding:0 .8rem}#bar{left:50vw;bottom:calc(var(--low) + 5.4rem);max-width:28rem}#go{right:50vw;transform:translateX(50%)}#pane{top:calc(8.6rem + env(safe-area-inset-top))}#quick,html:not(.split) #quick{top:auto;bottom:calc(var(--low) + 12.6rem);max-height:45vh;width:20rem}#nav{max-width:calc(100vw - 14.5rem)}}
+@media(orientation:portrait){#park,html:not(.split) #park{top:calc(9.5rem + var(--maph) + env(safe-area-inset-top));flex-direction:column;height:auto;max-height:none;gap:.2rem;padding:.6rem;text-align:center}#park svg{flex:none;height:12rem}#park div{flex:none}#park hr{margin:.3rem 0}#near{bottom:calc(var(--low) + 10.5rem)}#hud::before{opacity:.45}#deck button{padding:0 .8rem}#bar{left:50vw;bottom:calc(var(--low) + 5.4rem);max-width:28rem}#go{right:50vw;transform:translateX(50%)}#pane{top:calc(8.6rem + env(safe-area-inset-top))}#quick,html:not(.split) #quick{top:auto;bottom:calc(var(--low) + 12.6rem);max-height:45vh;width:20rem}#nav{max-width:calc(100vw - 14.5rem)}}
 </style></head><body>
 <canvas id="c"></canvas>
 <div id="pane" hidden><div id="map"></div><svg id="me" viewBox="-19 -19 38 38"><circle r="17" fill="#fff" stroke="#0003"/><path d="M0-11 8.5 9 0 4.5-8.5 9Z" fill="#2f7bf6"/></svg><div id="wait">等待 GPS</div><div id="zoom"><button id="in" aria-label="放大">＋</button><button id="out" aria-label="縮小">－</button></div></div>
@@ -70,6 +75,7 @@ html:not(.more) #deck>:is(#top,#split,#dark,#style){display:none}
 <div id="hud"><div id="speed">--</div><p><span id="unit">km/h</span>　<span id="set"></span></p><div id="where"><b></b><span></span></div><div id="notes"></div><div id="mode"></div><div id="drv" hidden></div></div>
 <div id="nav" hidden><svg viewBox="0 0 48 48"><path/></svg><div><b></b><span></span><em hidden></em></div></div>
 <div id="near" hidden></div>
+<div id="park" hidden></div>
 <div id="sign" hidden><svg viewBox="0 0 48 48"><path/></svg></div>
 <div id="cover">連線中…</div><div id="alert" hidden></div>
 
@@ -464,7 +470,7 @@ function accept(m){
   $("notes").replaceChildren(...m.notes.map(n=>Object.assign(document.createElement("div"),{textContent:NOTES[n]||n})));
   showModes(m);$("where").firstChild.textContent=m.road||"";
   const a=$("alert");a.hidden=!m.alert;if(m.alert)a.replaceChildren(m.alert[0],Object.assign(document.createElement("small"),{textContent:m.alert[1]}));
-  tour(m);guide(m);showSignals(m);showNear(m.live&&m.near);
+  tour(m);guide(m);showSignals(m);showNear(m.live&&!m.park&&m.near);showPark(m.live&&m.park,m.near);
 }
 // The car's six ultrasonic zones while something is near: front left, middle, right, rear left, middle, right. Three bands each, more of
 // them the nearer the obstacle, from the outside in. There are no centimetres on the CAN
@@ -476,6 +482,28 @@ function showNear(z){
   box.className=top===3?"stop":"";
   box.innerHTML=`<svg viewBox="0 -10 140 190"><rect x="48" y="40" width="44" height="90" rx="13"/>${z.map((v,i)=>[1,2,3].map(level=>arc(i,level)).join("")).join("")}</svg><b></b><b></b>`;
   const[where,away]=box.querySelectorAll("b");where.textContent=z.map((v,i)=>v===top?ZONE[i]:"").filter(Boolean).slice(0,2).join("、");away.textContent=(top===3?30:top===2?60:120)+" 公分內";
+}
+// The way the car goes with the steering wheel as it is, over 2.5 m, seen from above. In metres: the rear axle is 0, 0, y goes ahead
+const BODY={half:.94,front:3.75,rear:-.93},WAY=2.5;
+function follow(bend,x,y,s){const t=bend*s,c=cos(t),n=sin(t),flat=abs(bend)<1e-4;return[(flat?0:(c-1)/bend)+x*c-y*n,(flat?s:n/bend)+x*n+y*c]}
+function showPark(p,z){
+  const box=$("park"),now=JSON.stringify([p||null,z||null]);if(box.dataset.now===now)return;box.dataset.now=now;box.hidden=!p;if(!p)return;
+  z=z||[0,0,0,0,0,0];
+  const auto=p.auto,back=p.reverse||auto?.gear==="R",dir=back?-1:1,end=back?BODY.rear:BODY.front,top=max(...z),{half,front,rear}=BODY;
+  const at=([x,y])=>x.toFixed(2)+" "+(-y).toFixed(2),line=(x,y,a,b)=>{let d="";for(let i=0;i<=8;i++)d+=(i?"L":"M")+at(follow(p.bend,x,y,dir*(a+(b-a)*i/8)));return d};
+  const bar=s=>`M${at(follow(p.bend,-half,end,dir*s))}L${at(follow(p.bend,half,end,dir*s))}`;
+  const way=[["#e5302a",0,.5],["#e0b400",.5,1.2],["#28a558",1.2,WAY]].map(([color,a,b])=>`<path class="way" stroke="${color}" d="${line(-half,end,a,b)}${line(half,end,a,b)}${bar(b)}"/>`).join("");
+  // In reverse the outer front corner swings out
+  const swing=back&&abs(p.bend)>.02?`<path class="swing" d="${line(p.bend>0?half:-half,front,0,WAY)}"/>`:"";
+  const arc=(i,level)=>{const r=.35+.3*(3-level),ahead=i<3,k=i%3-1,y0=ahead?front-.35:rear+.35,g=t=>{t*=RAD;return[sin(t)*(half+r),y0+(ahead?1:-1)*cos(t)*(r+.3)]};
+    return`<path class="z${level<=z[i]?" l"+z[i]:""}" d="M${at(g(k*52-20))}A${half+r} ${r+.3} 0 0 ${ahead?1:0} ${at(g(k*52+20))}"/>`};
+  const zones=z.map((v,i)=>v||(i<3)!==!!back?[1,2,3].map(level=>arc(i,level)).join(""):"").join("");
+  const body=`<rect class="body" x="${-half}" y="${-front}" width="${2*half}" height="${front-rear}" rx=".5"/><path class="glass" d="M-.68-2.35Q0-2.75.68-2.35L.6-1.75H-.6ZM-.6.35H.6L.66.72Q0 .9-.66.72Z"/>`;
+  let words=`<b>${auto?"自動停車":"倒車"}</b><span>方向盤 ${abs(p.wheel)<5?"正":(p.wheel>0?"左 ":"右 ")+abs(p.wheel)+"°"}</span>`;
+  if(auto)words+=`<hr><b>${{ask:"準備中",on:auto.stop?"停":auto.gear==="R"?"往後走":auto.gear==="D"?"往前走":"進行中",end:"結束中"}[auto.state]}</b><span>${auto.gear?"要 "+auto.gear+" 檔":""}</span>${auto.wheel===undefined?"":`<span>方向盤要 ${auto.wheel}°</span>`}`;
+  if(top)words+=`<hr><b class="t${top}">${z.map((v,i)=>v===top?ZONE[i]:"").filter(Boolean).slice(0,2).join("、")}</b><b class="t${top}">${top===3?30:top===2?60:120} 公分內</b>`;
+  box.className=top===3?"stop":"";
+  box.innerHTML=`<svg viewBox="-2.6 ${back?-5:-6.9} 5.2 8.8">${zones}${swing}${way}${body}</svg><div>${words}</div>`;
 }
 // The ADAS unit's own LFA and HDA, only with the HDA test firmware in the red panda. The icons in the car's cluster are ours, not its
 function drvRows(d){
@@ -596,7 +624,7 @@ function connect(){
   source.addEventListener("route",e=>{route=JSON.parse(e.data);config()});
   source.addEventListener("roads",e=>pave(JSON.parse(e.data)));
   source.onmessage=e=>accept(JSON.parse(e.data));
-  source.onerror=()=>{showNear(null);if(source.readyState===2)setTimeout(connect,2000)};
+  source.onerror=()=>{showNear(null);showPark(null);if(source.readyState===2)setTimeout(connect,2000)};
 }
 
 // ---- Settings that take effect at once. The rest is in sunnylink ----
@@ -627,7 +655,7 @@ function draw(now){
   load=mix(load,dt,.02);if(load>.055&&ratio>1){ratio=max(1,ratio*.75);load=.033;gl.setPixelRatio(ratio);resize()}  // too slow for this many pixels
   const stale=performance.now()-received>1500,on=state&&state.live&&!stale,cover=$("cover");cover.hidden=!!on;
   if(performance.now()-asked>5000){config();daytime()}
-  if(!on){const weak=!!state&&state.live&&stale&&performance.now()-received<4000;cover.classList.toggle("soft",weak);cover.textContent=weak?"訊號不穩…":!state||stale?"連線中斷，重新連線中…":"等待車輛啟動";$("alert").hidden=$("go").hidden=$("trip").hidden=$("sign").hidden=true;for(const t of tag)t.hidden=true;if(!state||stale)$("nav").hidden=true;pathNow=place=pose=null;showSignals({});$("diag").hidden=!state||stale;moveMap(k);return}
+  if(!on){const weak=!!state&&state.live&&stale&&performance.now()-received<4000;cover.classList.toggle("soft",weak);cover.textContent=weak?"訊號不穩…":!state||stale?"連線中斷，重新連線中…":"等待車輛啟動";$("alert").hidden=$("go").hidden=$("trip").hidden=$("sign").hidden=true;for(const t of tag)t.hidden=true;if(!state||stale)$("nav").hidden=true;pathNow=place=pose=null;showSignals({});showNear(null);showPark(null);$("diag").hidden=!state||stale;moveMap(k);return}
   $("diag").hidden=true;  // only while the car is off
   place=glide(place,geo&&local(geo),dt,k);pose=glide(pose,state.pose,dt,k);
   const m=state,v=m.speed/(m.metric?3.6:2.237),blink=floor(now/380)%2;

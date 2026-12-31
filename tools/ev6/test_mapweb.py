@@ -176,6 +176,54 @@ class TestUltrasonic(unittest.TestCase):
       self.assertEqual(json.loads(snapshot.update(Sm(carState=car_state()), 10.1))["near"], [0, 0, 0, 0, 3, 3])
 
 
+class TestAutoPark(unittest.TestCase):
+  @staticmethod
+  def frames(state, gear=0, stop=0, wheel=0.0, steering=5):
+    drive = state << 120 | gear << 128 | stop << 144
+    return (steering << 90 | (round(wheel * 10) & 0xFFFF) << 96).to_bytes(24, "little"), drive.to_bytes(32, "little")
+
+  def feed(self, park, t, *args, **kw):
+    for address, data in zip((park.STEER, park.DRIVE), self.frames(*args, **kw), strict=True):
+      park.frame(t, address, data)
+
+  def test_says_what_it_does(self):
+    park = server.AutoPark()
+    self.assertIsNone(park.show(10.0))
+    for args, shown in (((3,), None), ((4, 0, 0, 0.0, 4), {"state": "ask", "gear": None, "stop": 0}),
+                        ((5, 2, 0, -438.0), {"state": "on", "gear": "R", "stop": 0, "wheel": 438}),
+                        ((5, 4, 5, 120.4), {"state": "on", "gear": "D", "stop": 1, "wheel": 120}), ((7, 1, 6, 0.0, 3), {"state": "end", "gear": "P", "stop": 1})):
+      self.feed(park, 10.0, *args)
+      self.assertEqual(park.show(10.4), shown)
+      self.assertIsNone(park.show(10.6))  # old
+
+  def test_only_from_the_car(self):
+    from openpilot.cereal import messaging
+    steer, drive = self.frames(5, 2)
+    for source, seen in ((128, False), (2, False), (0, True), (1, True)):
+      park, event = server.AutoPark(), messaging.new_message("can", 2)
+      for frame, address, data in zip(event.can, (0x165, 0x16A), (steer, drive), strict=True):
+        frame.address, frame.src, frame.dat = address, source, data
+      park.message(event.to_bytes())
+      self.assertEqual(park.show(event.logMonoTime / 1e9), {"state": "on", "gear": "R", "stop": 0, "wheel": 0} if seen else None)
+
+  def test_card_only_in_reverse_or_while_it_parks(self):
+    with tempfile.TemporaryDirectory() as root:
+      snapshot = server.Snapshot(root, 1.52, True)
+      car = car_state()
+      def card(gear, angle, t):
+        car.gearShifter, car.steeringAngleDeg = gear, angle
+        return json.loads(snapshot.update(Sm(carState=car), t)).get("park")
+      self.assertIsNone(card("drive", 90.0, 10.0))
+      self.assertEqual(card("reverse", 0.0, 10.1), {"reverse": 1, "bend": 0.0, "wheel": 0})
+      left, right = card("reverse", 400.0, 10.2), card("reverse", -400.0, 10.3)
+      self.assertAlmostEqual(left["bend"], 0.161, places=2)  # 6.2 m, as measured in reverse
+      self.assertEqual(right["bend"], -left["bend"])
+      self.assertIsNone(card("park", 0.0, 10.4))
+      self.feed(snapshot.auto_park, 11.0, 5, 4)
+      self.assertEqual(card("drive", 0.0, 11.1)["auto"]["gear"], "D")
+      self.assertIsNone(card("drive", 0.0, 12.0))
+
+
 def packed(*fields):
   """Bytes of a frame from (start bit, length, value)"""
   raw = 0

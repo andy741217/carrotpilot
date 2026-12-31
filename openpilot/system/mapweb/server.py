@@ -297,6 +297,52 @@ class Ultrasonic:
     return self.levels if 0 <= now - self.t < self.FRESH and any(self.levels) else None
 
 
+class AutoPark:
+  """What the parking computer does while the car parks by itself: 0x16A says the gear and whether to go, 0x165 the steering wheel. Read only.
+  Decoded from two parkings, see SPAS1 and SPAS2 in the DBC"""
+  STEER, DRIVE = 0x165, 0x16A
+  SIZES = {STEER: 24, DRIVE: 32}
+  RAW = {a: a.to_bytes(4, "little") for a in SIZES}
+  EVERY, FRESH = 0.1, 0.5  # s
+  STATES = {4: "ask", 5: "on", 7: "end"}
+  GEARS = {1: "P", 2: "R", 3: "N", 4: "D"}
+
+  def __init__(self):
+    self.seen = {a: (-math.inf, 0) for a in self.SIZES}
+    self.wait = dict.fromkeys(self.SIZES, 0)
+
+  def message(self, raw):
+    """One serialized `can` event, 100 a second"""
+    due = []
+    for address in self.SIZES:
+      self.wait[address] -= 1
+      if self.wait[address] <= 0 and self.RAW[address] in raw:
+        due.append(address)
+    if not due:
+      return
+    from openpilot.cereal import messaging
+    event = messaging.log_from_bytes(raw)
+    for frame in event.can:
+      if frame.address in due and frame.src in (0, 1) and len(frame.dat) == self.SIZES[frame.address]:
+        self.frame(event.logMonoTime / 1e9, frame.address, bytes(frame.dat))
+        self.wait[frame.address] = round(self.EVERY * 100)
+
+  def frame(self, t, address, data):
+    self.seen[address] = t, int.from_bytes(data, "little")
+
+  def show(self, now) -> dict | None:
+    """state, the gear it wants, go or stop, and the steering wheel in degrees, without the side: that is not proven yet"""
+    (t, steer), (u, drive) = self.seen[self.STEER], self.seen[self.DRIVE]
+    state = self.STATES.get(drive >> 120 & 7)
+    if not 0 <= now - u < self.FRESH or state is None:
+      return None
+    out = {"state": state, "gear": self.GEARS.get(drive >> 128 & 7), "stop": int(drive >> 144 & 7 != 0)}
+    if 0 <= now - t < self.FRESH and steer >> 90 & 7 == 5:
+      angle = steer >> 96 & 0xFFFF
+      out["wheel"] = round(abs(angle - (angle >> 15 << 16)) / 10)
+    return out
+
+
 class Snapshot:
   """Turns the latest messages into what the page draws."""
   def __init__(self, map_root, camera_to_bumper, metric, log=lambda message: None):
@@ -305,6 +351,7 @@ class Snapshot:
     self.camera_failed = False
     self.drv = DrvStatus()
     self.ultrasonic = Ultrasonic()
+    self.auto_park = AutoPark()
     self.recogniser = None  # what the picture of the C4 shows, see vehicle_types.py
     self.loader = tiles.RoadLoader(Path(map_root) / "offline", log)
     self.own = OwnRoad(tiles.LANE, scene.GPS_TO_BUMPER)
@@ -429,6 +476,11 @@ class Snapshot:
     near = self.ultrasonic.show(now)
     if near is not None:
       out["near"] = near
+    auto = self.auto_park.show(now)
+    reverse = str(getattr(cs, "gearShifter", "")) == "reverse"
+    if reverse or auto is not None:  # the small picture with the way that the car goes with the wheel as it is
+      bend = math.tan(WHEELBASE * STEER_TO_CURVE * cs.steeringAngleDeg) / WHEELBASE
+      out["park"] = {"reverse": int(reverse), "bend": round(bend, 4), "wheel": round(cs.steeringAngleDeg)} | ({"auto": auto} if auto is not None else {})
 
     out["lamps"] = [int(cs.brakePressed or cs.aEgo < BRAKING), int(cs.leftBlinker), int(cs.rightBlinker)]
     signals = fresh("customReservedRawData2")
@@ -1087,6 +1139,7 @@ def main():
       for raw in messaging.drain_sock_raw(can[0]):
         snapshot.drv.message(raw)
         snapshot.ultrasonic.message(raw)
+        snapshot.auto_park.message(raw)
         if snapshot.camera is not None:
           camera.message(raw)
 
