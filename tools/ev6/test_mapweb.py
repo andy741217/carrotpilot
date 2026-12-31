@@ -81,6 +81,22 @@ class TestSnapshot(unittest.TestCase):
     self.assertEqual(say((-50.0, 3.5, -2.0)), "後車 83 km/h，沒有比我們快，請自己再確認")
     self.assertEqual(say((-50.0, 3.5, -2.0), (-68.9, 3.5, 5.0)), "後車 108 km/h，約 12 秒後追上，請自己再確認")
 
+  def test_short_and_moving_is_a_scooter(self):
+    car = server.scene.Vehicle
+    cars = [car(-15.0, 3.5, "corner", False), car(-20.0, -3.5, "corner", False)]
+    def after(length, v_rel, reports):
+      sizes = server.RadarSizes()
+      points = [Obj(radarSource="corner430", trackId=2100, dRel=-15.0, yRel=3.5, vRel=v_rel, trackState=round(length * 10)),
+                Obj(radarSource="corner430", trackId=2101, dRel=-20.0, yRel=-3.5, vRel=0.0, trackState=44)]
+      for i in range(reports):
+        out = sizes.update(cars, points, 10.0, 0.0, 5 + i / 20)
+      return out
+    self.assertEqual(after(2.2, 1.0, 10), [0])
+    self.assertEqual(after(2.2, 1.0, 9), [])     # not after one glimpse
+    self.assertEqual(after(2.2, -10.0, 40), [])  # it stands
+    for length in (4.4, 5.0, 12.0, 0.0):
+      self.assertEqual(after(length, 1.0, 40), [])
+
   def test_speeds(self):
     car = server.scene.Vehicle
     cars = [car(20.0, 0.0, "lead", False), car(-15.0, 3.5, "corner", False), car(40.0, 7.0, "front", True), car(30.0, -3.5, "corner", False),

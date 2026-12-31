@@ -266,6 +266,7 @@ class Snapshot:
     self.placer = scene.RoadPlacer()
     self.filter = scene.VehicleFilter()
     self.headings = scene.Headings()
+    self.sizes = RadarSizes()
     self.camera_to_bumper = camera_to_bumper
     self.metric = metric
     self.roads = None
@@ -388,10 +389,13 @@ class Snapshot:
     angles = self.headings.update(vehicles, cs.vEgo, turn, now, path)
     out["vehicles"] = [[round(v.d, 1), round(v.lat, 2), v.kind, int(v.oncoming), round(a, 3)] for v, a in zip(vehicles, angles, strict=True)]
     out["speeds"] = vehicle_speeds(vehicles, tracks, cs.vEgo, turn, scale)
+    small = self.sizes.update(vehicles, points, cs.vEgo, turn, now)
     if self.camera is not None:
       try:
         self.recognise(self.camera.kinds, now)
         out["camera"] = {"lines": self.camera.lines(now, cs.vEgo), "scooters": self.camera.scooters(vehicles, now), "large": self.camera.large}
+        known = self.camera.kinds.now()  # what the picture shows goes first
+        out["camera"]["scooters"] += [i for i in small if known[i] is None]
       except Exception as e:
         if not self.camera_failed:
           self.log(f"mapweb camera: {e!r}")
@@ -503,6 +507,36 @@ def vehicle_speeds(vehicles, tracks, v_ego, turn, scale) -> list:
     speed = ground_speed(*min(near)[1:], v_ego, turn) if near and not v.oncoming else None
     out.append(None if speed is None or speed < -1.0 else round(max(speed, 0.0) * scale))
   return out
+
+
+class RadarSizes:
+  """EXPERIMENT, for the picture only: a vehicle that the corner radars measure as shorter than a car is a scooter.
+
+  They say 4.4 m until they know better. In six drives (2026-12-31) none of 208 moving vehicles was shorter, so it may well be that they never do.
+  """
+  CAR = 4.4      # m, and the radar's own step is 0.2 m
+  TIMES = 10     # reports, 20 a second, before it is believed
+  KEEP = 1.0     # s
+
+  def __init__(self):
+    self.seen = {}  # track id -> [reports in favour of a scooter, last time]
+
+  def update(self, vehicles, points, v_ego, turn, now) -> list[int]:
+    """Which of the vehicles are scooters, by their place in the list. points: radarTracks, trackState is the length in 0.1 m there"""
+    self.seen = {number: track for number, track in self.seen.items() if now - track[1] < self.KEEP}
+    small = []
+    for p in points:
+      if str(p.radarSource) != "corner430" or p.trackId < scene.SURROUND_IDS or not p.trackState:
+        continue
+      track = self.seen.setdefault(p.trackId, [0, now])
+      track[1] = now
+      if p.trackState > self.CAR * 10 - 1:
+        track[0] = 0
+      elif abs(ground_speed(p.vRel, p.yRel, v_ego, turn)) > 1.5:  # nothing that stands
+        track[0] = min(track[0] + 1, self.TIMES)
+      if track[0] >= self.TIMES:
+        small.append((p.dRel, p.yRel))
+    return [i for i, v in enumerate(vehicles) if any(abs(v.d - d) < 3.0 and abs(v.lat - lat) < 1.0 for d, lat in small)]
 
 
 def car_behind(tracks, v_ego, turn, scale) -> str:
