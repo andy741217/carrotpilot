@@ -306,7 +306,8 @@ class AutoPark:
   RAW = {a: a.to_bytes(4, "little") for a in SIZES}
   EVERY, FRESH = 0.1, 0.5  # s
   STATES = {4: "ask", 5: "on", 7: "end"}
-  LOOKS = {128: "search", 129: "found"}  # its message in standby, once the button was pressed in D
+  LOOKS = {128: "search", 129: "found", 130: "found", 1: "found"}  # its message in standby, once the button was pressed in D
+  SAYS = {130: "stop", 1: "press", 26: "brake"}  # what it waits for, by what followed: stop here, keep the button pressed, brake off
   GEARS = {1: "P", 2: "R", 3: "N", 4: "D"}
 
   def __init__(self):
@@ -343,7 +344,7 @@ class AutoPark:
     self.seen[address] = t, int.from_bytes(data, "little")
 
   def show(self, now) -> dict | None:
-    """state, the gear it wants, go or stop, and the steering wheel in degrees, without the side: that is not proven yet"""
+    """state, the gear it wants, go or stop, and the steering wheel in degrees, positive to the left as our own"""
     (t, steer), (u, drive) = self.seen[self.STEER], self.seen[self.DRIVE]
     state = self.STATES.get(drive >> 120 & 7)
     if state is None and drive >> 124 & 1:
@@ -351,9 +352,12 @@ class AutoPark:
     if not 0 <= now - u < self.FRESH or state is None:
       return None
     out = {"state": state, "gear": self.GEARS.get(drive >> 128 & 7), "stop": int(drive >> 144 & 7 != 0)}
+    says = self.SAYS.get(drive >> 56 & 255)
+    if says:
+      out["says"] = says
     if 0 <= now - t < self.FRESH and steer >> 90 & 7 == 5:
       angle = steer >> 96 & 0xFFFF
-      out["wheel"] = round(abs(angle - (angle >> 15 << 16)) / 10)
+      out["wheel"] = round((angle - (angle >> 15 << 16)) / 10)
     return out
 
 

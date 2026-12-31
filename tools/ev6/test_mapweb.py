@@ -190,7 +190,7 @@ class TestAutoPark(unittest.TestCase):
     park = server.AutoPark()
     self.assertIsNone(park.show(10.0))
     for args, shown in (((3,), None), ((4, 0, 0, 0.0, 4), {"state": "ask", "gear": None, "stop": 0}),
-                        ((5, 2, 0, -438.0), {"state": "on", "gear": "R", "stop": 0, "wheel": 438}),
+                        ((5, 2, 0, -438.0), {"state": "on", "gear": "R", "stop": 0, "wheel": -438}),
                         ((5, 4, 5, 120.4), {"state": "on", "gear": "D", "stop": 1, "wheel": 120}), ((7, 1, 6, 0.0, 3), {"state": "end", "gear": "P", "stop": 1})):
       self.feed(park, 10.0, *args)
       self.assertEqual(park.show(10.4), shown)
@@ -198,9 +198,12 @@ class TestAutoPark(unittest.TestCase):
 
   def test_looks_for_a_space(self):
     park = server.AutoPark()
-    for on, message, state in ((1, 128, "search"), (1, 129, "found"), (1, 133, None), (0, 128, None)):
+    for on, message, state in ((1, 128, "search"), (1, 129, "found"), (1, 130, "found"), (1, 133, None), (0, 128, None)):
       park.frame(10.0, park.DRIVE, (3 << 120 | on << 124 | message << 56).to_bytes(32, "little"))
       self.assertEqual((park.show(10.1) or {}).get("state"), state)
+    for message, says in ((14, None), (1, "press"), (26, "brake")):
+      park.frame(10.0, park.DRIVE, (5 << 120 | 1 << 124 | message << 56).to_bytes(32, "little"))
+      self.assertEqual(park.show(10.1).get("says"), says)
 
   def test_only_from_the_car(self):
     from openpilot.cereal import messaging
