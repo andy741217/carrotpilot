@@ -139,6 +139,43 @@ class TestDrvStatus(unittest.TestCase):
     server.DrvStatus().message(bytes(64))
 
 
+def zones(text):
+  """Bytes 5-11 of a recorded 0x165"""
+  return bytes(5) + bytes.fromhex(text) + bytes(12)
+
+
+class TestUltrasonic(unittest.TestCase):
+  def test_recorded_frames(self):
+    near = server.Ultrasonic()
+    self.assertIsNone(near.show(10.0))
+    for text, levels in (("1002000008 0a0c", [0, 2, 2, 0, 0, 0]), ("1b030000cc0f0c", [3, 3, 3, 0, 0, 0]), ("00000100104 00c", [0, 0, 0, 0, 1, 0]),
+                         ("00100000202 00c", [0, 0, 0, 2, 0, 0]), ("00001b0030c00f", [0, 0, 0, 0, 3, 3])):
+      near.frame(10.0, zones(text.replace(" ", "")))
+      self.assertEqual(near.show(10.4), levels)
+      self.assertIsNone(near.show(10.6))  # old
+    near.frame(11.0, zones("0000000000000c"))
+    self.assertIsNone(near.show(11.0))
+    near.frame(12.0, b"\xff" * 24)  # no such levels
+    self.assertIsNone(near.show(12.0))
+
+  def test_only_from_the_car(self):
+    from openpilot.cereal import messaging
+    data, near = zones("1b030000cc0f0c"), server.Ultrasonic()
+    for address, source, size, seen in ((0x165, 128, 24, 0), (0x165, 2, 24, 0), (0x165, 0, 8, 0), (0x166, 0, 24, 0), (0x165, 0, 24, 1), (0x165, 1, 24, 1)):
+      near.__init__()
+      event = messaging.new_message("can", 1)
+      event.can[0].address, event.can[0].src, event.can[0].dat = address, source, data[:size]
+      near.message(event.to_bytes())
+      self.assertEqual(near.show(event.logMonoTime / 1e9) is not None, bool(seen), (address, source, size))
+
+  def test_in_the_feed(self):
+    with tempfile.TemporaryDirectory() as root:
+      snapshot = server.Snapshot(root, 1.52, True)
+      self.assertNotIn("near", json.loads(snapshot.update(Sm(carState=car_state()), 10.0)))
+      snapshot.ultrasonic.frame(10.0, zones("00001b0030c00f"))
+      self.assertEqual(json.loads(snapshot.update(Sm(carState=car_state()), 10.1))["near"], [0, 0, 0, 0, 3, 3])
+
+
 def packed(*fields):
   """Bytes of a frame from (start bit, length, value)"""
   raw = 0

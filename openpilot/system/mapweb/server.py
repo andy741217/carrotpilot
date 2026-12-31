@@ -263,6 +263,40 @@ class DrvStatus:
     return out | self.would(now)
 
 
+class Ultrasonic:
+  """The six ultrasonic zones that the parking computer sends for the car's own display, 0x165. The body's CAN is on bus 0 or 1, by the way it is
+  wired. A zone has no distance, only a level: 1 about 61-120 cm, 2 about 31-60 cm, 3 within 30 cm. The outer zones start at 2. Checked with the
+  way driven towards obstacles; above 10 km/h the car switches the sensors off"""
+  ADDRESS = 0x165
+  RAW = ADDRESS.to_bytes(4, "little")
+  EVERY, FRESH = 0.1, 0.5  # s
+  STARTS = (40, 43, 48, 51, 56, 59)  # bits: front left, middle, right, rear left, middle, right
+
+  def __init__(self):
+    self.t, self.levels = -math.inf, [0] * 6
+    self.wait = 0
+
+  def message(self, raw):
+    """One serialized `can` event, 100 a second"""
+    self.wait -= 1
+    if self.wait > 0 or self.RAW not in raw:
+      return
+    from openpilot.cereal import messaging
+    event = messaging.log_from_bytes(raw)
+    for frame in event.can:
+      if frame.address == self.ADDRESS and frame.src in (0, 1) and len(frame.dat) == 24:
+        self.frame(event.logMonoTime / 1e9, bytes(frame.dat))
+        self.wait = round(self.EVERY * 100)
+
+  def frame(self, t, data):
+    bits = int.from_bytes(data, "little")
+    levels = [bits >> start & 7 for start in self.STARTS]
+    self.t, self.levels = t, [level if level < 4 else 0 for level in levels]
+
+  def show(self, now) -> list | None:
+    return self.levels if 0 <= now - self.t < self.FRESH and any(self.levels) else None
+
+
 class Snapshot:
   """Turns the latest messages into what the page draws."""
   def __init__(self, map_root, camera_to_bumper, metric, log=lambda message: None):
@@ -270,6 +304,7 @@ class Snapshot:
     self.camera = None  # the car's own camera, while a phone shows what it sees
     self.camera_failed = False
     self.drv = DrvStatus()
+    self.ultrasonic = Ultrasonic()
     self.recogniser = None  # what the picture of the C4 shows, see vehicle_types.py
     self.loader = tiles.RoadLoader(Path(map_root) / "offline", log)
     self.own = OwnRoad(tiles.LANE, scene.GPS_TO_BUMPER)
@@ -391,6 +426,9 @@ class Snapshot:
     drv = self.drv.show(now)
     if drv is not None:
       out["drv"] = drv
+    near = self.ultrasonic.show(now)
+    if near is not None:
+      out["near"] = near
 
     out["lamps"] = [int(cs.brakePressed or cs.aEgo < BRAKING), int(cs.leftBlinker), int(cs.rightBlinker)]
     signals = fresh("customReservedRawData2")
@@ -1048,6 +1086,7 @@ def main():
         snapshot.camera = camera
       for raw in messaging.drain_sock_raw(can[0]):
         snapshot.drv.message(raw)
+        snapshot.ultrasonic.message(raw)
         if snapshot.camera is not None:
           camera.message(raw)
 

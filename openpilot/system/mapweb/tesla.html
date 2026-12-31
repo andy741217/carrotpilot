@@ -57,16 +57,19 @@ html:not(.more) #deck>:is(#top,#split,#dark,#style){display:none}
 #alert{position:fixed;left:calc(var(--sw)/2);bottom:calc(var(--low) + 5.6rem);transform:translateX(-50%);width:max-content;max-width:calc(var(--sw)*.9);background:#b3261e;color:#fff;border-radius:1rem;padding:.7rem 1.5rem;text-align:center;font-weight:700;font-size:1.6rem;z-index:4;pointer-events:none}#alert small{display:block;font-weight:500;font-size:1.05rem}
 #cover{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;white-space:pre-line;background:var(--bg);font-size:1.5rem;text-align:center;padding:1.5rem;z-index:1}
 #cover.soft{background:none;align-items:flex-start;font-size:1rem;color:#ffc14d;pointer-events:none}
+#near{position:fixed;left:calc(1.75rem + env(safe-area-inset-left));bottom:calc(var(--low) + 1.2rem);width:10.5rem;background:var(--card);border-radius:1.1rem;padding:.7rem .5rem .6rem;text-align:center;pointer-events:none;z-index:2}#near svg{display:block;width:8.6rem;margin:auto;fill:none;stroke-linecap:round}
+#near path{stroke:#8883;stroke-width:7}#near .l1{stroke:#e0b400}#near .l2{stroke:#f07a00}#near .l3{stroke:#e5302a}#near rect{fill:#8885;stroke:var(--dim);stroke-width:2}#near b{display:block;font-size:1.15rem;line-height:1.25;font-weight:600}#near svg+b{margin-top:.4rem}#near.stop{box-shadow:0 0 0 .22rem #e5302a}#near.stop b{color:#e5302a}.night #near.stop b{color:#ff7a70}
 .tag{position:fixed;left:0;top:0;font:600 .95rem system-ui,sans-serif;color:var(--ink);background:var(--card);border-radius:.5rem;padding:.05rem .45rem;pointer-events:none;font-variant-numeric:tabular-nums}
 #full svg{width:1.4rem;height:1.4rem;display:block;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
 @media(max-height:480px){#drv{display:grid;grid-template-columns:auto auto;gap:0 1rem;margin-top:.4rem}#speed{font-size:4.4rem}#deck button{padding:0 .7rem}#sig .arrow{width:3.6rem}}
-@media(orientation:portrait){#hud::before{opacity:.45}#deck button{padding:0 .8rem}#bar{left:50vw;bottom:calc(var(--low) + 5.4rem);max-width:28rem}#go{right:50vw;transform:translateX(50%)}#pane{top:calc(8.6rem + env(safe-area-inset-top))}#quick,html:not(.split) #quick{top:auto;bottom:calc(var(--low) + 12.6rem);max-height:45vh;width:20rem}#nav{max-width:calc(100vw - 14.5rem)}}
+@media(orientation:portrait){#near{bottom:calc(var(--low) + 10.5rem)}#hud::before{opacity:.45}#deck button{padding:0 .8rem}#bar{left:50vw;bottom:calc(var(--low) + 5.4rem);max-width:28rem}#go{right:50vw;transform:translateX(50%)}#pane{top:calc(8.6rem + env(safe-area-inset-top))}#quick,html:not(.split) #quick{top:auto;bottom:calc(var(--low) + 12.6rem);max-height:45vh;width:20rem}#nav{max-width:calc(100vw - 14.5rem)}}
 </style></head><body>
 <canvas id="c"></canvas>
 <div id="pane" hidden><div id="map"></div><svg id="me" viewBox="-19 -19 38 38"><circle r="17" fill="#fff" stroke="#0003"/><path d="M0-11 8.5 9 0 4.5-8.5 9Z" fill="#2f7bf6"/></svg><div id="wait">等待 GPS</div><div id="zoom"><button id="in" aria-label="放大">＋</button><button id="out" aria-label="縮小">－</button></div></div>
 <div id="quick" hidden></div>
 <div id="hud"><div id="speed">--</div><p><span id="unit">km/h</span>　<span id="set"></span></p><div id="where"><b></b><span></span></div><div id="notes"></div><div id="mode"></div><div id="drv" hidden></div></div>
 <div id="nav" hidden><svg viewBox="0 0 48 48"><path/></svg><div><b></b><span></span><em hidden></em></div></div>
+<div id="near" hidden></div>
 <div id="sign" hidden><svg viewBox="0 0 48 48"><path/></svg></div>
 <div id="cover">連線中…</div><div id="alert" hidden></div>
 
@@ -461,7 +464,18 @@ function accept(m){
   $("notes").replaceChildren(...m.notes.map(n=>Object.assign(document.createElement("div"),{textContent:NOTES[n]||n})));
   showModes(m);$("where").firstChild.textContent=m.road||"";
   const a=$("alert");a.hidden=!m.alert;if(m.alert)a.replaceChildren(m.alert[0],Object.assign(document.createElement("small"),{textContent:m.alert[1]}));
-  tour(m);guide(m);showSignals(m);
+  tour(m);guide(m);showSignals(m);showNear(m.live&&m.near);
+}
+// The car's six ultrasonic zones while something is near: front left, middle, right, rear left, middle, right. Three bands each, more of
+// them the nearer the obstacle, from the outside in. There are no centimetres on the CAN
+const ZONE=["左前","前方","右前","左後","後方","右後"];
+function showNear(z){
+  const box=$("near"),now=JSON.stringify(z||null);if(box.dataset.now===now)return;box.dataset.now=now;box.hidden=!z;if(!z)return;
+  const top=max(...z),arc=(i,level)=>{const r=26+12*(3-level),front=i<3,k=i%3-1,a=k*52-19,b=k*52+19,at=g=>{const t=g*RAD;return(70+sin(t)*(r+8)).toFixed(1)+" "+(front?46-cos(t)*r:124+cos(t)*r).toFixed(1)};
+    return`<path class="${level<=z[i]?"l"+z[i]:""}" d="M${at(a)}A${r+8} ${r} 0 0 ${front?1:0} ${at(b)}"/>`};
+  box.className=top===3?"stop":"";
+  box.innerHTML=`<svg viewBox="0 -10 140 190"><rect x="48" y="40" width="44" height="90" rx="13"/>${z.map((v,i)=>[1,2,3].map(level=>arc(i,level)).join("")).join("")}</svg><b></b><b></b>`;
+  const[where,away]=box.querySelectorAll("b");where.textContent=z.map((v,i)=>v===top?ZONE[i]:"").filter(Boolean).slice(0,2).join("、");away.textContent=(top===3?30:top===2?60:120)+" 公分內";
 }
 // The ADAS unit's own LFA and HDA, only with the HDA test firmware in the red panda. The icons in the car's cluster are ours, not its
 function drvRows(d){
@@ -582,7 +596,7 @@ function connect(){
   source.addEventListener("route",e=>{route=JSON.parse(e.data);config()});
   source.addEventListener("roads",e=>pave(JSON.parse(e.data)));
   source.onmessage=e=>accept(JSON.parse(e.data));
-  source.onerror=()=>{if(source.readyState===2)setTimeout(connect,2000)};
+  source.onerror=()=>{showNear(null);if(source.readyState===2)setTimeout(connect,2000)};
 }
 
 // ---- Settings that take effect at once. The rest is in sunnylink ----
