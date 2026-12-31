@@ -285,6 +285,10 @@ function step(now){
 }
 
 $("diag").href=`http://${location.hostname}:8100/hda`;
+function pace(n,x,y){
+  g.font="600 13px system-ui,sans-serif";g.textAlign="center";g.textBaseline="bottom";g.lineJoin="round";
+  g.lineWidth=3.5;g.strokeStyle="rgba(8,11,15,.85)";g.strokeText(n,x,y-6);g.fillStyle="#fff";g.fillText(n,x,y-6);
+}
 function draw(now){
   requestAnimationFrame(draw);step(now);
   if(plan&&map){g.clearRect(0,0,W,H);$("cover").hidden=$("diag").hidden=true;return}
@@ -310,6 +314,7 @@ function draw(now){
     car(v.d,v.lat,v.ego?EGO:v.on?ONCOMING:BASE,v.on,v.angle);
     if(v.ego||away(v)<4)continue;
     const p=pt(v.d+LEN/2,v.lat,mapbox?1.5*SMALL:1.5);g.fillStyle=DOTS[v.kind];g.beginPath();g.arc(p[0],p[1],mapbox?Math.max(2,focal*.004/closer/cam.zoom):Math.max(2.5,focal*.006/Math.max(cam.zoom,1)),0,7);g.fill();
+    if(v.pace!=null)pace(v.pace,p[0],p[1]);
   }
 }
 
@@ -325,6 +330,8 @@ function showSteer(s){
     const row=document.createElement("div"),a=document.createElement("span"),b=document.createElement("b");
     a.textContent=name;b.textContent=value;if(name==="控制"&&s.servo>0)row.className="servo";row.append(a,b);return row}));
 }
+// The number changes only when the speed really does
+const calmer=(old,now)=>now==null?null:old==null||Math.abs(now-old)>=2?now:old;
 function accept(m){
   const now=performance.now();state=m;received=now;
   const pose=mapbox?geo&&local(geo):m.pose;
@@ -334,9 +341,9 @@ function accept(m){
   }
   target=pose;
   const left=cars,next=[];
-  for(const[d,lat,kind,on,angle=0]of m.vehicles){
+  for(const[n,[d,lat,kind,on,angle=0]]of m.vehicles.entries()){
     let best=-1,gap=4;left.forEach((v,i)=>{const e=Math.abs(v.to[0]-d)+2*Math.abs(v.to[1]-lat);if(v.on===on&&e<gap){gap=e;best=i}});
-    const v=best<0?{d,lat,angle}:left.splice(best,1)[0];v.to=[d,lat,angle];v.kind=kind;v.on=on;next.push(v);
+    const v=best<0?{d,lat,angle}:left.splice(best,1)[0];v.to=[d,lat,angle];v.kind=kind;v.on=on;v.pace=calmer(v.pace,m.speeds&&m.speeds[n]);next.push(v);
   }
   cars=next;
   $("speed").textContent=m.live?m.speed:"--";$("unit").textContent=m.metric?"km/h":"mph";

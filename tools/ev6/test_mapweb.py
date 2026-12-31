@@ -73,6 +73,16 @@ class TestSnapshot(unittest.TestCase):
     out = self.snapshot(Sm(carState=car_state(), radarTracks=Obj(errors=errors, points=points[:1], displayPoints=points)))
     self.assertEqual(out["vehicles"], [[20.0, 0.1, "front", 0, 0.0]])
     self.assertEqual(out["returns"], [])  # the stationary one is not sent
+    self.assertEqual(out["speeds"], [36])  # as fast as we are, 10 m/s
+
+  def test_speeds(self):
+    car = server.scene.Vehicle
+    cars = [car(20.0, 0.0, "lead", False), car(-15.0, 3.5, "corner", False), car(40.0, 7.0, "front", True), car(30.0, -3.5, "corner", False),
+            car(12.0, 3.5, "corner", False)]
+    tracks = [(20.5, 0.1, -2.0), (24.0, 3.0, 9.0), (-15.2, 3.4, 5.0), (40.0, 7.0, -25.0), (12.0, 3.5, -10.2), (30.0, -3.5, float("nan"))]
+    self.assertEqual(server.vehicle_speeds(cars, tracks, 10.0, 0.0, 3.6), [29, 54, None, None, 0])
+    # in a bend to the left the car on the outside covers more ground
+    self.assertEqual(server.vehicle_speeds(cars[1:2], [(-15.0, -3.5 + 7.0, 0.0)], 10.0, 0.1, 3.6), [35])
 
 
 class TestSteering(unittest.TestCase):

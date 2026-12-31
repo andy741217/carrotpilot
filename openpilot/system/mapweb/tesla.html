@@ -37,6 +37,7 @@ button{font:inherit;font-size:15px;color:var(--ink);border:0;background:none;min
 #alert{position:fixed;left:50%;bottom:calc(120px + env(safe-area-inset-bottom));transform:translateX(-50%);width:max-content;max-width:88%;background:#b3261e;color:#fff;border-radius:12px;padding:10px 18px;text-align:center;font-weight:700;font-size:20px;z-index:4;pointer-events:none}#alert small{display:block;font-weight:500;font-size:15px}
 #cover{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;white-space:pre-line;background:var(--bg);font-size:21px;text-align:center;padding:24px;z-index:1}
 #cover.soft{background:none;align-items:flex-start;font-size:15px;color:#ffc14d;pointer-events:none}
+.tag{position:fixed;left:0;top:0;font:600 14px system-ui,sans-serif;color:var(--ink,inherit);background:var(--card);border-radius:7px;padding:1px 6px;pointer-events:none;font-variant-numeric:tabular-nums}.tag[hidden]{display:none}
 @media(orientation:portrait){#pane{border-radius:16px;box-shadow:0 1px 8px #0003}}
 #full svg{width:22px;height:22px;display:block;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
 @media(max-width:430px),(max-height:430px){#deck{gap:5px}#deck button{padding:0 8px}}@media(max-width:350px){#deck button{padding:0 5px}}
@@ -335,7 +336,7 @@ function accept(m){
     let best=-1,gap=4;left.forEach((v,i)=>{const e=abs(v.to[0]-d)+2*abs(v.to[1]-lat);if(v.on===on&&e<gap){gap=e;best=i}});
     const v=best<0?{d,lat,angle}:left.splice(best,1)[0],type=scooters.has(n)?"scooter":large.has(n)?"large":"sedan";
     if(!v.mesh||v.mesh.userData.type!==type){if(v.mesh)drop(v.mesh);v.mesh=mesh(type)}
-    v.to=[d,lat,angle];v.kind=kind;v.on=on;next.push(v);
+    v.to=[d,lat,angle];v.kind=kind;v.on=on;const s=m.speeds&&m.speeds[n];v.pace=s==null?null:v.pace==null||abs(s-v.pace)>=2?s:v.pace;next.push(v);
   });
   for(const v of left)drop(v.mesh);cars=next;
   $("speed").textContent=m.live?m.speed:"--";$("unit").textContent=m.metric?"km/h":"mph";
@@ -466,7 +467,21 @@ function draw(now){
   cam.yaw=mix(cam.yaw,hand.yaw,e);cam.pitch=mix(cam.pitch,(opt.top?76:17)+hand.pitch,e);cam.dist=mix(cam.dist,(opt.top?44:20*slow)*hand.zoom,e);cam.look=mix(cam.look,opt.top?7:6,e);
   const tall=innerHeight>innerWidth,p=clamp(cam.pitch,8,86)*RAD,dist=cam.dist*(tall?1.12:.95),tx=MIDDLE+cam.look*(abs(cam.yaw)>.6?.3:1),back=dist*cos(p);
   eye.position.set(tx-cos(cam.yaw)*back,-sin(cam.yaw)*back,dist*sin(p));eye.lookAt(tx,0,0);eye.updateMatrixWorld();
-  common.eyeAt.value.copy(eye.position);out.set(eye.position.x+cos(cam.yaw)*1e4,eye.position.y+sin(cam.yaw)*1e4,0).project(eye);heaven.uniforms.line.value=out.z<1?out.y:9;gl.render(scene,eye);moveMap(e);
+  common.eyeAt.value.copy(eye.position);out.set(eye.position.x+cos(cam.yaw)*1e4,eye.position.y+sin(cam.yaw)*1e4,0).project(eye);heaven.uniforms.line.value=out.z<1?out.y:9;gl.render(scene,eye);tags();moveMap(e);
+}
+// How fast the others drive, above their roofs
+const tag=[],spot=new T.Vector3();
+function tags(){
+  const w=$("c").clientWidth,h=$("c").clientHeight;let n=0;
+  for(const c of cars){
+    if(c.pace==null)continue;
+    spot.set(c.mesh.position.x,c.mesh.position.y,c.mesh.userData.type==="large"?3.6:1.9).project(eye);
+    if(spot.z>1||abs(spot.x)>1||abs(spot.y)>1)continue;
+    const e=tag[n]||=document.body.insertBefore(Object.assign(document.createElement("div"),{className:"tag"}),$("planner"));n++;
+    if(e.textContent!==""+c.pace)e.textContent=c.pace;e.hidden=false;
+    e.style.transform=`translate(${((spot.x+1)*w/2).toFixed(1)}px,${((1-spot.y)*h/2).toFixed(1)}px) translate(-50%,-100%)`;
+  }
+  for(;n<tag.length;n++)tag[n].hidden=true;
 }
 const railInk=new T.Color(),edgeInk=new T.Color(),out=new T.Vector3();let gone=0,turned=0;
 function paint(){

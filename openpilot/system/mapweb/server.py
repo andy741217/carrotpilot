@@ -30,7 +30,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from openpilot.selfdrive.car.moving import STEER_TO_CURVE, turn_rate
+from openpilot.selfdrive.car.moving import STEER_TO_CURVE, ground_speed, turn_rate
 from openpilot.selfdrive.navigation import google_guide, offline_route
 from openpilot.system.mapweb.stock_camera import StockCamera
 from openpilot.system.mapweb.vehicle_types import Recogniser
@@ -372,15 +372,17 @@ class Snapshot:
     if radar is not None:
       both = {(str(p.radarSource), p.trackId): p for group in (radar.points, radar.displayPoints) for p in group}
       points = [p for p in both.values() if math.isfinite(p.dRel) and math.isfinite(p.yRel) and p.dRel > -60.0]
-    leads, rs = [], fresh("radarState")
+    leads, tracks, rs = [], [(p.dRel, p.yRel, p.vRel) for p in points], fresh("radarState")
     if rs is not None:
       leads = [(lead.dRel, lead.yRel) for lead in (rs.leadOne, rs.leadTwo) if lead.present and (lead.radar or lead.modelProb > 0.5)]
+      tracks += [(lead.dRel, lead.yRel, lead.vRel) for lead in (rs.leadOne, rs.leadTwo) if (lead.dRel, lead.yRel) in leads]
       if len(leads) == 2 and abs(leads[0][0] - leads[1][0]) < 3.0:
         leads.pop()
     turn = turn_rate(cs.vEgo, cs.steeringAngleDeg)
     vehicles, returns = self.filter.update(points, leads, cs.vEgo, age("radarTracks"), now, turn)
     angles = self.headings.update(vehicles, cs.vEgo, turn, now, path)
     out["vehicles"] = [[round(v.d, 1), round(v.lat, 2), v.kind, int(v.oncoming), round(a, 3)] for v, a in zip(vehicles, angles, strict=True)]
+    out["speeds"] = vehicle_speeds(vehicles, tracks, cs.vEgo, turn, scale)
     if self.camera is not None:
       try:
         self.recognise(self.camera.kinds, now)
@@ -485,6 +487,17 @@ def local_host(header) -> bool:
     return True
   except ValueError:
     return False
+
+
+def vehicle_speeds(vehicles, tracks, v_ego, turn, scale) -> list:
+  """How fast each vehicle drives over the ground, None when it comes towards us or no radar is near it. tracks: (d, lat, relative speed)"""
+  out = []
+  for v in vehicles:
+    near = [(abs(d - v.d) + 2 * abs(lat - v.lat), v_rel, lat) for d, lat, v_rel in tracks
+            if abs(d - v.d) < 3.0 and abs(lat - v.lat) < 1.2 and math.isfinite(v_rel)]
+    speed = ground_speed(*min(near)[1:], v_ego, turn) if near and not v.oncoming else None
+    out.append(None if speed is None or speed < -1.0 else round(max(speed, 0.0) * scale))
+  return out
 
 
 def clean_place(data) -> dict:
