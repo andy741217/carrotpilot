@@ -20,7 +20,8 @@ button{font:inherit;color:inherit;border:0;background:none;min-height:3rem;borde
 #hud p{margin:.35rem 0 0;color:var(--dim);font-size:1rem}#set.on{color:var(--blue);font-weight:600}
 #where{margin-top:.8rem;max-width:min(17rem,calc(var(--sw) - 2rem))}#where b{display:block;font-size:1.3rem;font-weight:600;line-height:1.3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#where span{color:var(--dim);font-size:.95rem;font-variant-numeric:tabular-nums}
 #notes{color:var(--warn);font-size:.9rem;margin-top:.3rem}
-#drv{margin-top:.9rem;font-size:.92rem;line-height:1.55;white-space:nowrap}#drv div{display:flex;gap:.6rem}#drv span{color:var(--dim);width:3.2em}#drv b{font-weight:500}#drv .on b{color:var(--good)}#drv .warn b{color:var(--warn);font-weight:700}
+#mode{display:flex;gap:.45rem;margin-top:.9rem;cursor:pointer}#mode b{padding:.3rem .8rem;border-radius:.7rem;font-size:1.05rem;font-weight:700;color:#fff;background:#2ea44f;pointer-events:auto}#mode .op{background:#1c63e6}#mode .off{background:#8886;color:var(--ink);font-weight:500}#mode .new{animation:pop .5s}#mode .hands{background:#d9480f}@keyframes pop{0%{transform:scale(.6);opacity:0}60%{transform:scale(1.18)}100%{transform:none}}
+#drv{margin-top:.6rem;font-size:.92rem;line-height:1.55;white-space:nowrap}#drv div{display:flex;gap:.6rem}#drv span{color:var(--dim);width:3.2em}#drv b{font-weight:500}#drv .on b{color:var(--good)}#drv .warn b{color:var(--warn);font-weight:700}
 #nav{position:fixed;left:calc(13.5rem + env(safe-area-inset-left));top:calc(1.1rem + env(safe-area-inset-top));max-width:min(26rem,calc(var(--sw) - 15rem));display:flex;gap:.8rem;align-items:center;background:var(--card);border-radius:1rem;padding:.7rem 1.2rem .7rem .7rem;pointer-events:none;z-index:2}
 #nav svg{width:3rem;height:3rem;flex:none;fill:none;stroke:currentColor;stroke-width:5;stroke-linecap:round;stroke-linejoin:round}
 #nav b{display:block;font-size:1.6rem;line-height:1.15;font-variant-numeric:tabular-nums;font-weight:600}#nav span{display:block;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -39,6 +40,7 @@ html:not(.split) #quick{top:calc(1.1rem + env(safe-area-inset-top))}
 #zoom{position:absolute;right:.5rem;top:.5rem;display:grid;background:var(--card);border-radius:.75rem;z-index:2}#zoom button{width:2.6rem;min-height:2.6rem;font-size:1.4rem;padding:0}
 #bar{position:fixed;left:min(50vw,100vw - 42rem);transform:translateX(-50%);width:max-content;max-width:calc(100vw - 2rem);bottom:calc(var(--low) + 1rem);display:flex;gap:.9rem;justify-content:center;flex-wrap:wrap-reverse;z-index:2;pointer-events:none}
 #sig,#deck{display:flex;background:var(--card);border-radius:1rem;padding:.3rem;gap:.2rem;pointer-events:auto}
+html:not(.more) #deck>:is(#top,#split,#dark,#style){display:none}
 #deck .on{background:var(--ink);color:var(--bg);font-weight:600}
 #sig{width:25rem;flex:0 1 auto}#sig button{padding:0}#sig .arrow{width:4.6rem;flex:none}#sig svg{width:2rem;height:2rem;display:block;margin:auto;fill:var(--dim)}#sig .on{box-shadow:inset 0 0 0 2px var(--good)}#sig .lit svg{fill:var(--good)}
 #auto2{flex:1;overflow:hidden;text-align:center}#auto2 b,#auto2 small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.35}#auto2 b{font-weight:600}#auto2 small{font-size:.8rem;color:var(--dim);box-shadow:none!important}#auto2 small.on{color:var(--good)}
@@ -63,13 +65,13 @@ html:not(.split) #quick{top:calc(1.1rem + env(safe-area-inset-top))}
 <canvas id="c"></canvas>
 <div id="pane" hidden><div id="map"></div><svg id="me" viewBox="-19 -19 38 38"><circle r="17" fill="#fff" stroke="#0003"/><path d="M0-11 8.5 9 0 4.5-8.5 9Z" fill="#2f7bf6"/></svg><div id="wait">等待 GPS</div><div id="zoom"><button id="in" aria-label="放大">＋</button><button id="out" aria-label="縮小">－</button></div></div>
 <div id="quick" hidden></div>
-<div id="hud"><div id="speed">--</div><p><span id="unit">km/h</span>　<span id="set"></span></p><div id="where"><b></b><span></span></div><div id="notes"></div><div id="drv" hidden></div></div>
+<div id="hud"><div id="speed">--</div><p><span id="unit">km/h</span>　<span id="set"></span></p><div id="where"><b></b><span></span></div><div id="notes"></div><div id="mode"></div><div id="drv" hidden></div></div>
 <div id="nav" hidden><svg viewBox="0 0 48 48"><path/></svg><div><b></b><span></span><em hidden></em></div></div>
 <div id="sign" hidden><svg viewBox="0 0 48 48"><path/></svg></div>
 <div id="cover">連線中…</div><div id="alert" hidden></div>
 
 
-<div id="bar"><div id="sig" hidden><button class="arrow" data-side="left" aria-label="左方向燈"><svg viewBox="0 0 24 24"><path d="M11 3 2 12l9 9v-5h11V8H11z"/></svg></button><button id="auto2"><b></b><small></small></button><button class="arrow" data-side="right" aria-label="右方向燈"><svg viewBox="0 0 24 24"><path d="M13 3l9 9-9 9v-5H2V8h11z"/></svg></button></div><div id="deck"><button id="top">俯視</button><button id="split" hidden>地圖</button><button id="gear" hidden>開關</button><button id="dark">夜間</button><button id="style">車款</button><button id="full" aria-label="全螢幕"><svg viewBox="0 0 24 24"><path d="M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15"/></svg></button></div></div>
+<div id="bar"><div id="sig" hidden><button class="arrow" data-side="left" aria-label="左方向燈"><svg viewBox="0 0 24 24"><path d="M11 3 2 12l9 9v-5h11V8H11z"/></svg></button><button id="auto2"><b></b><small></small></button><button class="arrow" data-side="right" aria-label="右方向燈"><svg viewBox="0 0 24 24"><path d="M13 3l9 9-9 9v-5H2V8h11z"/></svg></button></div><div id="deck"><button id="top">俯視</button><button id="split" hidden>地圖</button><button id="gear">選單</button><button id="dark">夜間</button><button id="style">車款</button><button id="full" aria-label="全螢幕"><svg viewBox="0 0 24 24"><path d="M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15"/></svg></button></div></div>
 <a id="diag" hidden>行程診斷</a>
 <button id="go" hidden></button><div id="trip" hidden><b></b><span></span><div id="seg"><button>只顯示</button><button>減速</button><button>減速＋轉彎</button></div><button id="stop">結束導航</button></div>
 <div id="planner" hidden></div>
@@ -84,9 +86,9 @@ const AREA=400,GRID=1024;  // m around the middle of the map data, and the cells
 const LEN=4.6,MIDDLE=-2.34,BUMPER=1.52,EARTH=6378137,RAD=PI/180,N=40;
 const DAY={sky:0x8fc3ee,horizon:0xdde9f1,land:0xdfe4e4,kerb:0xf7f9fa,beam:0,road:0xaab3ba,line:0xffffff,car:0xaab1b8,lead:0x59636d,glass:0x3b434b,idle:0x8f99a3};
 const NIGHT={sky:0x000000,horizon:0x040506,land:0x040506,kerb:0x15181b,beam:.35,road:0x0c0e10,line:0xaab1b8,car:0xb9bfc5,lead:0xe6eaed,glass:0x0d1013,idle:0x4d565e};
-const opt={mode:"auto",night:true,top:false,split:true,span:400,quick:innerWidth>innerHeight};
-try{const o=JSON.parse(localStorage.getItem("vision"));if(o){opt.top=!!o.top;opt.split=o.split!==false;if(["day","night"].includes(o.mode))opt.mode=o.mode;if("quick"in o)opt.quick=!!o.quick;opt.span=clamp(+o.span||500,120,3000)}}catch(e){}
-const keep=()=>{try{localStorage.setItem("vision",JSON.stringify({top:opt.top,split:opt.split,span:opt.span,mode:opt.mode,quick:opt.quick}))}catch(e){}};
+const opt={mode:"auto",night:true,top:false,split:true,span:400,quick:false};
+try{const o=JSON.parse(localStorage.getItem("vision"));if(o){opt.top=!!o.top;opt.split=o.split!==false;if(["day","night"].includes(o.mode))opt.mode=o.mode;opt.span=clamp(+o.span||500,120,3000)}}catch(e){}
+const keep=()=>{try{localStorage.setItem("vision",JSON.stringify({top:opt.top,split:opt.split,span:opt.span,mode:opt.mode}))}catch(e){}};
 let state=null,received=0,token=null,trip=null,map=null,ready=false,note="",source;
 
 let gl=null;
@@ -137,7 +139,11 @@ const gloss=(colour,shine,glow=0)=>{const m=new T.ShaderMaterial({uniforms:{c:{v
 float rim=pow(1.-max(-dot(n,v),0.),3.);vec3 o=c*(.36+.27*(n.z*.5+.5)+vec3(.42)*max(dot(n,L),0.)*(1.+glare*vec3(.45,.36,.2)))+vec3(.8,.88,1.)*smoothstep(-.1,.6,r.z)*shine*(.25+rim)+pow(max(dot(r,L),0.),40.)*shine*1.4;
 gl_FragColor=vec4(mix(mix(o,c,glow),haze,smoothstep(reach.x*1.2,reach.y*1.4,length(V))),1.);}`});m.color=m.uniforms.c.value;return m};
 mats.car=gloss(0,.22);mats.lead=gloss(0,.26);mats.glass=gloss(0,.5);
-const dull=gloss(0xe0352b,.1,.75),black=gloss(0x1b1f23,.08),cloth=gloss(0x3d4a58,.05),helmet=gloss(0xe9edf0,.5),amber=gloss(0xffa024,.08,.45);
+const dull=gloss(0xe0352b,.1,.75),black=gloss(0x1b1f23,.08),cloth=gloss(0x3d4a58,.05),helmet=gloss(0xe9edf0,.5),amber=gloss(0xffa024,.08,.45),bright=gloss(0xff2a1c,.1,1),dim=gloss(0x7d1f1a,.15,.3);
+// The light of brake lamps on the ground behind a vehicle
+const red=new T.ShaderMaterial({blending:T.CustomBlending,blendSrc:T.OneFactor,blendDst:T.OneFactor,depthTest:false,depthWrite:false,uniforms:{a:{value:.3},reach:common.reach},
+  vertexShader:"varying vec2 u;varying vec3 w;void main(){u=uv;w=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}",
+  fragmentShader:"varying vec2 u;varying vec3 w;uniform float a;uniform vec2 reach;void main(){float x=1.-u.x,y=abs(u.y-.5)*2.;gl_FragColor=vec4(vec3(1.,.09,.05)*a*exp(-x*3.2)*smoothstep(1.,0.,x)*smoothstep(1.,.15,y)*(1.-smoothstep(reach.x*.9,reach.y*1.1,length(w.xy))),1.);}"});
 
 // ---- Other road users: a car, or a scooter where the stock camera is sure ----
 function body(points,width,mat,bevel=.12){
@@ -184,15 +190,15 @@ const shade=new T.ShaderMaterial({blending:T.CustomBlending,depthTest:false,dept
   vertexShader:"uniform vec3 sun;varying vec2 p;void main(){vec4 w=modelMatrix*vec4(position,1.);w.xy-=sun.xy/max(sun.z,.3)*max(w.z,0.);w.z=0.;p=w.xy;gl_Position=projectionMatrix*viewMatrix*w;}",
   fragmentShader:"uniform vec2 reach;varying vec2 p;void main(){gl_FragColor=vec4(.05,.08,.14,.42*(1.-smoothstep(reach.x*.8,reach.y*.9,length(p))));}"});
 function cast(g){const all=[];g.traverse(m=>{if(m.isMesh&&m.renderOrder===0)all.push(m)});for(const m of all){const s=new T.Mesh(m.geometry,shade);s.renderOrder=-5.5;s.frustumCulled=false;m.add(s)}return g}
-const build=type=>cast(form(type));
+const build=type=>{const g=cast(form(type)),w=type==="scooter"?1.3:3.4,m=new T.Mesh(new T.PlaneGeometry(4.2,w),red);m.position.set(-g.userData.l/2-1.95,0,0);m.renderOrder=-4.5;m.visible=false;g.add(m);g.glow=m;return g};
 function form(type){
   const other=others[type]||type==="large"&&others.sedan;
-  if(other){const g=new T.Group(),m=new T.Mesh(other.g,other.car);m.frustumCulled=false;g.add(shadow(other.l,other.w*.85),m);g.paint=[m];g.skin=other;g.userData={type,l:other.l};return g}
+  if(other){const g=new T.Group(),m=new T.Mesh(other.g,other.car);m.frustumCulled=false;g.add(shadow(other.l,other.w*.85),m);g.paint=[m];g.skin=other;g.userData={type,l:other.l,lights:[]};return g}
   const[g,l,w,,z]=(SHAPES[type]||SHAPES.sedan)(),u=g.userData={type,l,lights:[],blink:[]};g.add(shadow(l,w));
   if(type==="person")return g;
-  if(type==="scooter"){g.add(wheel(.62,0,.25,.11),wheel(-.62,0,.25,.11));const t=box(.05,.2,.08,-.94,0,.72,dull);u.lights.push(t);g.add(t)}
+  if(type==="scooter"){g.add(wheel(.62,0,.25,.11),wheel(-.62,0,.25,.11));const t=box(.05,.2,.08,-.94,0,.72,dim);u.lights.push(t);g.add(t)}
   else{const r=l>6?.48:.33;for(const x of l>6?[-l/2+1.7,l/2-1.6]:[-1.38,1.4])for(const y of[1,-1])g.add(wheel(x,y*(w/2-.12),r));
-    for(const y of[1,-1]){const t=box(.08,.4,.1,-l/2+(l>6?-.02:.05),y*(w/2-.36),z,dull);u.lights.push(t);g.add(t)}}
+    for(const y of[1,-1]){const t=box(.08,.4,.1,-l/2+(l>6?-.02:.05),y*(w/2-.36),z,dim);u.lights.push(t);g.add(t)}}
   return g;
 }
 // ---- Our own car: the model of the phone map, with its own shading ----
@@ -225,6 +231,7 @@ if(G>1.5)o=vec3(1.,.6,.05);else if(K>4.5)o=G>.5?vec3(1.,.13,.08):o;else if(K>3.5
   m.userData={paint,fixed};skins.push(m);return m;
 }
 function loadShell(data){const{g,hub}=unpack(data);shell=cast(new T.Mesh(g,skin(hub,0xedf1f5,lamps,true)));hull.add(shell)}
+const burning=new T.Vector3(1,0,0);
 // The driver's own models for the other vehicles, when there are any on the C4: one car, or several with who made them (server.py, check_cars)
 const others={};
 function loadOther(data){
@@ -233,7 +240,7 @@ function loadOther(data){
   let at=start;
   for(const m of models){
     const{g,hub}=unpack(data.slice(at,at+m.bytes)),dark=new T.Vector3();at+=m.bytes;g.scale(m.scale,m.scale,m.scale);g.computeBoundingBox();const b=g.boundingBox;
-    others[m.kind==="large"?"large":"sedan"]={g,l:b.max.x-b.min.x,w:b.max.y-b.min.y,car:skin(hub,"car",dark),lead:skin(hub,"lead",dark)};
+    others[m.kind==="large"?"large":"sedan"]={g,l:b.max.x-b.min.x,w:b.max.y-b.min.y,car:skin(hub,"car",dark),lead:skin(hub,"lead",dark),carLit:skin(hub,"car",burning),leadLit:skin(hub,"lead",burning)};
   }
   $("credit").replaceChildren(...models.filter(m=>m.name).map(m=>{const e=document.createElement("div"),b=document.createElement("b");b.textContent=m.name;e.append(b,document.createElement("br"),m.credit);return e}));
 }
@@ -436,28 +443,40 @@ function accept(m){
     else if(was&&was[5]===roadsId){const o=ahead(was,min((t-received)/1000,.5)),s=common.shift.value;s.x+=m.pose[0]-o[0];s.y+=m.pose[1]-o[1];roadsId=m.pose[5]}  // until the new roads are drawn, the old ones move along
   }
   state=m;received=t;
-  const left=cars,next=[],scooters=new Set(m.camera?m.camera.scooters:[]),large=new Set(m.camera?m.camera.large:[]);
+  const left=cars,next=[],scooters=new Set(m.camera?m.camera.scooters:[]),large=new Set(m.camera?m.camera.large:[]),braking=new Set(m.braking||[]);
   [...m.vehicles,...(m.camera&&m.camera.people||[]).map(([d,lat])=>[d,lat,"person",0])].forEach(([d,lat,kind,on,angle=0],n)=>{
     const foot=kind==="person";let best=-1,gap=4;left.forEach((v,i)=>{const e=abs(v.to[0]-d)+2*abs(v.to[1]-lat);if(v.on===on&&(v.kind==="person")===foot&&e<gap){gap=e;best=i}});
     const v=best<0?{d,lat,angle}:left.splice(best,1)[0],type=foot?"person":scooters.has(n)?"scooter":large.has(n)?"large":"sedan";
     if(!v.mesh||v.mesh.userData.type!==type){if(v.mesh)drop(v.mesh);v.mesh=mesh(type)}
-    v.to=[d,lat,angle];v.kind=kind;v.on=on;const s=m.speeds&&m.speeds[n];v.pace=s==null?null:v.pace==null||abs(s-v.pace)>=2?s:v.pace;next.push(v);
+    v.to=[d,lat,angle];v.kind=kind;v.on=on;v.lit=!foot&&braking.has(n);const s=m.speeds&&m.speeds[n];v.pace=s==null?null:v.pace==null||abs(s-v.pace)>=2?s:v.pace;next.push(v);
   });
   for(const v of left)drop(v.mesh);cars=next;
   $("speed").textContent=m.live?m.speed:"--";$("unit").textContent=m.metric?"km/h":"mph";
   $("set").textContent=m.live&&m.set!=null?"設定 "+m.set:"";$("set").className=m.engaged?"on":"";
   $("notes").replaceChildren(...m.notes.map(n=>Object.assign(document.createElement("div"),{textContent:NOTES[n]||n})));
-  showDrv(m.live?m.drv:null);$("where").firstChild.textContent=m.road||"";
+  showModes(m);$("where").firstChild.textContent=m.road||"";
   const a=$("alert");a.hidden=!m.alert;if(m.alert)a.replaceChildren(m.alert[0],Object.assign(document.createElement("small"),{textContent:m.alert[1]}));
   tour(m);guide(m);showSignals(m);
 }
 // The ADAS unit's own LFA and HDA, only with the HDA test firmware in the red panda. The icons in the car's cluster are ours, not its
 function drvRows(d){
   const times=n=>n>14?"15 次以上":n+" 次";
-  return[...(d.hands?[["注意",["請握方向盤","快握方向盤","HDA 自動關閉"][d.hands-1],0,1]]:[]),["DRV",d.cruise?"巡航開":"巡航關",d.cruise],["LFA",d.lfa?"亮了":"沒亮"+(d.presses?"，按了 "+times(d.presses):""),d.lfa],
+  return[["DRV",d.cruise?"巡航開":"巡航關",d.cruise],["LFA",d.lfa?"亮了":"沒亮"+(d.presses?"，按了 "+times(d.presses):""),d.lfa],
     ["HDA",(d.hda>1?"啟動":d.hda?"待命":"沒亮")+(d.count?"，亮過 "+d.count+" 次":""),d.hda],...(d.trial?[["地圖",(d.count?"停在第 ":"試第 ")+d.trial.join("/")+" 組",d.count]]:[]),
     ...(d.map?[]:[["假高速","沒在送",0]])];
 }
+// What drives the car: a badge appears for each mode that comes on, and says for some seconds that one went off. A tap shows all that is known
+let modes=null,ended={},wide=0;
+function showModes(m){
+  const d=m.live&&m.drv,on={};if(m.live&&m.engaged)on.OP=1;if(d){if(d.hda>1)on.HDA=1;else{if(d.lfa)on.LFA=1;if(d.cruise)on["巡航"]=1}}
+  const t=performance.now();if(modes)for(const n in modes)if(!on[n]&&!(on.HDA&&n!=="OP"))ended[n]=t+4000;
+  for(const n in ended)if(on[n]||t>ended[n]||!m.live)delete ended[n];
+  const list=[...(d&&d.hands?[[["請握方向盤","快握方向盤","HDA 自動關閉"][d.hands-1],"hands"]]:[]),...["OP","HDA","LFA","巡航"].filter(n=>on[n]||ended[n]).map(n=>on[n]?[n,n==="OP"?"op":""]:[n+" 關閉","off"])];
+  const was=$("mode").dataset.now,now=JSON.stringify(list);modes=on;
+  if(was!==now){const old=new Set([...$("mode").children].map(e=>e.textContent));$("mode").dataset.now=now;$("mode").replaceChildren(...list.map(([text,kind])=>Object.assign(document.createElement("b"),{textContent:text,className:kind+(old.has(text)?"":" new")})))}
+  showDrv(d&&t<wide?d:null);
+}
+$("mode").onclick=()=>{wide=performance.now()<wide?0:performance.now()+10000};
 function showDrv(d){
   const box=$("drv");box.hidden=!d;if(!d)return;
   box.replaceChildren(...drvRows(d).map(([name,value,on,warn])=>{
@@ -568,7 +587,7 @@ const QUICK=[["LongitudinalPersonality","跟車",[[0,"積極"],[1,"標準"],[2,"
   ["Ev6RearGuard","後車接近先不換"],["Ev6CutIn","切入提早減速"],["Ev6OvertakeHint","提醒可超車"],["Ev6AutoOvertake","自動超車（測試）"]];
 let quick=null,sure=0,busy=0;
 function settings(q){
-  const box=$("quick");if(q&&!busy)quick=q;$("gear").hidden=!quick;box.hidden=!quick||!opt.quick;if(box.hidden)return;
+  const box=$("quick");if(q&&!busy)quick=q;box.hidden=!quick||!opt.quick;if(box.hidden)return;
   const now=JSON.stringify([quick,sure>performance.now()]);if(box.dataset.now===now)return;box.dataset.now=now;
   const make=(tag,cls,text="")=>Object.assign(document.createElement(tag),{className:cls,textContent:text});
   box.replaceChildren(...QUICK.filter(([key])=>key in quick).map(([key,name,picks])=>{
@@ -619,7 +638,7 @@ function draw(now){
   }else{way.visible=false;pathNow=null;ends=0}
   for(const c of cars){
     c.d+=(c.to[0]-c.d)*k*.8;c.lat+=(c.to[1]-c.lat)*k*.8;c.angle+=wrap(c.to[2]-c.angle)*k;
-    const g=c.mesh,half=g.userData.l/2;g.position.set(c.d+(c.d<-LEN/2?LEN-half:half),c.lat,0);g.rotation.z=c.angle+(c.on?PI:0);for(const b of g.paint)b.material=(g.skin||mats)[c.kind==="lead"?"lead":"car"];
+    const g=c.mesh,half=g.userData.l/2;g.position.set(c.d+(c.d<-LEN/2?LEN-half:half),c.lat,0);g.rotation.z=c.angle+(c.on?PI:0);for(const b of g.paint)b.material=(g.skin||mats)[(c.kind==="lead"?"lead":"car")+(g.skin&&c.lit?"Lit":"")];for(const b of g.userData.lights||[])b.material=c.lit?bright:dim;if(g.glow)g.glow.visible=c.lit;
   }
   blind.forEach((b,i)=>{b.material.opacity=mix(b.material.opacity,m.blind[i]?.42:0,k)});
   if(now-hand.at>8000&&!fingers.size){hand.yaw=hand.pitch=0;hand.zoom=1}
@@ -629,12 +648,12 @@ function draw(now){
   eye.position.set(tx-cos(cam.yaw+swing*.5)*back,-sin(cam.yaw+swing*.5)*back,dist*sin(p));eye.lookAt(tx,abs(cam.yaw)>.6?0:sin(swing)*5,0);eye.updateMatrixWorld();
   common.eyeAt.value.copy(eye.position);{const f=eye.getWorldDirection(out),l=hypot(f.x,f.y)||1;out.set(eye.position.x+f.x/l*1e4,eye.position.y+f.y/l*1e4,0)}out.project(eye);heaven.uniforms.line.value=out.z<1?out.y:9;out.copy(common.sun.value).multiplyScalar(500).add(eye.position).project(eye);heaven.uniforms.spot.value.set(out.x,out.y,out.z<1?eye.aspect:0);gl.render(scene,eye);tags();moveMap(e);
 }
-// How fast the others drive, above their roofs
+// How fast the vehicle that we follow drives, above its roof
 const tag=[],spot=new T.Vector3();
 function tags(){
   const w=$("c").clientWidth,h=$("c").clientHeight;let n=0;
-  for(const c of cars){
-    if(c.pace==null)continue;
+  const first=cars.filter(c=>c.kind==="lead"&&c.pace!=null).sort((a,b)=>a.d-b.d)[0];
+  for(const c of first?[first]:[]){
     spot.set(c.mesh.position.x,c.mesh.position.y,c.mesh.userData.type==="large"?3.6:1.9).project(eye);
     if(spot.z>1||abs(spot.x)>1||abs(spot.y)>1)continue;
     const e=tag[n]||=document.body.insertBefore(Object.assign(document.createElement("div"),{className:"tag"}),$("planner"));n++;
@@ -650,11 +669,11 @@ function tags(){
 const out=new T.Vector3();let gone=0,turned=0;
 function paint(){
   const c=opt.night?NIGHT:DAY;document.documentElement.classList.toggle("night",opt.night);
-  common.glare.value=opt.night?0:1;shade.visible=!opt.night;glow.visible=pools.visible=opt.night&&posts.length>0;pole.uniforms.c.value.set(opt.night?0x2a2d31:0x8d969e);bulb.uniforms.tall.value=innerHeight*ratio;if(opt.night)common.sun.value.set(-.35,.45,.85).normalize();
+  red.uniforms.a.value=opt.night?.75:.28;common.glare.value=opt.night?0:1;shade.visible=!opt.night;glow.visible=pools.visible=opt.night&&posts.length>0;pole.uniforms.c.value.set(opt.night?0x2a2d31:0x8d969e);bulb.uniforms.tall.value=innerHeight*ratio;if(opt.night)common.sun.value.set(-.35,.45,.85).normalize();
   for(const n in mats)mats[n].color.set(c[n]);paintwork.uniforms.white.value.set(c.line);paintwork.uniforms.yellow.value.set(opt.night?0xe8b33a:0xf0b429);common.horizon.value.set(c.horizon);common.land.value.set(c.land);common.kerb.value.set(c.kerb);heaven.uniforms.high.value.set(c.sky);common.beam.value=c.beam;
   common.reach.value.set(...(opt.top?[80,150]:[45,105]));
   for(const{uniforms:u,userData:d}of skins){u.dim.value=opt.night?.86:1;u.paint.value.set(d.fixed?d.paint:c[d.paint]);u.haze.value.set(c.horizon);u.reach.value.set(55,150)}
-  $("top").className=opt.top?"on":"";$("split").className=opt.split?"on":"";$("gear").className=opt.quick?"on":"";$("dark").textContent={auto:"自動",day:"白天",night:"夜間"}[opt.mode];
+  $("top").className=opt.top?"on":"";$("split").className=opt.split?"on":"";$("gear").className=opt.quick?"on":"";document.documentElement.classList.toggle("more",opt.quick);$("dark").textContent={auto:"自動",day:"白天",night:"夜間"}[opt.mode];
   if(ready)map.setConfigProperty("basemap","lightPreset",opt.night?"night":"day");
 }
 function resize(){
@@ -664,7 +683,9 @@ function resize(){
   root.style.fontSize=rem+"px";root.classList.toggle("split",show);root.classList.toggle("wide",!tall);if(map)map.resize();
   gl.setSize(w,h,false);eye.aspect=w/h;eye.fov=h>w?56:40;eye.updateProjectionMatrix();eye.setViewOffset(w,h,0,h>w?h*.07:h>560?h*.05:h*.09,w,h);
 }
-$("top").onclick=()=>{opt.top=!opt.top;keep();paint()};$("split").onclick=()=>{opt.split=!opt.split;keep();resize();paint()};$("gear").onclick=()=>{opt.quick=!opt.quick;keep();settings(quick);paint()};$("dark").onclick=()=>{opt.mode={auto:"day",day:"night",night:"auto"}[opt.mode];keep();daytime();paint()};
+$("top").onclick=()=>{opt.top=!opt.top;keep();paint()};$("split").onclick=()=>{opt.split=!opt.split;keep();resize();paint()};const panel=open=>{opt.quick=open;touched=performance.now();if(!open)$("model").hidden=true;settings(quick);paint()};$("gear").onclick=()=>panel(!opt.quick);
+let touched=0;document.addEventListener("pointerdown",()=>{touched=performance.now()},true);setInterval(()=>{if(opt.quick&&$("model").hidden&&performance.now()-touched>15000)panel(false)},1000);
+$("dark").onclick=()=>{opt.mode={auto:"day",day:"night",night:"auto"}[opt.mode];keep();daytime();paint()};
 $("in").onclick=()=>{opt.span=max(opt.span/1.5,120);keep()};$("out").onclick=()=>{opt.span=min(opt.span*1.5,3000);keep()};
 // Another model for the other cars
 $("model").firstElementChild.hidden=true;$("style").onclick=()=>{$("trip").hidden=true;$("model").hidden=!$("model").hidden};

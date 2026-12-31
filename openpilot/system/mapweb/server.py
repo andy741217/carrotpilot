@@ -274,6 +274,7 @@ class Snapshot:
     self.own = OwnRoad(tiles.LANE, scene.GPS_TO_BUMPER)
     self.filter = scene.VehicleFilter()
     self.headings = scene.Headings()
+    self.brakes = Brakes()
     self.camera_to_bumper = camera_to_bumper
     self.metric = metric
     self.roads, self.wider, self.marks = None, {}, []
@@ -408,6 +409,7 @@ class Snapshot:
     angles = self.headings.update(vehicles, cs.vEgo, turn, now, path)
     out["vehicles"] = [[round(v.d, 1), round(v.lat, 2), v.kind, int(v.oncoming), round(a, 3)] for v, a in zip(vehicles, angles, strict=True)]
     out["speeds"] = vehicle_speeds(vehicles, tracks, cs.vEgo, turn, scale)
+    out["braking"] = self.brakes.update(vehicles, tracks, cs.vEgo, turn, now)
     if self.camera is not None:
       try:
         self.recognise(self.camera.kinds, now)
@@ -538,14 +540,55 @@ def local_host(header) -> bool:
 
 
 def vehicle_speeds(vehicles, tracks, v_ego, turn, scale) -> list:
-  """How fast each vehicle drives over the ground, None when it comes towards us or no radar is near it. tracks: (d, lat, relative speed)"""
+  """How fast each vehicle drives over the ground, in m/s without a scale. None when it comes towards us or no radar is near it.
+  tracks: (d, lat, relative speed)"""
   out = []
   for v in vehicles:
     near = [(abs(d - v.d) + 2 * abs(lat - v.lat), v_rel, lat) for d, lat, v_rel in tracks
             if abs(d - v.d) < 3.0 and abs(lat - v.lat) < 1.2 and math.isfinite(v_rel)]
     speed = ground_speed(*min(near)[1:], v_ego, turn) if near and not v.oncoming else None
-    out.append(None if speed is None or speed < -1.0 else round(max(speed, 0.0) * scale))
+    out.append(None if speed is None or speed < -1.0 else max(speed, 0.0) if scale is None else round(max(speed, 0.0) * scale))
   return out
+
+
+class Brakes:
+  """Which of the vehicles that go our way slow down, or stand after that: their brake lamps are lit on the page. Worked out from the speed that the
+  radar measures, nobody sees the lamps. So a light touch of the brake stays unseen"""
+  SPAN, LEAST = 0.7, 0.4   # s of its speed that count, and at least
+  ON, OFF = -1.0, -0.4     # m/s^2
+  STAND, GO = 0.6, 1.2     # m/s
+  JUMP = 1.5               # m/s from one time to the next: another radar or another car
+
+  def __init__(self):
+    self.known = []  # [d, lat, [(t, speed)], lit]
+
+  def update(self, vehicles, tracks, v_ego, turn, now) -> list[int]:
+    """Their places in the list. tracks as in vehicle_speeds"""
+    speeds = vehicle_speeds(vehicles, tracks, v_ego, turn, None)
+    before = [k for k in self.known if -0.1 < now - k[2][-1][0] < 0.5]
+    self.known, out = [], []
+    for i, (v, speed) in enumerate(zip(vehicles, speeds, strict=True)):
+      if speed is None:
+        continue
+      near = [(abs(k[0] - v.d) + 2 * abs(k[1] - v.lat), j) for j, k in enumerate(before) if abs(k[0] - v.d) < 3.0 and abs(k[1] - v.lat) < 1.2]
+      way, lit = before.pop(min(near)[1])[2:] if near else ([], False)
+      if way and abs(speed - way[-1][1]) > self.JUMP:
+        way, lit = [], False
+      if not way or now > way[-1][0]:
+        way = [p for p in way if now - p[0] < self.SPAN] + [(now, speed)]
+      if way[-1][0] - way[0][0] >= self.LEAST:
+        t, s = np.array(way).T
+        slope = float(np.polyfit(t - now, s, 1)[0])
+        if speed < self.STAND:
+          lit = True
+        elif slope < self.ON:
+          lit = True
+        elif slope > self.OFF and (speed > self.GO or slope > 0.3):
+          lit = False
+      self.known.append([v.d, v.lat, way, lit])
+      if lit:
+        out.append(i)
+    return out
 
 
 def car_behind(tracks, v_ego, turn, scale) -> str:

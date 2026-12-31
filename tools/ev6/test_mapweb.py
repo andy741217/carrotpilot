@@ -169,6 +169,26 @@ def vehicle_frame(*boxes):
   return packed(*fields)
 
 
+class TestBrakes(unittest.TestCase):
+  def drive(self, brakes, speeds, start=0.0, us=15.0, oncoming=False):
+    out = []
+    for i, speed in enumerate(speeds):
+      car = server.scene.Vehicle(20.0, 0.0, "lead", oncoming)
+      out.append(brakes.update([car], [(20.0, 0.0, speed - us)], us, 0.0, start + i / 20))
+    return out
+
+  def test_lamps(self):
+    brakes = server.Brakes()
+    self.assertFalse(any(self.drive(brakes, [15.0] * 40)))
+    slower = self.drive(brakes, [15.0 - 2.0 * i / 20 for i in range(40)], 2.0)
+    self.assertFalse(slower[2])
+    self.assertEqual(slower[20], [0])
+    self.assertEqual(self.drive(brakes, [11.0] * 40, 4.0)[-1], [])
+    self.assertEqual(self.drive(server.Brakes(), [0.0] * 20)[-1], [0])  # it stands
+    self.assertFalse(any(self.drive(server.Brakes(), [15.0] * 10 + [9.0] * 20)))  # another car all at once
+    self.assertFalse(any(self.drive(server.Brakes(), [-15.0] * 40, oncoming=True)))
+
+
 class TestStockCamera(unittest.TestCase):
   def setUp(self):
     self.camera = stock_camera.StockCamera(1.52)
