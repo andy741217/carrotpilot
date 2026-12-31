@@ -29,6 +29,8 @@ COUNT_OTHER = 1.0    # s on another road until its lanes are counted
 COUNT_TIME, COUNT_LEAST, COUNT_SURE = 6.0, 2.0, 0.7  # s that what is seen of the lanes counts, s of it at least, and which part has to agree
 BORROW = 24.0        # m of the road that comes next, which shape the end of a line
 PACE = 3.0           # m between the places of the way ahead
+IN_LANE, OFF_LANE = 0.5, 0.9  # m from the middle of a lane: how far we may be without lines that tell it, and at most with them
+HOLD_TIME = 0.25     # s until we are back in our lanes
 LANE_TIME, ROAD_TIME, EDGE_TIME = 0.6, 1.5, 2.0  # s
 FARTHEST = 14.0      # m that GPS may be beside the road
 LOOK, TIGHTEST = 6.0, 6.0  # m: how far ahead the wheel looks on the drawn way, and the smallest bend that a car can drive
@@ -523,6 +525,7 @@ class OwnRoad:
     self.lane, self.bumper = lane, bumper  # m: the width of a lane, from the GPS position to the front bumper
     self.shift, self.edge = 0.0, None
     self.seen = None  # (lanes of our road, one way, we drive against its direction on the map, m from its middle to our lane)
+    self.held = False     # whether we have been on a road, and so stay in its lanes
     self.settled = False  # not while the map still moves over to the right lane
     self.roads, self.own, self.spot, self.marks = None, None, None, None
 
@@ -678,6 +681,7 @@ class OwnRoad:
     self.spot = self.seen = None
     if own is None or abs(own[1]) > BESIDE + roads.half[roads.spans[own[0]][0]]:
       self.shift += -self.shift * min(1.0, dt / ROAD_TIME)
+      self.held, self.own = False, None
       return None
     i, y, against = own
     count, _, one_way = roads.kinds[i] if roads.kinds else (0, 0, False)
@@ -689,16 +693,24 @@ class OwnRoad:
       seen = 0.0 if self.edge is None else EDGE_WEIGHT * min(abs(at + half - self.edge), 4.0)
       k = round((at + parted(count, one_way) / 2) / self.lane - 0.5 + count / 2)
       return self.painted(k, ours, paint) + abs(m - self.shift) + MISFIT * self.misfits(at, count, ours, beside) + seen
-    moves = [] if lane is None or (count < 2 and not one_way) else [(m, at) for at in self.lanes(count, ours, one_way) if abs(m := lane - y - at) < FARTHEST]
+    lanes = self.lanes(count, ours, one_way) if ours and (count > 1 or one_way) else [0.0]
+    moves = [] if lane is None or (count < 2 and not one_way) else [(m, at) for at in lanes if abs(m := lane - y - at) < FARTHEST]
     if moves:  # the lane that fits to the vehicles beside us and to how the map lies already, also while we change from one to the next
       (goal, at), time = min(moves, key=cost), LANE_TIME
       self.seen = count, int(one_way), int(against), at
       self.spot = y + at, at > (ours - count / 2 - 1) * self.lane
     else:
-      room = max(half - 1.33, 0.0)
-      goal, time = min(max(y, -room), room) - y, ROAD_TIME
+      # without lines we stay in the lane that we are in, however GPS wanders
+      here = -(y + self.shift)
+      at = min(lanes, key=lambda x: abs(x - here))
+      goal, time = -min(max(here, at - IN_LANE), at + IN_LANE) - y, LANE_TIME
       goal = goal if abs(goal) < FARTHEST else 0.0
     self.shift += (goal - self.shift) * min(1.0, dt / time)
+    here = -(y + self.shift)
+    out = here - min(max(here, min(lanes) - OFF_LANE), max(lanes) + OFF_LANE)
+    if out and abs(self.shift + out) < FARTHEST:  # never among the oncoming traffic or beside the road
+      self.shift += out * (min(1.0, dt / HOLD_TIME) if self.held else 1.0)
+    self.held = True
     self.settled = abs(goal - self.shift) < 0.5
     return self.ahead(center, roads, i, against, -y)
 

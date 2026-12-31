@@ -82,11 +82,11 @@ class TestRoadMap(unittest.TestCase):
 
   def test_all_vehicles_on_the_road(self):
     own, r = OwnRoad(LANE, 1.5), roads((2, 5, True, NORTH), (2, 5, False, CROSS))
-    own.update(r, place(0, -100), 0.05)
+    own.update(r, place(LANE / 2, -100), 0.05)
     wild = [(d, lat) for d in (-40, -9, 0, 14, 45, 90, 140) for lat in (-30, -8, -3.3, 0.2, 3.3, 8, 30)]
     out = own.place([(*v, False, 0.0) for v in wild])
     for (d, lat), before in zip(out, wild, strict=True):
-      along, across = -100 + 1.5 + road_map.VEHICLE + d, lat
+      along, across = -100 + 1.5 + road_map.VEHICLE + d, lat - LANE / 2
       self.assertTrue(abs(across) <= LANE - road_map.KERB + 0.01 or abs(along) <= LANE - road_map.KERB + 0.01, (before, d, lat))
     self.assertEqual(out[3 * 7 + 3], (14, 0.2))  # who is on it stays where he is
 
@@ -155,6 +155,20 @@ class TestRoadMap(unittest.TestCase):
       for x in at:
         self.assertAlmostEqual(min(abs(x + LANE / 2 - a) for a in sides), 0.0)
         self.assertAlmostEqual(min(abs(x - LANE / 2 - a) for a in sides), 0.0)
+
+  def test_we_stay_in_our_lanes(self):
+    """GPS wanders across the road and no line is seen: we never go to the other side or off the road"""
+    for count, one_way, bearing in ((2, False, 0.0), (2, False, 180.0), (4, False, 0.0), (3, True, 0.0)):
+      own, r = OwnRoad(LANE, 1.5), roads((count, 5, one_way, NORTH))
+      sign, last = (1 if bearing == 0.0 else -1), None
+      lanes = own.lanes(count, own.ours(count, one_way, sign < 0), one_way)
+      for i in range(1000):
+        east = 9.0 * math.sin(i / 150)
+        own.update(r, place(east, -100, bearing), 0.05)
+        here = -sign * east - own.shift  # m to the left of the middle of the road, as we drive
+        self.assertTrue(min(lanes) - 1.2 < here < max(lanes) + 1.2, (count, i, here))
+        self.assertLess(abs(here - (here if last is None else last)), 0.3)  # and nothing jumps
+        last = here
 
   def test_we_drive_on_the_right(self):
     """A road in two halves: GPS puts us onto the half of the oncoming traffic, but we are on ours, and they on theirs"""
