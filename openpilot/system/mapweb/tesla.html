@@ -357,7 +357,9 @@ function accept(m){
 function drvRows(d){
   const times=n=>n>14?"15 次以上":n+" 次";
   return[["DRV",d.cruise?"巡航開":"巡航關",d.cruise],["LFA",d.lfa?"亮了":"沒亮"+(d.presses?"，按了 "+times(d.presses):""),d.lfa],
-    ["HDA",(d.hda>1?"啟動":d.hda?"待命":"沒亮")+(d.count?"，亮過 "+d.count+" 次":""),d.hda],...(d.trial?[["地圖",(d.count?"停在第 ":"試第 ")+d.trial.join("/")+" 組",d.count]]:[]),["旁車",d.cars+" 台",d.cars],...(d.map?[]:[["假高速","沒在送",0]])];
+    ["HDA",(d.hda>1?"啟動":d.hda?"待命":"沒亮")+(d.count?"，亮過 "+d.count+" 次":""),d.hda],...(d.trial?[["地圖",(d.count?"停在第 ":"試第 ")+d.trial.join("/")+" 組",d.count]]:[]),["旁車",d.cars+" 台",d.cars],
+    ...("steer"in d?[["想打",d.steer==null?"不打":(d.steer>0?"左 ":d.steer<0?"右 ":"")+Math.abs(d.steer),0]]:[]),
+    ...("accel"in d?[["想加速",d.accel==null?"不控":(d.accel>0?"+":"")+d.accel.toFixed(1),0],["前車",d.lead==null?"沒看到":d.lead+" 公尺",0]]:[]),...(d.map?[]:[["假高速","沒在送",0]])];
 }
 function showDrv(d){
   const box=$("drv");box.hidden=!d;if(!d)return;

@@ -105,6 +105,20 @@ class TestDrvStatus(unittest.TestCase):
       drv.frame(12.0, data)
     self.assertIsNone(drv.show(14.1))
 
+  def test_what_the_adas_unit_would_do(self):
+    drv = server.DrvStatus()
+    drv.frame(10.0, bytes.fromhex("4e0100000100b20d"))
+    self.assertNotIn("steer", drv.show(10.0))
+    drv.own[drv.STEER] = 10.0, (1024 - 57) << 41 | 1 << 52
+    drv.own[drv.SPEED] = 10.0, 352 << 24 | 1 << 68 | (1023 - 85) << 128
+    out = drv.show(10.5)
+    self.assertEqual((out["steer"], out["accel"], out["lead"]), (-57, -0.8, 35))
+    drv.own[drv.STEER] = 10.4, 1024 << 41
+    drv.own[drv.SPEED] = 10.4, 2046 << 24 | 4 << 68 | 1023 << 128
+    out = drv.show(10.5)
+    self.assertEqual((out["steer"], out["accel"], out["lead"]), (None, None, None))
+    self.assertNotIn("steer", drv.show(11.5))
+
   def test_in_the_feed(self):
     with tempfile.TemporaryDirectory() as root:
       snapshot = server.Snapshot(root, 1.52, True)

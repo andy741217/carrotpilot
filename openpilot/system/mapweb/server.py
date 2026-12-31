@@ -259,19 +259,42 @@ class DrvStatus:
   ADDRESS = 0x18DAF1E6
   RAW = ADDRESS.to_bytes(4, "little")
   FRESH = 2.0  # s
+  # What it would do itself while openpilot drives: its LFA and SCC_CONTROL, which the red panda holds back and repeats under these addresses
+  STEER, SPEED = 0x18DAF1E7, 0x18DAF1E8
+  OWN = {STEER: 16, SPEED: 32}
+  OWN_RAW = {a: a.to_bytes(4, "little") for a in OWN}
+  OWN_EVERY, OWN_FRESH = 0.2, 1.0  # s
 
   def __init__(self):
     self.t, self.data = -math.inf, b""
+    self.own = {address: (-math.inf, 0) for address in self.OWN}
+    self.last = -math.inf
 
   def message(self, raw):
-    """One serialized `can` event, dropped unread when the address is not in it"""
-    if self.RAW not in raw:
+    """One serialized `can` event, dropped unread when no address is in it that we wait for"""
+    if self.RAW not in raw and not any(self.OWN_RAW[a] in raw and self.last - t >= self.OWN_EVERY for a, (t, _) in self.own.items()):
+      self.last += 0.01  # 100 events a second
       return
     from openpilot.cereal import messaging
     event = messaging.log_from_bytes(raw)
+    self.last = event.logMonoTime / 1e9
     for frame in event.can:
       if frame.address == self.ADDRESS and frame.src == 0:
-        self.frame(event.logMonoTime / 1e9, bytes(frame.dat))
+        self.frame(self.last, bytes(frame.dat))
+      elif frame.src == 0 and self.OWN.get(frame.address) == len(frame.dat):
+        self.own[frame.address] = self.last, int.from_bytes(bytes(frame.dat), "little")
+
+  def would(self, now) -> dict:
+    """steer: raw torque as ours, positive to the left, or None while it does not steer. accel in m/s^2, lead in m"""
+    out = {}
+    (t, steer), (u, speed) = self.own[self.STEER], self.own[self.SPEED]
+    if 0 <= now - t < self.OWN_FRESH:
+      out["steer"] = (steer >> 41 & 0x7FF) - 1024 if steer >> 52 & 1 else None
+    if 0 <= now - u < self.OWN_FRESH:
+      lead = (speed >> 24 & 0x7FF) / 10
+      out["accel"] = round((speed >> 128 & 0x7FF) / 100 - 10.23, 1) if speed >> 68 & 7 in (1, 2) else None
+      out["lead"] = round(lead) if 0 < lead < 204 else None
+    return out
 
   def frame(self, t, data):
     if len(data) == 8 and data[:1] == b"N":
@@ -285,7 +308,7 @@ class DrvStatus:
            "cars": (d[5] & 15).bit_count()}
     if d[5] >> 4 == 1:  # the firmware that tries one made-up map after the other
       out["trial"] = [d[7], d[6]]
-    return out
+    return out | self.would(now)
 
 
 class Snapshot:
