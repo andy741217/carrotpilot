@@ -25,7 +25,7 @@ def put(fields, length):
 
 class TestClusterCars(unittest.TestCase):
   @classmethod
-  def setUpClass(cls):
+  def setUpClass(cls, defines=()):
     src = """#include "cluster_cars.h"
 static cars_state_t s;
 void init(void) { cars_init(&s); }
@@ -35,7 +35,7 @@ void op(uint32_t a, uint8_t l, const uint8_t *d, uint32_t t) { cars_openpilot(&s
 int fill(uint8_t *d, uint8_t l, uint32_t t) { return cars_fill(&s, d, l, t); }
 """
     with tempfile.TemporaryDirectory() as d:
-      subprocess.run(["cc", "-shared", "-fPIC", "-fsanitize=undefined", "-fno-sanitize-recover", "-Wall", "-Wextra", "-Werror", "-I", BOARD, "-x", "c", "-",
+      subprocess.run(["cc", "-shared", "-fPIC", "-fsanitize=undefined", "-fno-sanitize-recover", "-Wall", "-Wextra", "-Werror", *defines, "-I", BOARD, "-x", "c", "-",
                       "-o", f"{d}/cars.so"], input=src, text=True, check=True)
       cls.lib = ctypes.CDLL(f"{d}/cars.so")
 
@@ -409,6 +409,26 @@ class TestSmooth(TestClusterCars):
       self.assertGreaterEqual(min(steps), 0.0)  # no overshoot
       self.assertLess(max(abs(b - a) for a, b in zip(steps, steps[1:], strict=False)), 0.11)
       self.assertAlmostEqual(y[-1], 5.0, delta=0.45)
+
+
+class TestOnlyTheAdasUnitsCars(unittest.TestCase):
+  @classmethod
+  def setUpClass(cls):
+    TestClusterCars.setUpClass.__func__(cls, ("-DESCC_DRV_CARS",))
+
+  def test_none_of_ours_and_all_of_its(self):
+    case = TestClusterCars()
+    case.lib = self.lib
+    cars = [("ahead", 20.0, 3.4, 0.0), ("ahead", 25.0, -3.4, 0.0)]
+    case.setUp()
+    self.assertFalse(any(case.drive(2, cars, message=bytes(32))))
+    own = put([(72, 3, 1), (46, 11, 123), (64, 7, 31), (184, 3, 4)], 32)
+    case.setUp()
+    case.drive(2, cars, message=own)
+    self.assertEqual([(bits(case.data, a, b), bits(case.data, c, 3)) for a, b, _, _, c in SLOTS.values()], [(123, 1), (0, 0), (0, 0), (0, 4)])
+    case.openpilot()  # the bend of our lane is still openpilot's
+    case.step(steer=9, message=own)
+    self.assertEqual((bits(case.data, 208, 4), bits(case.data, 46, 11)), (3, 123))
 
 
 if __name__ == "__main__":

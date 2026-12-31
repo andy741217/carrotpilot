@@ -13,6 +13,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+// With ESCC_DRV_CARS only the ADAS unit's own cars are shown, and we add none
+#ifdef ESCC_DRV_CARS
+#define CARS_OURS false
+#else
+#define CARS_OURS true
+#endif
 #define CARS_ALL_SLOTS 40      // 0x279-0x287, 0x241-0x24F: radars, all around us, center of a car. 0x180-0x184, two each: the car's camera, its rear bumper
 #define CARS_BANK_SIZE 15
 #define CARS_AHEAD_FIRST 30
@@ -643,7 +649,7 @@ static bool cars_fill(cars_state_t *s, uint8_t *dat, uint8_t len, uint32_t now) 
         const int track = s->slots[slot].track;
         // A car that the ADAS unit shows itself stays as it is. With HDA on and hardly any speed it says 4 without a distance in all of them: nobody
         const bool empty = (cars_bits(dat, f[4], 3U) == 0U) || (cars_bits(dat, f[0], f[1]) == 0U);
-        if ((track >= 0) && empty && !cars_is_lead(s, slot, now)) {
+        if (CARS_OURS && (track >= 0) && empty && !cars_is_lead(s, slot, now)) {
           const cars_track_t *k = &s->tracks[track];
           const float distance = cars_clip(cars_abs(k->draw_x), 0.4f, (slot < 2) ? CARS_MAX_FRONT : 25.5f);
           const float lateral = cars_clip(cars_abs(k->draw_y) - 0.5f, 2.7f, 6.3f);

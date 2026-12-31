@@ -170,6 +170,9 @@ build_project("escc_h7", base_project_h7, "./board/main.c", ["-DESCC"])
 # test: the same, and the ADAS unit is told of a freeway and its LFA is switched on while openpilot drives, see board/nav_highway.h
 build_project("escc_nav_h7", base_project_h7, "./board/main.c", ["-DESCC", "-DESCC_NAV"])
 
+# test: the same, and the cluster shows only the cars that the ADAS unit reports itself, which it does with HDA on
+build_project("escc_nav_drv_h7", base_project_h7, "./board/main.c", ["-DESCC", "-DESCC_NAV", "-DESCC_DRV_CARS"])
+
 # the same without openpilot: only the cars beside us in the cluster
 build_project("cluster_h7", base_project_h7, "./board/main.c", ["-DESCC", "-DESCC_CLUSTER_ONLY"])
 
