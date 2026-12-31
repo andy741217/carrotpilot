@@ -45,6 +45,11 @@
 #define CARS_DRAW_SIDE_SPEED 1.2f  // m/s
 #define CARS_DRAW_NEAR 10.0f   // m, closer than this small side jitter does not move the icon
 #define CARS_DRAW_DEADZONE 0.15f  // m
+#define CARS_SURE 0.25f        // s in the next lane before a car is shown
+#define CARS_STAY_IN 0.3f      // m that a car that is shown may come closer to us to the side than a new one
+#define CARS_STAY_OUT 0.5f     // m farther to the side
+#define CARS_STAY_FAR 3.0f     // m farther away
+#define CARS_AGAIN 1.0f        // s after which a car at the same place is no longer the one from before
 #define CARS_OP_FRESH_US 250000U
 #define CARS_LEAD_SIDE 1.0f    // m that openpilot shows the car ahead to the side: one that changes lanes
 #define CARS_LEAD_NEAR 5.0f    // m between it and the icon of the same car
@@ -60,6 +65,7 @@ typedef struct {
   bool car;         // seen driving
   float x, y, vx, vy;
   float draw_x, draw_y, side, y_filtered;  // the icon, where it is going to the side, and the filtered measurement
+  float sure;       // s seen in the next lane
   float missing;    // s without a measurement
   float way;        // m driven in one go
   float standing;   // s
@@ -70,6 +76,8 @@ typedef struct {
   int track;        // -1: empty
   int rival;
   float rival_time;
+  float x, y, vx;   // the last icon here
+  float gone;       // s since then
 } cars_slot_t;
 
 typedef struct {
@@ -142,6 +150,7 @@ static void cars_init(cars_state_t *s) {
     s->slots[i].track = -1;
     s->slots[i].rival = -1;
     s->slots[i].rival_time = 0.0f;
+    s->slots[i].gone = CARS_AGAIN;
   }
   s->v_seen = false;
   s->steer_seen = false;
@@ -320,6 +329,7 @@ static void cars_measure(cars_state_t *s, const cars_object_t *o, float age, boo
     k->draw_y = y;
     k->side = y;
     k->y_filtered = y;
+    k->sure = 0.0f;
     taken[empty] = true;
   } else {
     // full
@@ -393,29 +403,60 @@ static void cars_draw(cars_state_t *s, float dt) {
   }
 }
 
-static bool cars_fits(const cars_track_t *k, int slot) {
+// shown: the car has this slot already. With some room, or one on the line would come and go
+static bool cars_fits(const cars_track_t *k, int slot, bool shown) {
   const bool left = (slot == 0) || (slot == 2);
   const bool front = slot < 2;
   const float side = left ? k->y : -k->y;
-  const float farthest = ((k->x < CARS_BESIDE) && (k->x > -CARS_BESIDE)) ? CARS_MAX_Y_BESIDE : CARS_MAX_Y;
-  return k->used && k->car && (k->front == front) && (side >= CARS_MIN_Y) && (side <= farthest) &&
-         (cars_abs(k->x) <= (front ? CARS_MAX_FRONT : CARS_MAX_REAR));
+  const float farthest = (((k->x < CARS_BESIDE) && (k->x > -CARS_BESIDE)) ? CARS_MAX_Y_BESIDE : CARS_MAX_Y) + (shown ? CARS_STAY_OUT : 0.0f);
+  const float nearest = CARS_MIN_Y - (shown ? CARS_STAY_IN : 0.0f);
+  const float range = (front ? CARS_MAX_FRONT : CARS_MAX_REAR) + (shown ? CARS_STAY_FAR : 0.0f);
+  return k->used && k->car && (k->front == front) && (side >= nearest) && (side <= farthest) && (cars_abs(k->x) <= range);
+}
+
+// The radars sometimes lose a car and find it again as another one: its icon goes on from where it was
+static void cars_go_on(cars_state_t *s, const cars_slot_t *q) {
+  cars_track_t *k = &s->tracks[q->track];
+  const float x = q->x + (q->vx * q->gone);
+  if ((q->gone < CARS_AGAIN) && cars_same(k->x - x, k->y - q->y, k->vx - q->vx)) {
+    k->draw_x = x;
+    k->draw_y = q->y;
+    k->side = q->y;
+    k->y_filtered = q->y;
+  }
 }
 
 static void cars_choose(cars_state_t *s, float dt) {
   const int before[4] = {s->slots[0].track, s->slots[1].track, s->slots[2].track, s->slots[3].track};
+  for (int i = 0; i < CARS_TRACKS; i++) {
+    cars_track_t *k = &s->tracks[i];
+    bool fits = false;
+    for (int slot = 0; slot < 4; slot++) {
+      // from front to rear and back it stays the same car
+      fits = fits || cars_fits(k, slot, (before[slot] == i) || (before[(slot + 2) % 4] == i));
+    }
+    if (!fits) {
+      k->sure = 0.0f;
+    } else if (k->missing <= 0.0f) {
+      k->sure += dt;  // only what the radars really see
+    } else {
+      // between two reports
+    }
+  }
   for (int slot = 0; slot < 4; slot++) {
     cars_slot_t *q = &s->slots[slot];
     int nearest = -1;
     for (int i = 0; i < CARS_TRACKS; i++) {
-      if (cars_fits(&s->tracks[i], slot) && ((nearest < 0) || (cars_abs(s->tracks[i].x) < cars_abs(s->tracks[nearest].x)))) {
+      const cars_track_t *k = &s->tracks[i];
+      const bool shown = (before[slot] == i) || (before[(slot + 2) % 4] == i);
+      if ((k->sure >= CARS_SURE) && cars_fits(k, slot, shown) && ((nearest < 0) || (cars_abs(k->x) < cars_abs(s->tracks[nearest].x)))) {
         nearest = i;
       }
     }
     // A car that passes us, or that we pass, gets its new slot at once: its old one is empty from this message on
     const int other = before[(slot + 2) % 4];
     const bool crossed = (other >= 0) && (other == nearest) && (q->track != other);
-    const bool held = !crossed && (q->track >= 0) && cars_fits(&s->tracks[q->track], slot);
+    const bool held = !crossed && (q->track >= 0) && (nearest >= 0) && cars_fits(&s->tracks[q->track], slot, true);
     if (!held) {
       q->track = nearest;
       q->rival = -1;
@@ -428,6 +469,17 @@ static void cars_choose(cars_state_t *s, float dt) {
       }
     } else {
       q->rival = -1;
+    }
+    q->gone += dt;
+    if (q->track >= 0) {
+      if (!crossed && (q->track != before[slot])) {
+        cars_go_on(s, q);
+      }
+      const cars_track_t *k = &s->tracks[q->track];
+      q->x = k->draw_x;
+      q->y = k->draw_y;
+      q->vx = k->vx;
+      q->gone = 0.0f;
     }
   }
 }
