@@ -7,7 +7,8 @@ import math
 
 import numpy as np
 
-DASHED, EDGE, MIDDLE, SMALL, YELLOW = 0, 1, 2, 3, 4  # white dashes, the white line at the side, double yellow, yellow dashes on small roads, one yellow line
+DASHED, EDGE, MIDDLE, SMALL, YELLOW, DOUBLE, HIDDEN = 0, 1, 2, 3, 4, 5, 9  # white dashes, a white line, double yellow, yellow
+# dashes, a yellow line, double white. HIDDEN: at the side of a small road, drawn when the car sees a line there
 RADIUS = 170.0       # m around the place where the roads were gathered
 STEP = 3.0           # m between the places that are looked at
 SHORTEST = 6.0       # m of line between two junctions
@@ -28,6 +29,7 @@ LAMP_GAP = 35.0      # m between street lamps, which stand LAMP_ASIDE m beside t
 LAMP_ASIDE, WIDE_ROAD, MAX_LAMPS = 0.9, 6.0, 160
 MEDIAN, DIVIDED = 9.0, 30.0  # m: two halves of a road whose lanes are nearer than the first meet at a double yellow line, up to the second they have a median
 WRONG_WAY = 8.0      # m that a road where a vehicle would drive against the traffic counts as further away
+BORDER, DASHES, SIDE = 4.0, 2.0, 1.0  # m: what counts against a lane that does not fit to how the lines are painted, see painted()
 EDGE_WEIGHT = 1.7    # what a m between the edge of the road that is seen and the one in the map counts
 MISFIT = 5.0         # m: what a vehicle beside us without a lane counts against a place on the road
 
@@ -85,7 +87,22 @@ def lines_across(count, kind, one_way, lane) -> list[tuple[int, float]]:
     out.append(((MIDDLE if kind and kind <= MAJOR else SMALL) if middle is not None and abs(at - middle) < 0.1 else DASHED, at))
   if 1 <= kind <= MAJOR:
     out += [(EDGE, half), (EDGE, -half)]
+  else:
+    out += [(HIDDEN, half), (HIDDEN, -half)]
   return out
+
+
+LOOKS = {("dashed", False): DASHED, ("dashed", True): SMALL,
+         ("solid", False): EDGE, ("solid", True): YELLOW, ("double", False): DOUBLE, ("double", True): MIDDLE}
+
+
+def repaint(look, seen) -> int:
+  """What a line of the map looks like where the car sees one. What divides us from the oncoming traffic is yellow, the car often calls it white.
+  Where both cannot be true the map stays as it is: yellow between two lanes that go our way, or white dashes towards the oncoming traffic"""
+  kind, yellow = seen
+  if (look == DASHED and yellow) or (look in (MIDDLE, YELLOW) and seen == ("dashed", False)):
+    return look
+  return LOOKS[kind, yellow or look in (MIDDLE, SMALL, YELLOW)]
 
 
 def opposite(points, way, left, starts, ways, long, which, widths) -> np.ndarray:
@@ -157,7 +174,7 @@ def markings(roads, lane) -> list[list]:
         t = np.clip((away * w).sum(axis=2) / n ** 2, 0.0, 1.0)
         inside = np.hypot(*(away - t[..., None] * w).transpose(2, 0, 1)) < h - 0.2
         # a lane into a yard or a small street opens only the line at the side of a big road
-        counts = crossing if look in (EDGE, YELLOW) or not 1 <= kind <= MAJOR else crossing & ~small
+        counts = crossing if look in (EDGE, YELLOW, HIDDEN) or not 1 <= kind <= MAJOR else crossing & ~small
         free = shown & ~(inside & counts).any(axis=1)
       runs = np.flatnonzero(free)
       for run in np.split(runs, np.flatnonzero(np.diff(runs) > 1) + 1):
@@ -219,7 +236,7 @@ class OwnRoad:
     self.lane, self.bumper = lane, bumper  # m: the width of a lane, from the GPS position to the front bumper
     self.shift, self.edge = 0.0, None
     self.settled = False  # not while the map still moves over to the right lane
-    self.roads, self.own = None, None
+    self.roads, self.own, self.spot, self.marks = None, None, None, None
     self.wider = {}    # {(road, side): m}, side: 1 to the left of its points, -1 to the right
     self.waiting = {}  # {(road, side): s that a vehicle has been there without a lane}
 
@@ -249,6 +266,45 @@ class OwnRoad:
   def lanes(self, count, ours) -> list[float]:
     """m from the middle of the road to the middle of each lane that goes our way, to our left"""
     return [(k + 0.5 - count / 2) * self.lane for k in range(ours)]
+
+  @staticmethod
+  def painted(k, ours, paint) -> float:
+    """What the lines beside us say against the lane k, from the right: yellow or double to our left is the oncoming traffic, white dashes are not.
+    At the right a solid line is mostly the last one, but before a junction every line is solid"""
+    left, right = paint
+    out = 0.0
+    if left is not None:
+      if (left[1] or left[0] == "double") and k != ours - 1:
+        out += BORDER
+      elif left == ("dashed", False) and k == ours - 1:
+        out += DASHES
+    if right is not None and (right[0] == "dashed") == (k == 0):
+      out += SIDE
+    return out
+
+  def beside(self, marks) -> list:
+    """The place in `marks` of the line at our left and right, None without one"""
+    out = [None, None]
+    if self.spot is None or not marks:
+      return out
+    if marks is not self.marks:
+      self.marks = marks
+      self.dots = np.concatenate([np.array(m[1:]).reshape(-1, 2) for m in marks])
+      self.dot_of = np.concatenate([np.full(len(m) // 2, i) for i, m in enumerate(marks)])
+      self.look_of = np.concatenate([np.full(len(m) // 2, m[0]) for m in marks])
+    (x, y), (s, c), at, most = self.spot
+    away = self.dots - (x, y)
+    along, aside = away @ (s, c), away @ (-c, s)
+    near = np.abs(along) < 8.0
+    for i, side in enumerate((1, -1)):
+      off = np.abs(aside - at - side * self.lane / 2)
+      if side == 1 and most:  # both halves of a road may leave some room between them
+        off = np.where((self.look_of == MIDDLE) & (aside > at) & (off < MEDIAN), 0.5, off)
+      off = np.where(near, off, np.inf)
+      j = int(np.argmin(off))
+      if off[j] < 0.9:
+        out[i] = int(self.dot_of[j])
+    return out
 
   def misfits(self, at, count, ours, beside) -> int:
     """How many vehicles beside us would have no lane that goes their way if ours were the one `at` m to the left of the middle"""
@@ -328,10 +384,11 @@ class OwnRoad:
 
   def lost(self):
     """No map or no GPS: vehicles only stay on the plain road that is drawn then"""
-    self.roads = None
+    self.roads = self.spot = None
 
-  def update(self, roads, pose, dt, lane=None, beside=(), edge=None):
+  def update(self, roads, pose, dt, lane=None, beside=(), edge=None, paint=(None, None)):
     """beside: (m to the left of us, oncoming) of each vehicle beside us. edge: m to the right edge of the road as it is seen, or None.
+    paint: how the car sees the lines at our left and right, (kind, yellow) or None.
     lane: m from us to the middle of the lane that we are in, to the left, or None. Returns the way ahead, see trace()"""
     lat, lon, bearing = pose
     degree = math.radians(1) * 6378137.0
@@ -343,11 +400,14 @@ class OwnRoad:
       self.roads, self.wider, self.waiting = roads, {}, {}
     own = self.nearest(center, roads.spans, roads.kinds)
     self.own = None if own is None else own[0]
-    way = self.follow(roads, center, own, dt, lane, beside, edge)
+    way = self.follow(roads, center, own, dt, lane, beside, edge, paint)
+    if self.spot is not None:  # the middle of our lane on the map, from where we are: in its frame, with our direction
+      self.spot = (east, north), (s, c), *self.spot
     self.lay(roads, center)
     return way
 
-  def follow(self, roads, center, own, dt, lane, beside, edge):
+  def follow(self, roads, center, own, dt, lane, beside, edge, paint):
+    self.spot = None
     if own is None or abs(own[1]) > BESIDE + roads.half[roads.spans[own[0]][0]]:
       self.shift += -self.shift * min(1.0, dt / ROAD_TIME)
       return None
@@ -359,10 +419,12 @@ class OwnRoad:
     def cost(move):
       m, at = move
       seen = 0.0 if self.edge is None else EDGE_WEIGHT * min(abs(at + half - self.edge), 4.0)
-      return abs(m - self.shift) + MISFIT * self.misfits(at, count, ours, beside) + seen
+      k = round(at / self.lane - 0.5 + count / 2)
+      return self.painted(k, ours, paint) + abs(m - self.shift) + MISFIT * self.misfits(at, count, ours, beside) + seen
     moves = [] if lane is None or (count < 2 and not one_way) else [(m, at) for at in self.lanes(count, ours) if abs(m := lane - y - at) < FARTHEST]
     if moves:  # the lane that fits to the vehicles beside us and to how the map lies already, also while we change from one to the next
-      goal, time = min(moves, key=cost)[0], LANE_TIME
+      (goal, at), time = min(moves, key=cost), LANE_TIME
+      self.spot = y + at, at > (ours - count / 2 - 1) * self.lane
     else:
       room = max(half - 1.33, 0.0)
       goal, time = min(max(y, -room), room) - y, ROAD_TIME

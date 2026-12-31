@@ -116,6 +116,25 @@ class TestRoadMap(unittest.TestCase):
     motorway = markings(roads((2, 1, True, [(4.5, -200), (4.5, 200)]), (2, 1, True, south)), LANE)
     self.assertEqual(sorted(m[0] for m in motorway), [DASHED] * 2 + [EDGE] * 2 + [road_map.YELLOW] * 2)
 
+  def test_painted_lines(self):
+    """How the car sees the lines beside us tells the lane, and goes to the lines of the map there"""
+    r = roads((4, 5, False, NORTH))
+    lines = markings(r, LANE)
+    for east, paint, x in ((LANE, (("double", True), ("dashed", False)), 0.5), (LANE, (("dashed", False), ("solid", False)), 1.5)):
+      own = OwnRoad(LANE, 1.5)
+      for _ in range(100):
+        own.update(r, place(east, -50), 0.05, 0.0, paint=paint)
+      self.assertAlmostEqual(east + own.shift, x * LANE, delta=0.1)
+      left, right = own.beside(lines)
+      self.assertAlmostEqual(lines[left][1], (x - 0.5) * LANE, delta=0.1)
+      self.assertAlmostEqual(lines[right][1], (x + 0.5) * LANE, delta=0.1)
+    self.assertEqual(road_map.repaint(MIDDLE, ("double", False)), MIDDLE)  # towards the oncoming traffic it stays yellow
+    self.assertEqual(road_map.repaint(MIDDLE, ("dashed", True)), road_map.SMALL)
+    self.assertEqual(road_map.repaint(MIDDLE, ("dashed", False)), MIDDLE)  # these cannot both be true
+    self.assertEqual(road_map.repaint(DASHED, ("double", True)), DASHED)
+    self.assertEqual(road_map.repaint(DASHED, ("solid", False)), EDGE)
+    self.assertEqual(road_map.repaint(EDGE, ("solid", True)), road_map.YELLOW)
+
   def test_oncoming_stay_left_of_the_yellow_line(self):
     for bearing, east in ((0.0, LANE / 2), (180.0, -LANE / 2)):
       own, r = OwnRoad(LANE, 1.5), roads((2, 5, False, NORTH))

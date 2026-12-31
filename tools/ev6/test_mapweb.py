@@ -155,6 +155,11 @@ def line_frame(left, right, bend=0.0, quality=(3, 3)):
   return packed(*fields)
 
 
+def paint_frame(left, right):
+  """0x2A4 with (type, colour, quality) of the line at each side"""
+  return int.from_bytes(packed(*((start + 4 * i, 4, value) for i, line in enumerate((left, right)) for start, value in zip((40, 48, 56), line, strict=True))), "little")
+
+
 def vehicle_frame(*boxes):
   """0x2BA with (left edge, right edge, distance code)"""
   fields = []
@@ -182,6 +187,22 @@ class TestStockCamera(unittest.TestCase):
     self.assertEqual(self.camera.lines(10.05, 30.0)[0][0][-1], 60.0)
     self.camera.frame(10.1, stock_camera.LINES, line_frame(-1.6, 1.8, bend=0.002))  # to the right
     self.assertLess(self.camera.lines(10.1, 10.0)[0][1][-1], 1.8 - 1.2)
+
+  def test_how_the_lines_are_painted(self):
+    paint = self.camera.paint
+    self.assertEqual(paint.lines(10.0), [None, None])
+    for i in range(60):  # a double yellow line that is mostly called white, and white dashes
+      paint.frame(10 + i / 20, paint_frame((4 if i % 5 else 5, 2 if i % 4 == 0 else 1, 3), (0, 1, 3)))
+    self.assertEqual(paint.lines(13.0), [("double", True), ("dashed", False)])
+    paint.frame(13.0, paint_frame((1, 1, 3), (1, 1, 3)))  # one report changes nothing
+    self.assertEqual(paint.lines(13.0), [("double", True), ("dashed", False)])
+    for i in range(80):
+      paint.frame(13 + i / 20, paint_frame((2, 0, 0), (1, 1, 3)))  # none at the left
+    self.assertEqual(paint.lines(17.0), [None, ("solid", False)])
+    self.assertEqual(paint.lines(19.0), [None, None])
+    self.camera.frame(20.0, stock_camera.LINES, line_frame(-1.8, 1.4))
+    self.camera.frame(20.05, stock_camera.LINES, line_frame(-0.1, 2.0))
+    self.assertIsNone(paint.t)  # another lane
 
   def test_a_lost_line_goes_away(self):
     self.assertEqual(self.camera.lines(10.0, 10.0), [None, None])

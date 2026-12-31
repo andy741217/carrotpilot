@@ -34,7 +34,7 @@ import numpy as np
 
 from openpilot.selfdrive.car.moving import STEER_TO_CURVE, ground_speed, turn_rate
 from openpilot.selfdrive.navigation import google_guide, offline_route
-from openpilot.system.mapweb.road_map import OwnRoad, markings, street_lamps
+from openpilot.system.mapweb.road_map import OwnRoad, markings, repaint, street_lamps
 from openpilot.system.mapweb.stock_camera import StockCamera
 from openpilot.system.mapweb.vehicle_types import Recogniser
 
@@ -276,7 +276,7 @@ class Snapshot:
     self.headings = scene.Headings()
     self.camera_to_bumper = camera_to_bumper
     self.metric = metric
-    self.roads, self.wider = None, {}
+    self.roads, self.wider, self.marks = None, {}, []
     self.roads_id = 0
     self.roads_json = b""
     self.geo_json = b""
@@ -447,14 +447,18 @@ class Snapshot:
       out["notes"].append("MAP LOADING" if self.loader.status in ("WAIT", "OK") else f"MAP {self.loader.status}")
       self.own.lost()
       return
-    way = self.own.update(roads, pose, dt, self.lane(model, now, cs.vEgo), beside, self.edge(model))
+    paint = self.camera.paint.lines(now) if self.camera is not None else [None, None]
+    way = self.own.update(roads, pose, dt, self.lane(model, now, cs.vEgo), beside, self.edge(model), paint)
     if roads is not self.roads or self.own.wider != self.wider:
       self.roads, self.wider = roads, dict(self.own.wider)
       self.roads_id += 1
-      edges = self.own.edges(roads)
+      edges, self.marks = self.own.edges(roads), markings(roads, tiles.LANE)
       self.roads_json = dumps({"id": self.roads_id, "roads": [[rounded(edge.ravel(), 1) for edge in both] for both in edges],
                                 "lamps": street_lamps(roads, edges),
-                                "marks": markings(roads, tiles.LANE)})
+                                "marks": self.marks})
+    # The two lines beside us as the car sees them: [place in marks, look] of the left and the right one
+    out["paint"] = [n for i, seen in zip(self.own.beside(self.marks), paint, strict=True)
+                    for n in ((-1, 0) if i is None or seen is None else (i, repaint(self.marks[i][0], seen)))]
     if self.route and out["nav"] is not None:
       way = self.own.along(self.route, pose) or way
     out["path"] = way

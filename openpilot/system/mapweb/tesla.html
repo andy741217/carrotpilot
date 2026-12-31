@@ -275,26 +275,27 @@ function follow(now,to,k){if(!now)return to.map(v=>[...v]);return to.map((v,j)=>
 // ---- The roads of the offline map ----
 const roads=new T.Mesh(new T.PlaneGeometry(700,700),network);roads.frustumCulled=false;roads.renderOrder=-10;scene.add(roads);
 let roadsId=0,pose=null,townId=0;
-// The lines on the roads, in the frame of the map. k: 0 white dashes, 1 the line at the side, 2 double yellow, 3 yellow dashes, 4 one yellow line
-const paintwork=new T.ShaderMaterial({blending:T.CustomBlending,depthTest:false,depthWrite:false,side:T.DoubleSide,extensions:{derivatives:true},uniforms:{white:{value:new T.Color()},yellow:{value:new T.Color()},reach:common.reach},
-  vertexShader:"attribute float u,s,k;varying float x,t,n;varying vec2 p;void main(){vec4 w=modelMatrix*vec4(position,1.);p=w.xy;x=u;t=s;n=k;gl_Position=projectionMatrix*viewMatrix*w;}",
+// The lines on the roads, in the frame of the map. k: 0 white dashes, 1 the line at the side, 2 double yellow, 3 yellow dashes, 4 one yellow line, 5 double white, 9 hidden. seen: two
+// of them by their place in the list, and how the car sees them
+const paintwork=new T.ShaderMaterial({blending:T.CustomBlending,depthTest:false,depthWrite:false,side:T.DoubleSide,extensions:{derivatives:true},uniforms:{white:{value:new T.Color()},yellow:{value:new T.Color()},reach:common.reach,seen:{value:new T.Vector4(-1,0,-1,0)}},
+  vertexShader:"attribute float u,s,k,i;uniform vec4 seen;varying float x,t,n;varying vec2 p;void main(){vec4 w=modelMatrix*vec4(position,1.);p=w.xy;x=u;t=s;n=abs(i-seen.x)<.5?seen.y:abs(i-seen.z)<.5?seen.w:k;gl_Position=projectionMatrix*viewMatrix*w;}",
   fragmentShader:`precision highp float;varying float x,t,n;varying vec2 p;uniform vec3 white,yellow;uniform vec2 reach;
-void main(){bool two=n>1.5&&n<2.5;float d=two?abs(abs(x)-.14):abs(x),half_=two?.05:.055,e=max(fwidth(x),.004),a=clamp((half_+e*.5-d)/e,0.,1.)*min(1.,.35+half_*2./e);
+void main(){if(n>8.5)discard;bool two=n>1.5&&n<2.5||n>4.5;float d=two?abs(abs(x)-.14):abs(x),half_=two?.05:.055,e=max(fwidth(x),.004),a=clamp((half_+e*.5-d)/e,0.,1.)*min(1.,.35+half_*2./e);
 if(n<.5||n>2.5&&n<3.5){float f=fract(t/10.)*10.,g=max(fwidth(t),.05);a*=clamp(f/g,0.,1.)*clamp((4.-f)/g,0.,1.);}
-gl_FragColor=vec4(n>1.5?yellow:white,a*(1.-smoothstep(reach.x*.8,reach.y*.85,length(p))));}`});
+gl_FragColor=vec4(n>1.5&&n<4.5?yellow:white,a*(1.-smoothstep(reach.x*.8,reach.y*.85,length(p))));}`});
 const marks=new T.Mesh(new T.BufferGeometry(),paintwork);marks.frustumCulled=false;marks.renderOrder=-7;marks.matrixAutoUpdate=false;marks.visible=false;scene.add(marks);
 let nextMarks=null;
 function stroke(lines){
-  const p=[],u=[],s=[],k=[],ix=[];
+  const p=[],u=[],s=[],k=[],w=[],ix=[],wide=.4;let which=0;
   for(const[kind,...v]of lines){
-    const n=v.length/2,wide=kind===2?.4:.3;let along=0;
+    const n=v.length/2;let along=0;
     for(let i=0;i<n;i++){
       const a=max(i-1,0),b=min(i+1,n-1),x=v[b*2]-v[a*2],y=v[b*2+1]-v[a*2+1],l=hypot(x,y)||1,at=u.length;if(i)along+=hypot(v[i*2]-v[i*2-2],v[i*2+1]-v[i*2-1]);
-      for(const e of[wide,-wide]){p.push(v[i*2]-y/l*e,v[i*2+1]+x/l*e,0);u.push(e);s.push(along);k.push(kind)}
+      for(const e of[wide,-wide]){p.push(v[i*2]-y/l*e,v[i*2+1]+x/l*e,0);u.push(e);s.push(along);k.push(kind);w.push(which)}
       if(i)ix.push(at-2,at-1,at,at-1,at+1,at);
-    }
+    }which++;
   }
-  const g=new T.BufferGeometry();for(const[name,a,size]of[["position",p,3],["u",u,1],["s",s,1],["k",k,1]])g.setAttribute(name,new T.Float32BufferAttribute(a,size));g.setIndex(ix);return g;
+  const g=new T.BufferGeometry();for(const[name,a,size]of[["position",p,3],["u",u,1],["s",s,1],["k",k,1],["i",w,1]])g.setAttribute(name,new T.Float32BufferAttribute(a,size));g.setIndex(ix);return g;
 }
 // ---- Street lamps along the roads: poles, their heads, and the light on the ground, all in the frame of the map ----
 const street=new T.Group();street.matrixAutoUpdate=false;street.visible=false;scene.add(street);let posts=[];
@@ -608,7 +609,7 @@ function draw(now){
   let ox=0,oy=0;if(roads.visible){const a=turned=PI/2-pose[2];ox=-(pose[0]*cos(a)+pose[1]*sin(a))-BUMPER;oy=pose[0]*sin(a)-pose[1]*cos(a)+pose[4];gone=null}else{if(gone===null)gone=0;gone=(gone+v*dt)%4096;turned=0}
   {const a=cos(turned),b=sin(turned),x=gone===null?ox:-gone,y=gone===null?oy:0;common.world.value.set(a,-b,-(a*x-b*y),b,a,-(b*x+a*y),0,0,1)}
   common.brake.value=mix(common.brake.value,m.lamps[0]?1:0,k);
-  marks.visible=roads.visible;ground.visible=false;if(!roads.visible)bed();
+  marks.visible=roads.visible;paintwork.uniforms.seen.value.set(...(m.paint||[-1,0,-1,0]));ground.visible=false;if(!roads.visible)bed();
   if(marks.visible){const a=cos(turned),b=sin(turned),{x:u,y:w}=common.shift.value;marks.matrix.set(a,b,0,a*u+b*w+ox, -b,a,0,-b*u+a*w+oy, 0,0,1,0, 0,0,0,1);marks.matrixWorldNeedsUpdate=true;street.matrix.copy(marks.matrix);street.matrixWorldNeedsUpdate=true}street.visible=marks.visible;
   // The way ahead, as the map has it
   if(m.path&&m.path[0].length>1&&roads.visible){

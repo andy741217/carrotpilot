@@ -21,11 +21,12 @@ from openpilot.selfdrive.car.moving import ground_speed
 from openpilot.system.mapweb.vehicle_types import Kinds
 
 LINES, VEHICLES = 0x1B5, 0x2BA
+PAINT = 0x2A4        # A-CAN, 24 bytes, 20 times a second: how the two lines are painted
 OBJECTS = range(0x180, 0x185)  # A-CAN: 1 with the ESCC, 0 without. The E-CAN has another 0x180, with 8 bytes
 NEXT = [a.to_bytes(4, "little") for a in (*OBJECTS[1:], 0x2BC)]
 AROUND = (*range(0x241, 0x250), *range(0x279, 0x288))  # A-CAN too, 24 bytes, 20 times a second
 FRONT = range(0x210, 0x220)  # A-CAN too, 32 bytes, 20 times a second
-AROUND_RAW = [a.to_bytes(4, "little") for a in (*AROUND, *FRONT)]
+AROUND_RAW = [a.to_bytes(4, "little") for a in (*AROUND, *FRONT, PAINT)]
 BUSES = (0, 1)       # E-CAN, 1 only without the ESCC. Neither LINES nor VEHICLES is on the A-CAN
 LENGTHS = 0x2BC      # A-CAN, of the ten objects, in their order
 KINDS = {2: "car", 3: "scooter", 5: "person"}
@@ -78,6 +79,52 @@ def read_objects(raw):
   """[number, forward from the bumper, left, kind, width, motion] of the two objects of one frame, or None. See hyundai_canfd_corner_radar_180_generated.dbc"""
   return [[bits(slot, 44, 7), bits(slot, 64, 13) * 0.05, bits(slot, 78, 12) * 0.05 - 102.4, bits(slot, 60, 3), bits(slot, 51, 7) * 0.025, bits(slot, 40, 4)]
           if bits(slot, 24, 7) else None for slot in (raw & (1 << 128) - 1, raw >> 128)]  # 0: empty
+
+
+class Paint:
+  """How the lines beside us are painted: dashed, solid or double, white or yellow.
+
+  Checked with 27 minutes of an EV6 (2026-12-31) and the one picture of the C4 in each: dashed, solid and double were right wherever the picture shows
+  the line. White lines were never called yellow in 5 minutes where all are white, a motorway among them, but yellow ones are often called white. So a
+  line is yellow once a part of the reports says so. A red line at the kerb is called solid, white or yellow.
+  """
+  KINDS = {0: "dashed", 1: "solid", 4: "double", 5: "double"}  # 2: nothing seen. 5 was a double line as well
+  KEEP, COLOUR_KEEP = 1.0, 4.0  # s
+  ENOUGH = 4.0
+  YELLOW = 0.15, 0.08           # part of the reports that makes a line yellow, and white again
+  JUMP = 1.5                    # m that a line moves at once when we change lanes
+
+  def __init__(self):
+    self.t = None
+    self.kinds = [dict.fromkeys(("dashed", "solid", "double"), 0.0) for _ in range(2)]
+    self.colours = [[0.0, 0.0], [0.0, 0.0]]  # white, yellow
+    self.now = [None, None]  # (kind, yellow)
+
+  def frame(self, t, raw):
+    dt, self.t = 0.0 if self.t is None else max(t - self.t, 0.0), t
+    for i in range(2):
+      kind, colour, sure = self.KINDS.get(bits(raw, 40 + 4 * i, 4)), bits(raw, 48 + 4 * i, 4), bits(raw, 56 + 4 * i, 2) >= 2
+      votes = self.kinds[i] = {k: v * math.exp(-dt / self.KEEP) for k, v in self.kinds[i].items()}
+      colours = self.colours[i] = [v * math.exp(-dt / self.COLOUR_KEEP) for v in self.colours[i]]
+      if sure and kind:
+        votes[kind] += 1
+        if colour in (1, 2):
+          colours[colour - 1] += 1
+      before = self.now[i]
+      if sum(votes.values()) < self.ENOUGH:
+        self.now[i] = None
+        continue
+      best = max(votes, key=lambda k: votes[k] * (1.3 if before and before[0] == k else 1.0))
+      share = colours[1] / max(sum(colours), 1e-6)
+      self.now[i] = best, share > self.YELLOW[1 if before and before[1] else 0]
+
+  def forget(self):
+    """We are in another lane"""
+    self.__init__()
+
+  def lines(self, now):
+    """[left, right], each (kind, yellow) or None"""
+    return list(self.now) if self.t is not None and -0.1 < now - self.t < 1.0 else [None, None]
 
 
 class Lengths:
@@ -218,6 +265,7 @@ class StockCamera:
     self.driving = {}          # number -> [time, forward, left, reports in a row that it drives our way]
     self.persons = {}          # number -> [time, forward, left, reports]
     self.echoes = Echoes()
+    self.paint = Paint()
     self.lengths, self.shifts = Lengths(), {}  # the latter: as Lengths.places() returns
     self.large = []            # as scooters() returns, for trucks and buses
 
@@ -237,6 +285,9 @@ class StockCamera:
       elif frame.address in AROUND and frame.src in BUSES and len(frame.dat) == 24:
         if lists:
           self.lengths.frame(event.logMonoTime / 1e9, frame.address, int.from_bytes(bytes(frame.dat), "little"))
+      elif frame.address == PAINT and frame.src in BUSES and len(frame.dat) == 24:
+        if lists:
+          self.paint.frame(event.logMonoTime / 1e9, int.from_bytes(bytes(frame.dat), "little"))
       elif frame.address in FRONT and frame.src in BUSES and len(frame.dat) == 32:
         if lists:
           self.echoes.frame(event.logMonoTime / 1e9, frame.address, int.from_bytes(bytes(frame.dat), "little"))
@@ -268,6 +319,8 @@ class StockCamera:
     lines = read_lines(raw)
     for i, (quality, *line) in enumerate(lines):
       if quality in GOOD:
+        if self.seen[i] is not None and t - self.seen[i][0] < 0.3 and abs(line[0] - self.seen[i][1]) > Paint.JUMP:
+          self.paint.forget()
         self.seen[i] = (t, *line)
     if all(q in GOOD and abs(y) < AT_LIMIT for q, y, *_ in lines):
       width = lines[1][1] - lines[0][1]
