@@ -591,6 +591,7 @@ function draw(now){
   const stale=performance.now()-received>1500,on=state&&state.live&&!stale,cover=$("cover");cover.hidden=!!on;
   if(performance.now()-asked>5000){config();daytime()}
   if(!on){const weak=!!state&&state.live&&stale&&performance.now()-received<4000;cover.classList.toggle("soft",weak);cover.textContent=weak?"訊號不穩…":!state||stale?"連線中斷，重新連線中…":"等待車輛啟動";$("alert").hidden=$("go").hidden=$("trip").hidden=$("sign").hidden=true;for(const t of tag)t.hidden=true;if(!state||stale)$("nav").hidden=true;pathNow=place=pose=null;showSignals({});$("diag").hidden=!state||stale;moveMap(k);return}
+  $("diag").hidden=true;  // only while the car is off
   place=glide(place,geo&&local(geo),dt,k);pose=glide(pose,state.pose,dt,k);
   const m=state,v=m.speed/(m.metric?3.6:2.237),blink=floor(now/380)%2;
   // In a bend the car turns in, its front wheels more than itself, and it leans outwards. It dips when it brakes. All as strong as it really drives
