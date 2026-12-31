@@ -316,6 +316,59 @@ class TestStockCamera(unittest.TestCase):
     self.assertEqual(self.camera.told([(20.0, -2.0)], 10.5), [None])
     self.assertEqual(self.camera.told([(-20.0, -2.0)], 10.1), [None])
 
+  def around(self, x, lat, vx, side, towards=False, speed=8.0, address=0x279, number=5):
+    fields = ((24, 6, number), (49, 4, side), (64, 12, x / 0.1), (76, 11, (lat - 0.3) / 0.1), (87, 11, vx / 0.1), (128, 10, speed / 0.1),
+              (138, 9, -180 if towards else 0))
+    return sum((round(v) & (1 << size) - 1) << start for start, size, v in fields), address
+
+  def pass_by(self, length, vx, towards, lat=3.4, kind=None):
+    """The radars see the end of it that is nearer to us and take 2.2 m to its middle. Returns the kinds, and what is drawn against where it is"""
+    self.camera = stock_camera.StockCamera(1.52)
+    middle, out, off = (22.0 if vx < 0 else -22.0), [], []
+    guess = None
+    for i in range(300):
+      now = 10 + i / 20
+      middle += vx / 20
+      ahead = middle > 0.0
+      real = middle + (2.2 - length / 2) * (1 if ahead else -1)
+      guess = real if guess is None else guess + vx / 20 + 0.25 * (real - guess - vx / 20)
+      if abs(middle) > 40:
+        break
+      rear = ahead != towards  # its rear is what we see
+      if i % 2 == 0:
+        raw, address = self.around(guess, lat, vx, (7 if rear else 1), towards)
+        self.camera.lengths.frame(now, address, raw)
+      vehicles = [(guess - 2.1, lat, "corner")]
+      if kind and i == 0:
+        self.camera.kinds.update(vehicles, now)
+        self.camera.kinds.targets[0].told = kind
+      self.camera.scooters(vehicles, now)
+      out.append(self.camera.kinds.now()[0])
+      off.append(vehicles[0][0] + self.camera.shifts.get(0, 0.0) - (middle - length / 2))
+    return out, off
+
+  def test_the_length_of_what_goes_by(self):
+    for vx, towards in ((-10.0, True), (3.0, False), (-4.0, False)):
+      for length, kind in ((1.9, "scooter"), (4.4, "car"), (7.0, "car")):
+        out, _ = self.pass_by(length, vx, towards)
+        self.assertEqual((out[0], out[-1]), (None, kind), (vx, length))
+    self.assertEqual(set(self.pass_by(1.9, 3.0, False, lat=0.5)[0]), {None})  # in our own lane nobody goes by
+
+  def test_a_scooter_is_drawn_where_it_is(self):
+    for vx, towards in ((-10.0, True), (3.0, False)):
+      off = self.pass_by(1.9, vx, towards, kind="scooter")[1]
+      self.assertLess(max(map(abs, off)), 1.3, vx)
+      self.assertLess(abs(off[-1]), 0.3)
+      plain = self.pass_by(1.9, vx, towards, kind="car")[1]  # nothing is moved for a car
+      self.assertGreater(max(plain) - min(plain), 2.2)
+
+  def test_the_least_sure_is_the_length(self):
+    self.camera.kinds.update([(-10.0, 3.0)], 10.0)
+    self.camera.kinds.pass_by(["scooter"])
+    self.assertEqual(self.camera.kinds.now(), ["scooter"])
+    self.camera.kinds.targets[0].told = "car"
+    self.assertEqual(self.camera.kinds.now(), ["car"])
+
   def test_other_messages_are_dropped_unread(self):
     self.camera.message(b"\x00" * 64)
     self.assertEqual(self.camera.seen, [None, None])

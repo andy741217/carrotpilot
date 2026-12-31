@@ -7,15 +7,21 @@ and the pictures of the C4: the lines agree up to about 40 m in town and 60 m at
 By day (one minute in town, 2026-12-26 15:28) the lines are just as good, but 0x2BA is empty: it is made for the headlights. vehicle_types.py is for that.
 The object list has no such gap by day. Six drives of an EV6 up to 45 km/h (2026-12-31): 14 of 17 scooters are about 0.6 m wide by the angles of 0x2BA, 15
 of 17 cars about 1.6 m. The other five do not fit, mostly another vehicle at that angle. Its distance is off by up to 4 m. Kind 1 is not used, it may be a truck.
+
+Also reads the object lists of the corner radars (0x241-0x24F, 0x279-0x287), see Lengths.
 Never checked: a lane change, trucks and buses: no drive had one, so LARGE in vehicle_types.py is only their usual width.
 """
 import math
+from collections import deque
+from statistics import median
 
 from openpilot.system.mapweb.vehicle_types import Kinds
 
 LINES, VEHICLES = 0x1B5, 0x2BA
 OBJECTS = range(0x180, 0x185)  # A-CAN: 1 with the ESCC, 0 without. The E-CAN has another 0x180, with 8 bytes
 NEXT = [a.to_bytes(4, "little") for a in OBJECTS[1:]]
+AROUND = (*range(0x241, 0x250), *range(0x279, 0x288))  # A-CAN too, 24 bytes, 20 times a second
+AROUND_RAW = [a.to_bytes(4, "little") for a in AROUND]
 BUSES = (0, 1)       # E-CAN, 1 only without the ESCC. Neither LINES nor VEHICLES is on the A-CAN
 KINDS = {2: "car", 3: "scooter"}
 ONE_IN = 4           # the list comes 33 times a second, this is enough
@@ -66,6 +72,87 @@ def read_objects(raw):
   return out
 
 
+class Lengths:
+  """How long a vehicle is, once it has gone by, and where a scooter really is.
+
+  The corner radars give the middle of a vehicle, and which side of it they see. They see one end and take 2.2 m from there to the middle, for every
+  vehicle. When it goes by they see the other end, and the middle of one that is not 4.4 m long moves: a scooter's by 2 to 3 m against its speed.
+  Checked with what the car's own camera calls them, in four drives of an EV6 (2026-12-31): 20 cars 4.4 m in the middle, 17 scooters 1.7 m, and 31 of
+  the 37 on the right side of SHORT. All 37 came towards us. Only one that goes our way was seen: a scooter that overtook us, 1.0 and 1.4 m by the two lists.
+  """
+  SHORT = 3.2              # m, below it is a scooter
+  HALF, OFFSET = 2.2, 2.1  # m from the end that they see to the middle, and from the middle to where the map wants the vehicle
+  SCOOTER = 1.9            # m
+  NEAR = 45.0              # m
+  GAP, JUMP = 0.35, 4.0    # s and m between two reports, more is another one
+  DONE = 0.8, 1.2          # s after it, the middle has arrived where the other end puts it
+  WHERE = -20.0, 8.0       # m, where the ends change
+  ASIDE = 1.2              # m, one in our own lane does not go by
+  SLOWEST = 2.5            # m/s over ground
+  SMOOTH = 0.35            # s
+
+  def __init__(self):
+    self.tracks = {}  # (list, number) -> [time, x, left, vx, end that is seen, drift, last reports (time, drift, end), (time, drift) of the change, length]
+    self.shifts = {}  # number of the vehicle on the map -> [m, time]
+
+  def frame(self, t, address, raw):
+    number, x, vx = bits(raw, 24, 6), bits(raw, 64, 12, True) * 0.1, bits(raw, 87, 11, True) * 0.1
+    if not number or abs(x) > self.NEAR:  # 204.7: empty
+      return
+    key, left, side = (address >= 0x279, number), bits(raw, 76, 11, True) * 0.1 + 0.3, bits(raw, 49, 4)
+    angle = abs(bits(raw, 138, 9, True))  # 0: goes our way
+    towards = angle > 90
+    # +1: the end that is seen is the one further ahead, -1: the nearer to our back. 0: its side
+    end = 0 if side in (0, 4, 8) or 40 < angle < 140 else 1 if (side in (1, 2, 3)) != towards else -1
+    k = self.tracks.get(key)
+    if k is None or not 0 < t - k[0] < self.GAP or abs(x - k[1]) > self.JUMP:
+      self.tracks = {n: o for n, o in self.tracks.items() if 0 <= t - o[0] < self.GAP}
+      self.tracks[key] = [t, x, left, vx, end, 0.0, deque([(t, 0.0, end)], maxlen=40), None, None]
+      return
+    k[5] += x - k[1] - (vx + k[3]) / 2 * (t - k[0])
+    k[:4] = t, x, left, vx
+    if end and end != k[4]:
+      before = [d for at, d, e in k[6] if e == k[4] and t - at < 2.5]
+      k[7] = (t, median(before[-4:]), end) if k[4] and len(before) >= 4 and self.WHERE[0] < x < self.WHERE[1] and abs(left) > self.ASIDE else None
+    if end:
+      k[4] = end
+    k[6].append((t, k[5], end))
+    if k[7] and t - k[7][0] > self.DONE[1]:
+      after = [d for at, d, _ in k[6] if at - k[7][0] > self.DONE[0]]
+      if len(after) >= 4 and bits(raw, 128, 10) * 0.1 > self.SLOWEST:
+        k[8] = 2 * self.HALF + k[7][2] * (median(after) - k[7][1])
+      k[7] = None
+
+  def nearest(self, vehicles, now) -> list:
+    """The report for each vehicle of the map, or None"""
+    out = []
+    for d, lat, *_ in vehicles:
+      near = [(abs(d - k[1] + self.OFFSET) + abs(lat - k[2]), key) for key, k in self.tracks.items()
+              if -0.1 < now - k[0] < 0.2 and abs(d - k[1] + self.OFFSET) < 2.5 and abs(lat - k[2]) < 1.0]
+      # both lists have it: the one that knows its length
+      out.append(self.tracks[min(near, key=lambda n: (self.tracks[n[1]][8] is None, n[0]))[1]] if near else None)
+    return out
+
+  def kinds(self, found) -> list:
+    return [None if k is None or k[8] is None else "scooter" if k[8] < self.SHORT else "car" for k in found]
+
+  def places(self, vehicles, found, targets, now) -> dict:
+    """{place in the list: m that a scooter is further ahead than its report}. Only for reports of the corner radars. The radars move the middle in
+    about half a second, so does this"""
+    out, shifts = {}, {}
+    for i, (vehicle, k, target) in enumerate(zip(vehicles, found, targets, strict=True)):
+      if k is None or target.kind != "scooter" or vehicle[2:3] == ("front",):
+        continue
+      half = self.SCOOTER / 2
+      want = self.OFFSET - half + (self.HALF - half) * k[4]
+      shift, at = self.shifts.get(target.number, (want, now))
+      shift += (want - shift) * min(max(now - at, 0.0) / self.SMOOTH, 1.0)
+      shifts[target.number] = shift, now
+      out[i] = shift
+    self.shifts = shifts
+    return out
+
+
 class StockCamera:
   def __init__(self, camera_to_bumper):
     self.camera_to_bumper = camera_to_bumper
@@ -74,11 +161,12 @@ class StockCamera:
     self.boxes, self.boxes_at, self.used = [], -1e9, -1e9
     self.kinds = Kinds()       # what is known of each vehicle, also from the picture of the C4
     self.objects, self.news, self.skipped = {}, False, 0  # number -> (time, forward, left, kind)
+    self.lengths, self.shifts = Lengths(), {}  # the latter: as Lengths.places() returns
     self.large = []            # as scooters() returns, for trucks and buses
 
   def message(self, raw):
     """One serialized `can` event, dropped at once when no address is in it"""
-    if not any(a.to_bytes(4, "little") in raw for a in (LINES, VEHICLES)):
+    if not any(a.to_bytes(4, "little") in raw for a in (LINES, VEHICLES)) and not any(a in raw for a in AROUND_RAW):
       if not any(a in raw for a in NEXT):
         return
       self.skipped = (self.skipped + 1) % ONE_IN
@@ -89,6 +177,10 @@ class StockCamera:
     for frame in event.can:
       if (frame.address in (LINES, VEHICLES) or frame.address in OBJECTS) and frame.src in BUSES and len(frame.dat) == 32:
         self.frame(event.logMonoTime / 1e9, frame.address, bytes(frame.dat))
+      elif frame.address in AROUND and frame.src in BUSES and len(frame.dat) == 24:
+        data = bytes(frame.dat)
+        if not data[2] & 1:  # the counter: every other report is enough
+          self.lengths.frame(event.logMonoTime / 1e9, frame.address, int.from_bytes(data, "little"))
 
   def frame(self, t, address, data):
     raw = int.from_bytes(data, "little")
@@ -169,6 +261,9 @@ class StockCamera:
     if self.boxes_at != self.used and abs(now - self.boxes_at) < 0.15:
       self.kinds.measure(self.widths(vehicles))
     self.used = self.boxes_at
+    found = self.lengths.nearest(vehicles, now)
+    self.kinds.pass_by(self.lengths.kinds(found))
+    self.shifts = self.lengths.places(vehicles, found, self.kinds.last(), now)
     kinds = self.kinds.now()
     self.large = [i for i, kind in enumerate(kinds) if kind == "large"]
     return [i for i, kind in enumerate(kinds) if kind == "scooter"]

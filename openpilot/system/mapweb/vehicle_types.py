@@ -88,11 +88,12 @@ class Target:
     self.d, self.lat, self.speed, self.t, self.lead = d, lat, 0.0, t, False
     self.scores, self.picture = {}, None
     self.widths, self.measured = deque(maxlen=REMEMBERED), None
+    self.passed = None  # by its length when it went by, see Lengths in stock_camera.py
     self.told, self.heard = None, deque(maxlen=TOLD)  # by the object list of the car's own camera, and what that said last
 
   @property
   def kind(self):
-    return self.picture or self.told or self.measured
+    return self.picture or self.told or self.measured or self.passed
 
   def measure(self, width):
     """The kind stays until enough measurements say something else"""
@@ -178,9 +179,19 @@ class Kinds:
       if width is not None:
         x.measure(width)
 
+  def last(self):
+    """The vehicles of the last update"""
+    return [x for _, _, x in self.history[-1][1]] if self.history else []
+
+  def pass_by(self, kinds):
+    """The kinds by the length of those that went by, None when it is not known. The least sure of all: 31 of 37 were right"""
+    for x, kind in zip(self.last(), kinds, strict=True):
+      if kind is not None:
+        x.passed = kind
+
   def tell(self, kinds):
     """What the car's own camera calls the vehicles of the last update, None when it does not say. Ahead only, but the vehicle keeps it: a scooter
-    that we pass is still one behind us, where the corner radars follow it. They cannot tell what it is"""
+    that we pass is still one behind us, where the corner radars follow it. They cannot tell what it is before it has gone by"""
     for (_, _, x), kind in zip(self.history[-1][1], kinds, strict=True):
       if kind is not None:
         x.heard.append(kind)

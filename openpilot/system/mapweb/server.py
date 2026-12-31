@@ -392,6 +392,8 @@ class Snapshot:
       try:
         self.recognise(self.camera.kinds, now)
         out["camera"] = {"lines": self.camera.lines(now, cs.vEgo), "scooters": self.camera.scooters(vehicles, now), "large": self.camera.large}
+        for i, shift in self.camera.shifts.items():
+          out["vehicles"][i][0] = round(vehicles[i].d + shift, 1)
       except Exception as e:
         if not self.camera_failed:
           self.log(f"mapweb camera: {e!r}")
