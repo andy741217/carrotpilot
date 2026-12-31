@@ -44,7 +44,7 @@ html:not(.more) #deck>:is(#top,#split,#dark,#style){display:none}
 #deck .on{background:var(--ink);color:var(--bg);font-weight:600}
 #sig{width:25rem;flex:0 1 auto}#sig button{padding:0}#sig .arrow{width:4.6rem;flex:none}#sig svg{width:2rem;height:2rem;display:block;margin:auto;fill:var(--dim)}#sig .on{box-shadow:inset 0 0 0 2px var(--good)}#sig .lit svg{fill:var(--good)}
 #auto2{flex:1;overflow:hidden;text-align:center}#auto2 b,#auto2 small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.35}#auto2 b{font-weight:600}#auto2 small{font-size:.8rem;color:var(--dim);box-shadow:none!important}#auto2 small.on{color:var(--good)}
-#go{position:fixed;right:calc(1rem + env(safe-area-inset-right));bottom:calc(1.3rem + env(safe-area-inset-bottom));background:var(--card);font-weight:600;border-radius:1rem;padding:0 1.4rem;z-index:2;font-variant-numeric:tabular-nums}#go.new{background:#2f7bf6;color:#fff}
+#go{position:fixed;right:calc(1rem + env(safe-area-inset-right));bottom:calc(1.3rem + env(safe-area-inset-bottom));background:var(--card);font-weight:600;border-radius:1rem;padding:0 1.4rem;z-index:2;font-variant-numeric:tabular-nums}#deck #seek{font-weight:600;color:#2f7bf6}#deck #seek.on{background:#e5302a;color:#fff;border-radius:1rem}#go.new{background:#2f7bf6;color:#fff}
 #trip{position:fixed;right:calc(1rem + env(safe-area-inset-right));bottom:calc(5.2rem + env(safe-area-inset-bottom));width:min(24rem,calc(100vw - 2rem));background:var(--card);border-radius:1rem;padding:1rem;z-index:3;box-shadow:0 2px 12px #0004}
 #trip b,#trip span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#trip span{color:var(--dim)}
 #seg{display:flex;border:1px solid #8886;border-radius:.75rem;overflow:hidden;margin:.8rem 0}#seg button{flex:1 1 auto;padding:0 .4rem;border-radius:0}#seg .on{background:#2f7bf6;color:#fff;font-weight:600}
@@ -80,7 +80,7 @@ html:not(.split) #park{top:calc(1.1rem + env(safe-area-inset-top))}#park.stop{bo
 <div id="cover">連線中…</div><div id="alert" hidden></div>
 
 
-<div id="bar"><div id="sig" hidden><button class="arrow" data-side="left" aria-label="左方向燈"><svg viewBox="0 0 24 24"><path d="M11 3 2 12l9 9v-5h11V8H11z"/></svg></button><button id="auto2"><b></b><small></small></button><button class="arrow" data-side="right" aria-label="右方向燈"><svg viewBox="0 0 24 24"><path d="M13 3l9 9-9 9v-5H2V8h11z"/></svg></button></div><div id="deck"><button id="top">俯視</button><button id="split" hidden>地圖</button><button id="gear">選單</button><button id="dark">夜間</button><button id="style">車款</button><button id="full" aria-label="全螢幕"><svg viewBox="0 0 24 24"><path d="M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15"/></svg></button></div></div>
+<div id="bar"><div id="sig" hidden><button class="arrow" data-side="left" aria-label="左方向燈"><svg viewBox="0 0 24 24"><path d="M11 3 2 12l9 9v-5h11V8H11z"/></svg></button><button id="auto2"><b></b><small></small></button><button class="arrow" data-side="right" aria-label="右方向燈"><svg viewBox="0 0 24 24"><path d="M13 3l9 9-9 9v-5H2V8h11z"/></svg></button></div><div id="deck"><button id="seek" hidden></button><button id="top">俯視</button><button id="split" hidden>地圖</button><button id="gear">選單</button><button id="dark">夜間</button><button id="style">車款</button><button id="full" aria-label="全螢幕"><svg viewBox="0 0 24 24"><path d="M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15"/></svg></button></div></div>
 <a id="diag" hidden>行程診斷</a>
 <button id="go" hidden></button><div id="trip" hidden><b></b><span></span><div id="seg"><button>只顯示</button><button>減速</button><button>減速＋轉彎</button></div><button id="stop">結束導航</button></div>
 <div id="planner" hidden></div>
@@ -470,7 +470,7 @@ function accept(m){
   $("notes").replaceChildren(...m.notes.map(n=>Object.assign(document.createElement("div"),{textContent:NOTES[n]||n})));
   showModes(m);$("where").firstChild.textContent=m.road||"";
   const a=$("alert");a.hidden=!m.alert;if(m.alert)a.replaceChildren(m.alert[0],Object.assign(document.createElement("small"),{textContent:m.alert[1]}));
-  tour(m);guide(m);showSignals(m);showNear(m.live&&!m.park&&m.near);showPark(m.park,m.near);
+  tour(m);guide(m);showSignals(m);showNear(m.live&&!m.park&&m.near);showPark(m.park,m.near);showSeek(m);
 }
 // The car's six ultrasonic zones while something is near: front left, middle, right, rear left, middle, right. Three bands each, more of
 // them the nearer the obstacle, from the outside in. There are no centimetres on the CAN
@@ -501,11 +501,11 @@ function showPark(p,z){
   const zones=z.map((v,i)=>v||(i<3)!==!!back?[1,2,3].map(level=>arc(i,level)).join(""):"").join("");
   const body=`<rect class="body" x="${-half}" y="${-front}" width="${2*half}" height="${front-rear}" rx=".5"/><path class="glass" d="M-.68-2.35Q0-2.75.68-2.35L.6-1.75H-.6ZM-.6.35H.6L.66.72Q0 .9-.66.72Z"/>`;
   const turned=a=>abs(a)<5?"正":(a>0?"左 ":"右 ")+abs(a)+"°";let words=`<b>${auto?"自動停車":"倒車"}</b><span>方向盤 ${turned(p.wheel)}</span>`;
-  if(auto)words+=`<hr><b>${{search:"找車位中",found:"找到車位",ask:"準備中",on:auto.says?"停著等你":auto.stop?auto.wheel!==undefined&&abs(auto.wheel-p.wheel)>30?"停著打方向盤":"停下，準備換方向":auto.gear==="R"?"往後走":auto.gear==="D"?"往前走":"進行中",end:"結束中"}[auto.state]}</b>${auto.wheel===undefined?"":`<span>要打 ${turned(auto.wheel)}</span>`}${auto.says?`<b class="t1">${{stop:"請停車",press:"按住停車鈕",brake:"放開煞車"}[auto.says]}</b>`:""}`;
+  if(auto)words+=`<hr><b>${{creep:auto.stop?{here:"停好了",button:"已停下",blocked:"前面太近，停下",lost:"手機斷線，停下",far:"沒找到，停下"}[auto.why]||"停下":"慢慢找車位",search:"找車位中",found:"找到車位",ask:"準備中",on:auto.says?"停著等你":auto.stop?auto.wheel!==undefined&&abs(auto.wheel-p.wheel)>30?"停著打方向盤":"停下，準備換方向":auto.gear==="R"?"往後走":auto.gear==="D"?"往前走":"進行中",end:"結束中"}[auto.state]}</b>${auto.wheel===undefined?"":`<span>要打 ${turned(auto.wheel)}</span>`}${auto.says?`<b class="t1">${{stop:"請停車",press:"按住停車鈕",brake:"放開煞車"}[auto.says]}</b>`:""}`;
   if(row){
     const side=row.side>0?"左":"右",q=row.free[row.best];
-    if(q&&!auto.says)words+=`<hr><b class="ok">${side}邊有空位</b><span>寬 ${(q[1]-q[0]).toFixed(1)} 公尺</span><b class="t1">${row.go>.4?"前進 "+row.go.toFixed(1)+" m":row.go<-1?"過頭 "+(-row.go).toFixed(1)+" m":"停在這裡"}</b>`;
-    else if(!q)words+=`<span>${row.free.length?side+"邊的空位太窄":"旁邊還沒有空位"}</span>`;
+    if(q&&!auto.says&&!auto.why)words+=`<hr><b class="ok">${side}邊有空位</b><span>寬 ${(q[1]-q[0]).toFixed(1)} 公尺</span><b class="t1">${row.go>.4?"前進 "+row.go.toFixed(1)+" m":row.go<-1?"過頭 "+(-row.go).toFixed(1)+" m":"停在這裡"}</b>`;
+    if(auto.why==="here")words+=`<b class="t1">踩煞車，按停車鈕</b>`;else if(!q)words+=`<span>${row.free.length?side+"邊的空位太窄":"旁邊還沒有空位"}</span>`;
   }
   if(top)words+=`<hr><b class="t${top}">${z.map((v,i)=>v===top?ZONE[i]:"").filter(Boolean).slice(0,2).join("、")}</b><b class="t${top}">${top===3?30:top===2?60:120} 公分內</b>`;
   box.className=top===3?"stop":"";
@@ -520,6 +520,20 @@ function showPark(p,z){
   }
   box.innerHTML=`<svg viewBox="-2.6 ${back?-5:-6.9} 5.2 8.8">${zones}${swing}${way}${body}</svg><div>${words}</div>`;
 }
+// One press and the car, with openpilot engaged, creeps ahead to a free space and stops there. Another press stops it. The phone says once a second that
+// it is there: without it the car stops too
+let seek=null;
+function showSeek(m){
+  const b=$("seek"),on=m.park?.auto?.state==="creep"&&!m.park.auto.stop;b.hidden=!(m.live&&token&&$("planner").hidden&&m.engaged&&(on||m.speed<20&&!(m.park&&m.park.reverse)));
+  b.className=on?"on":"";b.textContent=on?"停下":"找車位";
+  if(seek&&!on&&performance.now()-seek.since>2500){clearInterval(seek.timer);seek=null}
+}
+$("seek").onclick=async()=>{
+  const on=$("seek").className==="on";if(seek){clearInterval(seek.timer);seek=null}
+  try{const{id}=await post("/seek",{on:!on});if(on||!id)return;
+    const mine=seek={since:performance.now(),timer:0};mine.timer=setInterval(()=>post("/seek",{repeat:id}).catch(()=>{}),800);
+  }catch(e){}
+};
 // The ADAS unit's own LFA and HDA, only with the HDA test firmware in the red panda. The icons in the car's cluster are ours, not its
 function drvRows(d){
   const times=n=>n>14?"15 次以上":n+" 次";

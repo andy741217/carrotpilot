@@ -362,6 +362,46 @@ class AutoPark:
     return out
 
 
+class ParkButton:
+  """The button on the phone that lets the car creep ahead to a parking space, see controls/lib/park_search.py. What it sends is only a wish: the
+  planner decides, and stops the car when this falls silent"""
+  HEARD = 2.5  # s, the page says once a second that it is still there
+  FAST = 25 / 3.6
+  FAR = 75.0  # m
+
+  def __init__(self):
+    self.id, self.heard, self.on = 0, -math.inf, False
+    self.why = None  # it stopped
+
+  def press(self, data) -> dict:
+    now = time.monotonic()
+    if "repeat" in data:
+      if self.on and data["repeat"] == self.id:
+        self.heard = now
+        return {"id": self.id}
+      return {"id": 0}
+    if not isinstance(data["on"], bool):
+      raise ValueError("on")
+    if data["on"]:
+      self.id = max(self.id + 1, int(now * 10) & 0x7FFFFFFF)  # also another one after a restart of this server
+      self.heard, self.why, self.on = now, None, True
+      return {"id": self.id}
+    if self.on:
+      self.why = self.why or "button"
+    return {"id": 0}
+
+  def update(self, now, cs, engaged, go, blocked, way=0.0) -> dict | None:
+    """What to show, None when it is off. After a stop it stays until the driver takes over"""
+    if self.on and (cs is None or not engaged or cs.gasPressed or self.why is None and cs.vEgo > self.FAST):
+      self.on = False
+    if not self.on:
+      return None
+    if self.why is None:
+      here = go is not None and go < (0.15 if cs.vEgo > 0.05 else 0.7)  # the planner starts to stop a little before it
+      self.why = "blocked" if blocked else "lost" if now - self.heard > self.HEARD else "here" if here else "far" if way > self.FAR else None
+    return {"id": self.id, "stop": self.why, "go": None if go is None else round(go, 1)}
+
+
 class Snapshot:
   """Turns the latest messages into what the page draws."""
   def __init__(self, map_root, camera_to_bumper, metric, log=lambda message: None):
@@ -373,6 +413,8 @@ class Snapshot:
     self.auto_park = AutoPark()
     self.spaces = SpacesFeed()
     self.space_t, self.space = -math.inf, None
+    self.park_button, self.park_order, self.park_press = ParkButton(), None, 0
+    self.park_way = 0.0
     self.recogniser = None  # what the picture of the C4 shows, see vehicle_types.py
     self.loader = tiles.RoadLoader(Path(map_root) / "offline", log)
     self.own = OwnRoad(tiles.LANE, scene.GPS_TO_BUMPER)
@@ -392,17 +434,19 @@ class Snapshot:
     self.route_json = b""
     self.last = 0.0
 
-  def park(self, cs, now) -> dict | None:
+  def park(self, cs, now, search=None) -> dict | None:
     """The small picture in reverse and while the car parks by itself, with the way that it goes with the wheel as it is"""
     auto, car = self.auto_park.show(now), self.auto_park.car(now)
+    if search is not None and (auto is None or auto["state"] == "search"):  # ours, with the car's own search running along or not
+      auto = {"state": "creep", "gear": None, "stop": int(search["stop"] is not None)} | ({"why": search["stop"]} if search["stop"] else {})
     if car is None and cs is not None:
       car = str(getattr(cs, "gearShifter", "")) == "reverse", cs.steeringAngleDeg
     if car is None or not (car[0] or auto is not None):
       return None
     reverse, wheel = car
-    if auto is not None and auto["state"] in ("search", "found"):  # the free spaces that the radars see
+    if auto is not None and auto["state"] in ("search", "found", "creep"):  # the free spaces that the radars see
       if now - self.space_t > 0.4:
-        self.space_t, self.space = now, self.spaces.spaces.show()
+        self.space_t, self.space = now, self.spaces.spaces.show(search and search["go"])
       if self.space is not None:
         auto["row"] = self.space
     bend = math.tan(WHEELBASE * STEER_TO_CURVE * wheel) / WHEELBASE
@@ -483,7 +527,17 @@ class Snapshot:
     near = self.ultrasonic.show(now)
     if near is not None:
       out["near"] = near
-    park = self.park(cs, now)
+    state = fresh("selfdriveState")
+    engaged = state is not None and state.enabled
+    if self.park_button.id != self.park_press:
+      self.park_press, self.spaces.spaces.mark, self.park_way = self.park_button.id, None, self.spaces.spaces.way
+    go = self.spaces.spaces.ahead() if self.park_button.on else None
+    search = self.park_button.update(now, cs, engaged, go, near is not None and max(near[:3]) >= 2,
+                                     self.spaces.spaces.way - self.park_way)
+    if search is None:
+      self.spaces.spaces.mark = None
+    self.park_order = search and {"session": search["id"], "stop": search["stop"] is not None, "hasMark": go is not None, "mark": go or 0.0}
+    park = self.park(cs, now, search)
     if park is not None:
       out["park"] = park
     if cs is None:  # also with openpilot switched off, as for a parking by the car itself: the small picture is all that there is then
@@ -854,6 +908,7 @@ class Trip:
     self.params = params
     self.places = Places()
     self.signal = PhoneSignal(params)
+    self.park_button = None
     self.quick = Quick(params)
     self.router = offline_route.OfflineRouter()
 
@@ -892,6 +947,8 @@ class Trip:
       self.params.remove("NavDestination")
     elif path == "/signal":
       return self.signal.press(data)
+    elif path == "/seek" and self.park_button is not None:
+      return self.park_button.press(data)
     elif path == "/autosignal":
       if not isinstance(data["on"], bool):
         raise ValueError("on")
@@ -1159,6 +1216,8 @@ def main():
     snapshot.lane_log = LaneLog(log=cloudlog.warning)
 
     snapshot.recogniser = recogniser
+    snapshot.park_button = park_button
+    pm = messaging.PubMaster(["parkSearch"])
     camera, can = StockCamera(1.52), []
 
     def look():
@@ -1186,12 +1245,18 @@ def main():
       except Exception as e:  # the map goes on without it
         cloudlog.warning(f"mapweb camera: {e!r}")
         snapshot.camera = None
-      return snapshot.update(sm, time.monotonic()), (snapshot.roads_id, snapshot.roads_json), snapshot.geo_json, (snapshot.route_id, snapshot.route_json)
+      state = snapshot.update(sm, time.monotonic())
+      if snapshot.park_order:
+        order = messaging.new_message("parkSearch", valid=True)
+        order.parkSearch = snapshot.park_order
+        pm.send("parkSearch", order)
+      return state, (snapshot.roads_id, snapshot.roads_json), snapshot.geo_json, (snapshot.route_id, snapshot.route_json)
     return source
 
   feed = Feed(make_source, cloudlog.warning)
   params = Params()
   trip = Trip(params)
+  trip.park_button = park_button = ParkButton()
   recogniser = Recogniser(lambda: feed.watching > 0, lambda: not params.get_bool("IsOffroad"), lambda: not params.get_bool("NetworkMetered"),
                           cloudlog.warning)
   while True:

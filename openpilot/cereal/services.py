@@ -107,6 +107,7 @@ _services: dict[str, tuple] = {
   "livestreamWideRoadEncodeData": (False, 20., None, QueueSize.MEDIUM),
   "livestreamNarrowRoadEncodeData": (False, 20., None, QueueSize.MEDIUM),
   "livestreamCabinEncodeData": (False, 20., None, QueueSize.MEDIUM),
+  "parkSearch": (True, 0.),  # mapweb: creep ahead to a parking space
   "customReservedRawData0": (True, 0.),
   "customReservedRawData1": (True, 0.),  # card: our own turn signal
   "customReservedRawData2": (True, 0.),  # card: who uses the turn signals, for the phone page

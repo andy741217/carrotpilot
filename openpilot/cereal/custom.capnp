@@ -510,7 +510,11 @@ struct NavModelInput @0xc2243c65e0340384 {
   roadsOnly @5 :Bool;  # off the route: only the roads around the car
 }
 
-struct CustomReserved12 @0x9ccdc8676701b412 {
+struct ParkSearch @0x9ccdc8676701b412 {
+  session @0 :UInt32;  # one press of the button on the phone
+  hasMark @1 :Bool;
+  mark @2 :Float32;  # m, how far to go to the place to stop
+  stop @3 :Bool;  # stop here and stay
 }
 
 struct CustomReserved13 @0xcd96dafb67a082d0 {

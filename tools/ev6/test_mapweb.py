@@ -286,6 +286,21 @@ class TestSpaces(unittest.TestCase):
       self.assertAlmostEqual(hi, 11.3 - 12, delta=0.35)
       self.assertAlmostEqual(shown["go"], 9.9 - 12 + 3.5, delta=0.3)
 
+  def test_mark_for_the_creeping_search(self):
+    cars = [(4.0, 6.0), (6.5, 8.5), (11.3, 13.3), (13.8, 15.8), (16.3, 18.3)]
+    for side in (1, -1):
+      found = self.drive(cars, side, way=9.0)
+      go = found.ahead()
+      self.assertAlmostEqual(go, 9.9 - 9.0 + 3.5, delta=0.35)
+      found.scans.clear()  # the picture is gone: it stays for two metres, by the wheels
+      for _ in range(20):
+        found.move(found.t + 0.05, 1.0, 0.0)
+      self.assertAlmostEqual(found.ahead(), go - 1.0, delta=0.01)
+      for _ in range(30):
+        found.move(found.t + 0.05, 1.0, 0.0)
+      self.assertIsNone(found.ahead())
+    self.assertIsNone(self.drive(cars, way=13.4).ahead())  # behind us already
+
   def test_nothing_in_a_full_row_or_without_one(self):
     full = [(4.0 + 2.5 * i, 6.0 + 2.5 * i) for i in range(8)]
     self.assertEqual(self.drive(full).show()["free"], [])
@@ -297,6 +312,41 @@ class TestSpaces(unittest.TestCase):
       found = self.drive(cars)
       found.move(found.t + t, speed, 0.0)
       self.assertIsNone(found.show())
+
+
+class TestParkButton(unittest.TestCase):
+  def setUp(self):
+    self.button = server.ParkButton()
+    self.id = self.button.press({"on": True})["id"]
+    self.now = time.monotonic()
+
+  def step(self, v=1.0, engaged=True, gas=False, go=None, blocked=False, later=0.0, way=0.0):
+    return self.button.update(self.now + later, Obj(vEgo=v, gasPressed=gas), engaged, go, blocked, way)
+
+  def test_what_stops_it_and_that_it_stays(self):
+    for case, why in (({"go": 0.1}, "here"), ({"go": 0.5, "v": 0.0}, "here"), ({"blocked": True}, "blocked"), ({"later": 3.0}, "lost"), ({"way": 80.0}, "far")):
+      self.setUp()
+      self.assertEqual(self.step(go=3.0), {"id": self.id, "stop": None, "go": 3.0})
+      self.assertEqual(self.step(**case)["stop"], why)
+      self.assertEqual(self.step()["stop"], why)
+      self.assertIsNone(self.step(gas=True))
+      self.assertIsNone(self.step())
+
+  def test_only_while_engaged_and_slow(self):
+    for case in ({"engaged": False}, {"gas": True}, {"v": 8.0}):
+      self.setUp()
+      self.assertIsNone(self.step(**case))
+    self.assertIsNone(self.button.update(self.now, None, True, None, False))
+
+  def test_presses(self):
+    self.assertEqual(self.button.press({"repeat": self.id})["id"], self.id)
+    self.assertEqual(self.button.press({"repeat": self.id - 1})["id"], 0)
+    self.button.press({"on": False})
+    self.assertEqual(self.step()["stop"], "button")
+    self.assertGreater(self.button.press({"on": True})["id"], self.id)
+    self.assertIsNone(self.step()["stop"])
+    with self.assertRaises(ValueError):
+      self.button.press({"on": 1})
 
 
 def packed(*fields):

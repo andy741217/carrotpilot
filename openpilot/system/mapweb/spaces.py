@@ -34,6 +34,7 @@ class Spaces:
     self.t = None
     self.scans = deque()  # (way, side 1 left -1 right, radar x, radar y, points as an array of x and y)
     self.parts = {1: {}, -1: {}}
+    self.mark, self.mark_seen = None, 0.0  # the way at which to stop
 
   def move(self, t, speed, angle):
     """speed in m/s, negative in reverse, and the steering wheel in degrees, positive to the left"""
@@ -45,6 +46,7 @@ class Spaces:
       self.way += abs(step)
     elif self.t is not None:
       self.scans.clear()  # nobody knows where we are now
+      self.mark = None
     self.t = t
     if abs(speed) > MAX_SPEED:
       self.scans.clear()
@@ -112,7 +114,28 @@ class Spaces:
         start = i + 1
     return face, taken, spaces
 
-  def show(self) -> dict | None:
+  def ahead(self) -> float | None:
+    """How far to go to the first place to stop for a space on either side that is not behind us yet. A place that was seen stays for a while, also
+    when the picture flickers"""
+    seen = []
+    for side in (1, -1):
+      row = self.find(side)
+      if row is not None:
+        seen += [(q[0] + q[1]) / 2 + PAST for q in row[2] if q[1] - q[0] >= FITS]
+    if self.mark is not None:
+      go = self.mark - self.way
+      again = [q for q in seen if abs(q - go) < 1.0]
+      if again:
+        self.mark, self.mark_seen = self.way + min(again, key=lambda q: abs(q - go)), self.way
+      elif self.way - self.mark_seen > 2.0:
+        self.mark = None
+    if self.mark is None:
+      seen = [q for q in seen if q > 0.8]  # not the one where we stand, after another press of the button
+      if seen:
+        self.mark, self.mark_seen = self.way + min(seen), self.way
+    return None if self.mark is None else self.mark - self.way
+
+  def show(self, target=None) -> dict | None:
     """The side with the space that is closest to being right for a parking backwards: taken and free as [from, to], and how far to go still"""
     best = None
     for side in (1, -1):
@@ -126,9 +149,9 @@ class Spaces:
       fit = [q for q in spaces if q[1] - q[0] >= FITS]
       rank = math.inf
       if fit:
-        space = min(fit, key=lambda q: abs((q[0] + q[1]) / 2 + PAST))
+        space = min(fit, key=lambda q: abs((q[0] + q[1]) / 2 + PAST - (target or 0.0)))
         out |= {"best": spaces.index(space), "go": round((space[0] + space[1]) / 2 + PAST, 1)}
-        rank = abs(out["go"])
+        rank = abs(out["go"] - (target or 0.0))
       if best is None or rank < best[0]:
         best = rank, out
     return best[1] if best else None
