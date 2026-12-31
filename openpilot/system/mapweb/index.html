@@ -24,7 +24,7 @@ html,body{margin:0;height:100%;background:#0e1115;overflow:hidden;color:#fff;fon
 #steer{margin-top:8px;font-size:14px;line-height:1.45;font-variant-numeric:tabular-nums;white-space:nowrap}
 #steer div{display:flex;gap:8px}#steer span{color:#96a0aa;width:44px}#steer b{font-weight:600}#steer .servo b{color:#46d670}
 #drv{margin-top:6px;padding-top:6px;border-top:1px solid #3a424c;font-size:14px;line-height:1.45;white-space:nowrap}
-#drv div{display:flex;gap:8px}#drv span{color:#96a0aa;width:44px}#drv b{font-weight:600}#drv .on b{color:#46d670}
+#drv div{display:flex;gap:8px}#drv span{color:#96a0aa;width:44px}#drv b{font-weight:600}#drv .on b{color:#46d670}#drv .warn b{color:#ffb020}
 #notes{position:fixed;right:calc(16px + env(safe-area-inset-right));top:calc(14px + env(safe-area-inset-top));text-align:right;color:#ffb83c;font-size:15px;line-height:1.5}
 #full{position:fixed;right:calc(14px + env(safe-area-inset-right));bottom:calc(14px + env(safe-area-inset-bottom));min-width:44px;height:44px;border:1px solid #3a424c;border-radius:10px;background:#0a0d11c8;color:#c8d0d8;font-size:15px;padding:0 12px}
 .mapbox #hud{background:#0a0d11d8;border-radius:14px;padding:8px 14px 10px;left:calc(12px + env(safe-area-inset-left));top:calc(10px + env(safe-area-inset-top))}
@@ -335,16 +335,16 @@ function showSteer(s){
 // The ADAS unit's own LFA and HDA, only with the HDA test firmware in the red panda. The icons in the car's cluster are ours, not its
 function drvRows(d){
   const times=n=>n>14?"15 次以上":n+" 次";
-  return[["DRV",d.cruise?"巡航開":"巡航關",d.cruise],["LFA",d.lfa?"亮了":"沒亮"+(d.presses?"，按了 "+times(d.presses):""),d.lfa],
+  return[...(d.hands?[["注意",["請握方向盤","快握方向盤","HDA 自動關閉"][d.hands-1],0,1]]:[]),["DRV",d.cruise?"巡航開":"巡航關",d.cruise],["LFA",d.lfa?"亮了":"沒亮"+(d.presses?"，按了 "+times(d.presses):""),d.lfa],
     ["HDA",(d.hda>1?"啟動":d.hda?"待命":"沒亮")+(d.count?"，亮過 "+d.count+" 次":""),d.hda],...(d.trial?[["地圖",(d.count?"停在第 ":"試第 ")+d.trial.join("/")+" 組",d.count]]:[]),["旁車",d.cars+" 台",d.cars],
     ...("steer"in d?[["想打",d.steer==null?"不打":(d.steer>0?"左 ":d.steer<0?"右 ":"")+Math.abs(d.steer),0]]:[]),
     ...("accel"in d?[["想加速",d.accel==null?"不控":(d.accel>0?"+":"")+d.accel.toFixed(1),0],["前車",d.lead==null?"沒看到":d.lead+" 公尺",0]]:[]),...(d.map?[]:[["假高速","沒在送",0]])];
 }
 function showDrv(d){
   const box=$("drv");box.hidden=!d;if(!d)return;
-  box.replaceChildren(...drvRows(d).map(([name,value,on])=>{
+  box.replaceChildren(...drvRows(d).map(([name,value,on,warn])=>{
     const row=document.createElement("div"),a=document.createElement("span"),b=document.createElement("b");
-    a.textContent=name;b.textContent=value;if(on)row.className="on";row.append(a,b);return row}));
+    a.textContent=name;b.textContent=value;if(warn)row.className="warn";else if(on)row.className="on";row.append(a,b);return row}));
 }
 // The number changes only when the speed really does
 const calmer=(old,now)=>now==null?null:old==null||Math.abs(now-old)>=2?now:old;

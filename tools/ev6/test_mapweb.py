@@ -119,6 +119,15 @@ class TestDrvStatus(unittest.TestCase):
     self.assertEqual((out["steer"], out["accel"], out["lead"]), (None, None, None))
     self.assertNotIn("steer", drv.show(11.5))
 
+  def test_wants_hands_on_the_wheel(self):
+    drv = server.DrvStatus()
+    drv.frame(10.0, bytes.fromhex("4e0100000100b20d"))
+    for lamps, hands in ((0, None), (5 << 32, 1), (6 << 32, 2), (2 << 51, 3), (2 << 30, None)):
+      drv.own[drv.LAMPS] = 10.0, lamps
+      self.assertEqual(drv.show(10.5).get("hands"), hands)
+    drv.own[drv.LAMPS] = 10.0, 5 << 32
+    self.assertNotIn("hands", drv.show(11.5))
+
   def test_in_the_feed(self):
     with tempfile.TemporaryDirectory() as root:
       snapshot = server.Snapshot(root, 1.52, True)

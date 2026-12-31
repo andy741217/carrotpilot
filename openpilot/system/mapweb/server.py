@@ -259,9 +259,10 @@ class DrvStatus:
   ADDRESS = 0x18DAF1E6
   RAW = ADDRESS.to_bytes(4, "little")
   FRESH = 2.0  # s
-  # What it would do itself while openpilot drives: its LFA and SCC_CONTROL, which the red panda holds back and repeats under these addresses
-  STEER, SPEED = 0x18DAF1E7, 0x18DAF1E8
-  OWN = {STEER: 16, SPEED: 32}
+  # What it would do itself while openpilot drives: its LFA, SCC_CONTROL and LFAHDA_CLUSTER, which the red panda holds back and repeats under
+  # these addresses
+  STEER, SPEED, LAMPS = 0x18DAF1E7, 0x18DAF1E8, 0x18DAF1E9
+  OWN = {STEER: 16, SPEED: 32, LAMPS: 16}
   OWN_RAW = {a: a.to_bytes(4, "little") for a in OWN}
   OWN_EVERY, OWN_FRESH = 0.2, 1.0  # s
 
@@ -285,15 +286,20 @@ class DrvStatus:
         self.own[frame.address] = self.last, int.from_bytes(bytes(frame.dat), "little")
 
   def would(self, now) -> dict:
-    """steer: raw torque as ours, positive to the left, or None while it does not steer. accel in m/s^2, lead in m"""
+    """steer: raw torque as ours, positive to the left, or None while it does not steer. accel in m/s^2, lead in m. hands: 1 it wants them on
+    the wheel, 2 with a sound, 3 it has switched its HDA off. The car's cluster shows openpilot's message instead of this one"""
     out = {}
-    (t, steer), (u, speed) = self.own[self.STEER], self.own[self.SPEED]
+    (t, steer), (u, speed), (w, lamps) = self.own[self.STEER], self.own[self.SPEED], self.own[self.LAMPS]
     if 0 <= now - t < self.OWN_FRESH:
       out["steer"] = (steer >> 41 & 0x7FF) - 1024 if steer >> 52 & 1 else None
     if 0 <= now - u < self.OWN_FRESH:
       lead = (speed >> 24 & 0x7FF) / 10
       out["accel"] = round((speed >> 128 & 0x7FF) / 100 - 10.23, 1) if speed >> 68 & 7 in (1, 2) else None
       out["lead"] = round(lead) if 0 < lead < 204 else None
+    if 0 <= now - w < self.OWN_FRESH:
+      hands = 3 if lamps >> 51 & 7 == 2 else {5: 1, 6: 2}.get(lamps >> 32 & 7)
+      if hands:
+        out["hands"] = hands
     return out
 
   def frame(self, t, data):

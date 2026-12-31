@@ -16,7 +16,7 @@ body{background:var(--bg);color:var(--ink);font:16px/1.4 -apple-system,"PingFang
 #speed{font-size:76px;font-weight:600;line-height:.95;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
 #hud p{margin:4px 0 0;color:var(--dim);font-size:15px}#set.on{color:var(--blue);font-weight:600}
 #notes{color:#b26a00;font-size:13px;margin-top:4px}.night #notes{color:#ffb83c}
-#drv{margin-top:6px;font-size:13px;line-height:1.45;white-space:nowrap}#drv div{display:flex;gap:8px}#drv span{color:var(--dim);width:44px}#drv b{font-weight:600}#drv .on b{color:#1f9d4d}.night #drv .on b{color:#46d670}
+#drv{margin-top:6px;font-size:13px;line-height:1.45;white-space:nowrap}#drv div{display:flex;gap:8px}#drv span{color:var(--dim);width:44px}#drv b{font-weight:600}#drv .on b{color:#1f9d4d}#drv .warn b{color:#c25e00}.night #drv .warn b{color:#ffb020}.night #drv .on b{color:#46d670}
 #nav{position:fixed;right:calc(14px + env(safe-area-inset-right));top:calc(14px + env(safe-area-inset-top));max-width:min(56vw,330px);display:flex;gap:10px;align-items:center;background:var(--card);border-radius:16px;padding:9px 14px 9px 9px;pointer-events:none;z-index:2}
 #nav svg{width:38px;height:38px;flex:none;fill:none;stroke:currentColor;stroke-width:5;stroke-linecap:round;stroke-linejoin:round}
 #nav b{display:block;font-size:21px;line-height:1.15;font-variant-numeric:tabular-nums}#nav span{display:block;font-size:14px;line-height:1.3;color:var(--dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -356,16 +356,16 @@ function accept(m){
 // The ADAS unit's own LFA and HDA, only with the HDA test firmware in the red panda. The icons in the car's cluster are ours, not its
 function drvRows(d){
   const times=n=>n>14?"15 次以上":n+" 次";
-  return[["DRV",d.cruise?"巡航開":"巡航關",d.cruise],["LFA",d.lfa?"亮了":"沒亮"+(d.presses?"，按了 "+times(d.presses):""),d.lfa],
+  return[...(d.hands?[["注意",["請握方向盤","快握方向盤","HDA 自動關閉"][d.hands-1],0,1]]:[]),["DRV",d.cruise?"巡航開":"巡航關",d.cruise],["LFA",d.lfa?"亮了":"沒亮"+(d.presses?"，按了 "+times(d.presses):""),d.lfa],
     ["HDA",(d.hda>1?"啟動":d.hda?"待命":"沒亮")+(d.count?"，亮過 "+d.count+" 次":""),d.hda],...(d.trial?[["地圖",(d.count?"停在第 ":"試第 ")+d.trial.join("/")+" 組",d.count]]:[]),["旁車",d.cars+" 台",d.cars],
     ...("steer"in d?[["想打",d.steer==null?"不打":(d.steer>0?"左 ":d.steer<0?"右 ":"")+Math.abs(d.steer),0]]:[]),
     ...("accel"in d?[["想加速",d.accel==null?"不控":(d.accel>0?"+":"")+d.accel.toFixed(1),0],["前車",d.lead==null?"沒看到":d.lead+" 公尺",0]]:[]),...(d.map?[]:[["假高速","沒在送",0]])];
 }
 function showDrv(d){
   const box=$("drv");box.hidden=!d;if(!d)return;
-  box.replaceChildren(...drvRows(d).map(([name,value,on])=>{
+  box.replaceChildren(...drvRows(d).map(([name,value,on,warn])=>{
     const row=document.createElement("div"),a=document.createElement("span"),b=document.createElement("b");
-    a.textContent=name;b.textContent=value;if(on)row.className="on";row.append(a,b);return row}));
+    a.textContent=name;b.textContent=value;if(warn)row.className="warn";else if(on)row.className="on";row.append(a,b);return row}));
 }
 const ARROWS={straight:"M24 42V8M13 19 24 8 35 19","slight left":"M30 42V26L14 10M14 23V10H27","slight right":"M18 42V26L34 10M34 23V10H21",left:"M35 42V20H10M21 9 10 20 21 31",right:"M13 42V20H38M27 9 38 20 27 31",
   "sharp left":"M34 42V10L12 30M12 16V30H26","sharp right":"M14 42V10L36 30M36 16V30H22",uturn:"M34 42V18A10 10 0 0 0 14 18V34M5 25 14 34 23 25",round:"M24 44V34M24 34A11 11 0 1 1 35 23M29 17 35 23 41 17",arrive:"M24 42S38 27 38 18A14 14 0 0 0 10 18C10 27 24 42 24 42ZM24 18V18.1"};
