@@ -44,14 +44,15 @@ typedef struct {
   uint8_t adas;      // Country_OptADAS of 0x4B8, nobody knows its values
   bool again;        // 0x4C1
   bool begin;        // 0x4BF
+  bool route;        // CalculatedRoute: the driver has set a destination and this road leads there. The recorded cars with HDA on had none
 } nav_trial_t;
 
 static const nav_trial_t NAV_TRIALS[] = {
-  {276U, 0U, true, true}, {276U, 0U, true, false},
-  {276U, 1U, true, true}, {276U, 2U, true, true}, {276U, 3U, true, true}, {276U, 4U, true, true}, {276U, 7U, true, true}, {276U, 8U, true, true},
-  {276U, 16U, true, true}, {276U, 31U, true, true},
-  {410U, 0U, true, true}, {410U, 1U, true, true}, {804U, 0U, true, true}, {804U, 1U, true, true}, {616U, 0U, true, true}, {616U, 1U, true, true},
-  {578U, 0U, true, true}, {578U, 1U, true, true}, {826U, 0U, true, true}, {826U, 1U, true, true},
+  {276U, 0U, true, true, true}, {276U, 0U, true, true, false}, {276U, 0U, true, false, false},
+  {276U, 1U, true, true, false}, {276U, 2U, true, true, false}, {276U, 3U, true, true, false}, {276U, 4U, true, true, false}, {276U, 7U, true, true, false}, {276U, 8U, true, true, false},
+  {276U, 16U, true, true, false}, {276U, 31U, true, true, false},
+  {410U, 0U, true, true, false}, {410U, 1U, true, true, false}, {804U, 0U, true, true, false}, {804U, 1U, true, true, false}, {616U, 0U, true, true, false}, {616U, 1U, true, true, false},
+  {578U, 0U, true, true, false}, {578U, 1U, true, true, false}, {826U, 0U, true, true, false}, {826U, 1U, true, true, false},
 };
 #define NAV_TRIAL_COUNT ((uint8_t)(sizeof(NAV_TRIALS) / sizeof(NAV_TRIALS[0])))
 
@@ -201,10 +202,11 @@ static bool nav_change(nav_state_t *n, uint32_t addr, uint8_t len, uint8_t *dat)
   return ret;
 }
 
-static void nav_segment(uint8_t count, uint8_t *dat, uint32_t path, uint32_t place, bool freeway) {
+static void nav_segment(uint8_t count, uint8_t *dat, uint32_t path, uint32_t place, bool freeway, bool route) {
   nav_fill(dat, 0U);
   nav_put(dat, 0U, 13U, place);
   nav_put(dat, 13U, 9U, path);
+  nav_put(dat, 22U, 2U, route ? 1U : 0U);
   nav_put(dat, 24U, 3U, freeway ? 1U : 4U);    // FuncRoadClass
   nav_put(dat, 27U, 5U, freeway ? NAV_LIMIT_CODE : 0U);
   nav_put(dat, 32U, 4U, freeway ? 1U : 3U);    // FormOfWay: freeway, or one roadway
@@ -222,7 +224,7 @@ static uint32_t nav_next(nav_state_t *n, uint8_t *dat) {
       // a common road again
       const bool again = n->closing <= 6U;
       if (((n->closing - 1U) % 6U) >= 3U) {
-        nav_segment(again ? n->again_count : n->segment_count, dat, 0U, 0U, false);
+        nav_segment(again ? n->again_count : n->segment_count, dat, 0U, 0U, false, false);
       } else {
         nav_fill(dat, 0xFFU);
       }
@@ -267,6 +269,7 @@ static uint32_t nav_next(nav_state_t *n, uint8_t *dat) {
         nav_put(dat, 21U, 6U, NAV_PATH);
         nav_put(dat, 27U, 5U, 30U);            // RelativeProb: this way for sure
         nav_put(dat, 32U, 3U, 1U);             // FuncRoadClass
+        nav_put(dat, 35U, 3U, trial->route ? 1U : 0U);
         nav_put(dat, 48U, 4U, 1U);             // FormOfWay
         nav_put(dat, 52U, 4U, NAV_LANES);
         nav_put(dat, 56U, 3U, n->begin_count);
@@ -275,12 +278,12 @@ static uint32_t nav_next(nav_state_t *n, uint8_t *dat) {
     } else if ((part == 2U) || (part == 4U) || (part == 7U)) {
       ret = 0x4B9U;
       const uint32_t ahead = (part == 2U) ? 0U : ((part == 4U) ? NAV_PIECE : (2U * NAV_PIECE));
-      nav_segment(n->segment_count, dat, NAV_PATH, nav_place(start + ahead), true);
+      nav_segment(n->segment_count, dat, NAV_PATH, nav_place(start + ahead), true, trial->route);
     } else if ((part == 3U) || (part == 5U) || (part == 8U)) {
       if (trial->again) {
         ret = 0x4C1U;
         const uint32_t ahead = (part == 3U) ? 0U : ((part == 5U) ? NAV_PIECE : (2U * NAV_PIECE));
-        nav_segment(n->again_count, dat, NAV_PATH, nav_place(start + ahead), true);
+        nav_segment(n->again_count, dat, NAV_PATH, nav_place(start + ahead), true, trial->route);
       }
     } else if ((part == 6U) || (part == 9U)) {
       ret = 0x4BAU;

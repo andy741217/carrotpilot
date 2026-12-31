@@ -18,7 +18,7 @@ CURVE = {"Offset": (0, 13), "PathIndex": (13, 10), "Distance": (23, 10), "Value0
 BEGIN = {"Offset": (0, 13), "PathIndex": (13, 8), "SubPathIndex": (21, 6), "FuncRoadClass": (32, 3), "FormOfWay": (48, 4), "CyclicCounter": (56, 3)}
 EMPTY = b"\xff" * 8
 FULL = 64  # ticks for all messages once
-TRIALS = 20
+TRIALS = 21
 
 
 def read(data, fields):
@@ -269,7 +269,11 @@ void status(uint8_t *d) { nav_status(&n, d); }
       self.assertEqual(self.trial(), i + 1)
       out = self.drive(23.5)
       meta = [read(d, META | {"OptADAS": (40, 5)}) for d in out[0x4B8] if d != EMPTY]
-      what = {(m["CountryCode"], m["OptADAS"], 0x4BF in out, 0x4C1 in out) for m in meta}
+      route = {read(d, SEG)["CalculatedRoute"] for a in (0x4B9, 0x4C1) for d in out[a] if d != EMPTY}
+      self.assertEqual(route, {int(i == 0)})
+      if 0x4BF in out:
+        self.assertEqual({read(d, {"CalculatedRoute": (35, 3)})["CalculatedRoute"] for d in out[0x4BF] if d != EMPTY}, route)
+      what = {(m["CountryCode"], m["OptADAS"], 0x4BF in out, *route) for m in meta}
       self.assertEqual(len(what), 1)
       self.assertEqual({m["CountryCode"] for m in meta}, {read(self.change(0x4A3)[1], INFO)["CountryCode"]})
       seen |= what
