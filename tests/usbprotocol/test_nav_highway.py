@@ -32,7 +32,8 @@ void init(void) { nav_init(&n); }
 void drive(bool on, float v, uint32_t t) { nav_drive(&n, on, v, t); }
 int change(uint32_t a, uint8_t l, uint8_t *d) { return nav_change(&n, a, l, d); }
 uint32_t next(uint8_t *d) { return nav_next(&n, d); }
-void hear(uint32_t a, uint8_t l, const uint8_t *d) { nav_listen(&n, a, l, d); }
+void hear(uint32_t a, uint8_t l, const uint8_t *d, uint32_t t) { nav_listen(&n, a, l, d, t); }
+int press(uint32_t a, uint8_t l, uint8_t *d, uint32_t t) { return nav_press(&n, a, l, d, t); }
 int show(uint8_t *d) { return nav_show(&n, d); }
 void status(uint8_t *d) { nav_status(&n, d); }
 """
@@ -41,6 +42,8 @@ void status(uint8_t *d) { nav_status(&n, d); }
                       "-o", f"{d}/nav.so"], input=src, text=True, check=True)
       cls.lib = ctypes.CDLL(f"{d}/nav.so")
     cls.lib.drive.argtypes = [ctypes.c_bool, ctypes.c_float, ctypes.c_uint32]
+    cls.lib.hear.argtypes = [ctypes.c_uint32, ctypes.c_uint8, ctypes.c_char_p, ctypes.c_uint32]
+    cls.lib.press.argtypes = [ctypes.c_uint32, ctypes.c_uint8, ctypes.c_char_p, ctypes.c_uint32]
 
   def setUp(self):
     self.lib.init()
@@ -146,17 +149,90 @@ void status(uint8_t *d) { nav_status(&n, d); }
     self.tick()
     hud = lambda hda: (hda << 30).to_bytes(16, "little")
     for hda in (0, 1, 2, 0, 2):
-      self.lib.hear(0x1E0, 16, hud(hda))
-    self.lib.hear(0x1A0, 32, (1 << 68).to_bytes(32, "little"))
-    self.lib.hear(0x1EA, 32, (1 << 72 | 1 << 184).to_bytes(32, "little"))
+      self.lib.hear(0x1E0, 16, hud(hda), 0)
+    self.lib.hear(0x1A0, 32, (1 << 68).to_bytes(32, "little"), 0)
+    self.lib.hear(0x1EA, 32, (1 << 72 | 1 << 184).to_bytes(32, "little"), 0)
     buf = ctypes.create_string_buffer(8)
     self.lib.status(buf)
     self.assertEqual(buf.raw[:6], bytes((ord("N"), 1, 2, 2, 1, 0b1001)))
     scene = ctypes.create_string_buffer(32)
     self.assertTrue(self.lib.show(scene))
     self.assertEqual(int.from_bytes(scene.raw, "little"), 2 << 32)
-    self.lib.hear(0x1E0, 16, hud(0))
+    self.lib.hear(0x1E0, 16, hud(0), 0)
     self.assertFalse(self.lib.show(ctypes.create_string_buffer(32)))
+
+  # a frame of the EV6's camera, as recorded
+  CAMERA = bytes.fromhex("000000" "02400008006400010000000000")
+
+  def camera(self, seconds, answers_after=None, on=True, frame=CAMERA, hud=True, lfa=0):
+    """The A-CAN with the camera's 0x50, and the DRV that switches LFA with every press, 0.14 s later. Returns (time in s, frame) of ours"""
+    out, start, held, change = [], self.now, False, None
+    for i in range(int(seconds * 100)):
+      now = (start + i * 10_000) % 2**32
+      self.lib.drive(on, 25.0, now)
+      if change is not None and i >= change:
+        lfa, change = 2 - lfa, None
+      if hud and i % 5 == 0:
+        self.lib.hear(0x1E0, 16, (lfa << 47).to_bytes(16, "little"), now)
+      sent = frame[:2] + bytes([i % 256]) + frame[3:]
+      buf = ctypes.create_string_buffer(sent, 16)
+      pressed = bool(self.lib.press(0x50, 16, buf, now))
+      if pressed:
+        out.append((i / 100, sent, buf.raw))
+        if not held and answers_after is not None and len({int(t) for t, *_ in out}) >= answers_after:
+          change = i + 14
+      else:
+        self.assertEqual(buf.raw, sent)
+      held = pressed
+    self.now = start + int(seconds * 1_000_000)
+    return out
+
+  def status(self):
+    buf = ctypes.create_string_buffer(8)
+    self.lib.status(buf)
+    return {"on": buf.raw[1] & 1, "lfa": buf.raw[1] >> 1 & 3, "option": buf.raw[1] >> 3 & 7, "seen": buf.raw[1] >> 6 & 1, "acc": buf.raw[4] & 7,
+            "presses": buf.raw[4] >> 4}
+
+  def test_lfa_pressed_once_when_the_adas_unit_answers(self):
+    out = self.camera(60, answers_after=1)
+    self.assertEqual(len(out), 2)
+    self.assertAlmostEqual(out[0][0], 2.0, delta=0.02)
+    status = self.status()
+    self.assertEqual((status["lfa"], status["seen"], status["presses"]), (2, 1, 1))
+    self.assertEqual(self.camera(60, lfa=0), [])  # the driver switched it off: not on again
+
+  def test_lfa_press_is_the_cameras_frame_but_for_the_button(self):
+    for _, sent, ours in self.camera(3):
+      self.assertEqual(ours[2], (sent[2] + 1) % 256)
+      self.assertEqual(int.from_bytes(ours[3:], "little") ^ int.from_bytes(sent[3:], "little"), 1 << 56 - 24)
+
+  def test_lfa_presses_are_few(self):
+    out = self.camera(120)
+    self.assertEqual(len(out), 10)
+    starts = [t for t, *_ in out[::2]]
+    self.assertTrue(all(b - a > 1.9 for a, b in zip(starts, starts[1:], strict=False)), starts)
+    self.assertEqual(self.status()["presses"], 5)
+    self.assertEqual(self.camera(5, on=False) + self.camera(60), [])  # nor after openpilot comes back
+
+  def test_no_lfa_press(self):
+    torque = int.from_bytes(self.CAMERA, "little")
+    steers, asks, button = torque | 1 << 52, torque + (5 << 41), torque | 1 << 56
+    for case in ({"on": False}, {"hud": False}, {"lfa": 1}, {"lfa": 2}, *({"frame": f.to_bytes(16, "little")} for f in (steers, asks, button))):
+      with self.subTest(**case):
+        self.lib.init()
+        self.assertEqual(self.camera(20, **case), [])
+    self.lib.init()
+    self.lib.drive(True, 25.0, self.now % 2**32)
+    for address, size in ((0x50, 32), (0x51, 16), (0x110, 32), (0x2A4, 24)):
+      for t in range(0, 10_000_000, 10_000):
+        self.lib.hear(0x1E0, 16, bytes(16), t)
+        self.assertFalse(self.lib.press(address, size, bytes(size), t))
+
+  def test_lfa_option_in_the_log(self):
+    self.tick()
+    self.lib.hear(0x1E0, 16, (2 << 27 | 1 << 47).to_bytes(16, "little"), 0)
+    self.lib.hear(0x1A0, 32, (4 << 68).to_bytes(32, "little"), 0)
+    self.assertEqual(self.status(), {"on": 1, "lfa": 1, "option": 2, "seen": 1, "acc": 4, "presses": 0})
 
 
 if __name__ == "__main__":

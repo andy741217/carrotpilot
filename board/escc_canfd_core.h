@@ -1,6 +1,6 @@
 // ESCC for Hyundai CAN-FD cars with an ADAS Driving ECU (DRV). Core decisions only, no hardware access.
 //
-// Wiring, as the ADAS harness has it: bus 0 = car side E-CAN, bus 2 = DRV side E-CAN, bus 1 = A-CAN (listen only).
+// Wiring, as the ADAS harness has it: bus 0 = car side E-CAN, bus 2 = DRV side E-CAN, bus 1 = A-CAN (listen only, but for the LFA button of nav_highway.h).
 // The DRV stays switched on. Everything it sends reaches the car, except the messages that openpilot is sending itself right now:
 // those are held back, so that the car never hears two senders. When openpilot stops for any reason, the DRV gets its messages back.
 // Steering and speed only come back once the DRV itself asks for nothing: its own cruise may still be on, and the car must not

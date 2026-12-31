@@ -9,6 +9,10 @@
 // As recorded from cars with HDA on, the latter go out three times and then three times empty (all bits set).
 // Layouts: _hyundai_reversed_ccnc_canfd.dbc in sunnypilot/opendbc f02abfaa, reverse engineered.
 //
+// HDA also needs the DRV's own LFA (the car's manual says so). After sunnypilot, the DRV takes the LFA button from the camera's 0x50 on the A-CAN. The
+// camera's wire is not cut here, so a press is a copy of the camera's last frame right behind it, with only the button set. It ends for good as soon as
+// the DRV shows its LFA, because the button is a toggle.
+//
 // Only while openpilot sends steering and speed itself: then those of the DRV never reach the car. Without it the car drives with the DRV's, and must
 // not be told of a freeway in town.
 #ifndef NAV_HIGHWAY_H
@@ -25,6 +29,12 @@
 #define NAV_PIECE 1000U       // m
 #define NAV_STRAIGHT 511U     // curvature
 #define NAV_STATUS 0x18DAF1E6U  // to the log: a 29 bit diagnostic address that no ECU of the car has
+#define NAV_LFA_ICON 47U        // bit of 0x1E0, two of them, 0: off
+#define NAV_LFA_BUTTON 56U      // bit of 0x50
+#define NAV_LFA_FRAMES 2U       // of the camera's 100 a second, for one press
+#define NAV_LFA_PAUSE 2000000U  // us between two presses, and before the first one. The DRV shows its LFA some 0.14 s after one
+#define NAV_LFA_PRESSES 5U      // at most, until the car is switched off
+#define NAV_LFA_FRESH 300000U   // us, the DRV sends 0x1E0 every 50 ms
 #define NAV_STEPS 40U         // of 125 ms: every 5 s all again
 
 typedef struct {
@@ -40,6 +50,15 @@ typedef struct {
   uint8_t acc;            // ACCMode of its 0x1A0
   uint8_t cars;           // the car slots that it fills itself, a bit each
   uint8_t hda_seen;       // times that HDA came on
+  uint8_t lfa;            // HDA_LFA_SymSta of its 0x1E0
+  uint8_t lfa_option;     // LFA_OptUsmSta of the same: 0 not applied, 1 off, 2 on
+  bool lfa_seen;          // its LFA was on: no more presses
+  bool hud_seen;
+  uint32_t hud_us;
+  uint8_t presses;
+  uint8_t press_left;     // frames of the press that is going on
+  bool press_timed;
+  uint32_t press_us;      // since when we wait for the next press
 } nav_state_t;
 
 static void nav_init(nav_state_t *n) {
@@ -58,6 +77,15 @@ static void nav_init(nav_state_t *n) {
   n->acc = 0U;
   n->cars = 0U;
   n->hda_seen = 0U;
+  n->lfa = 0U;
+  n->lfa_option = 0U;
+  n->lfa_seen = false;
+  n->hud_seen = false;
+  n->hud_us = 0U;
+  n->presses = 0U;
+  n->press_left = 0U;
+  n->press_timed = false;
+  n->press_us = 0U;
 }
 
 static void nav_put(uint8_t *dat, uint32_t start, uint32_t size, uint32_t value) {
@@ -233,13 +261,18 @@ static uint32_t nav_get(const uint8_t *dat, uint32_t start, uint32_t size) {
 }
 
 // What the DRV itself says, also while it is held back
-static void nav_listen(nav_state_t *n, uint32_t addr, uint8_t len, const uint8_t *dat) {
+static void nav_listen(nav_state_t *n, uint32_t addr, uint8_t len, const uint8_t *dat, uint32_t now_us) {
   if ((addr == 0x1E0U) && (len == 16U)) {
     const uint8_t hda = (uint8_t)nav_get(dat, 30U, 2U);
     if ((hda != 0U) && (n->hda == 0U) && (n->hda_seen < 255U)) {
       n->hda_seen++;
     }
     n->hda = hda;
+    n->lfa = (uint8_t)nav_get(dat, NAV_LFA_ICON, 2U);
+    n->lfa_option = (uint8_t)nav_get(dat, 27U, 3U);
+    n->lfa_seen = n->lfa_seen || (n->lfa != 0U);
+    n->hud_seen = true;
+    n->hud_us = now_us;
   } else if ((addr == 0x1A0U) && (len == 32U)) {
     n->acc = (uint8_t)nav_get(dat, 68U, 3U);
   } else if ((addr == 0x1EAU) && (len == 32U)) {
@@ -255,6 +288,36 @@ static void nav_listen(nav_state_t *n, uint32_t addr, uint8_t len, const uint8_t
   }
 }
 
+// For every frame of the A-CAN. True: dat, the camera's 0x50, is now a press of the LFA button to send right behind it, without a checksum yet
+static bool nav_press(nav_state_t *n, uint32_t addr, uint8_t len, uint8_t *dat, uint32_t now_us) {
+  bool ret = false;
+  if ((addr == 0x50U) && (len == 16U)) {
+    const bool may = n->on && !n->lfa_seen && n->hud_seen && ((now_us - n->hud_us) < NAV_LFA_FRESH);
+    // the camera asks for no steering: torque 0 is 1024
+    const bool idle = (nav_get(dat, 52U, 1U) == 0U) && (nav_get(dat, 41U, 11U) == 1024U);
+    const bool driver = nav_get(dat, NAV_LFA_BUTTON, 1U) != 0U;
+    if (!may || !idle || driver || !n->press_timed) {
+      // wait from here on. Also after the driver's own press: the DRV has to answer it first
+      n->press_timed = may;
+      n->press_us = now_us;
+      n->press_left = 0U;
+    } else {
+      if ((n->press_left == 0U) && (n->presses < NAV_LFA_PRESSES) && ((now_us - n->press_us) >= NAV_LFA_PAUSE)) {
+        n->press_left = NAV_LFA_FRAMES;
+        n->presses++;
+        n->press_us = now_us;
+      }
+      if (n->press_left > 0U) {
+        n->press_left--;
+        dat[2] = (uint8_t)(dat[2] + 1U);  // the next counter
+        nav_put(dat, NAV_LFA_BUTTON, 1U, 1U);
+        ret = true;
+      }
+    }
+  }
+  return ret;
+}
+
 // HDA_MODE2 of the 0x1EA that goes to the car: the lane change icon in green, for as long as the DRV has HDA on. Its own icon is held back
 static bool nav_show(const nav_state_t *n, uint8_t *dat) {
   const bool ret = n->on && (n->hda != 0U) && (nav_get(dat, 32U, 3U) < 2U);
@@ -264,14 +327,15 @@ static bool nav_show(const nav_state_t *n, uint8_t *dat) {
   return ret;
 }
 
-// For the log of the C4, twice a second: 'N', on, HDA of the DRV, how often it came on, its cruise, the cars it shows itself, m on the path
+// For the log of the C4, twice a second: 'N', on (bit 0) and of the DRV its LFA (1-2), its LFA option (3-5) and whether its LFA ever was on (6),
+// HDA of the DRV, how often it came on, its cruise (0-2) and our presses of the LFA button (4-6), the cars it shows itself, m on the path
 static void nav_status(const nav_state_t *n, uint8_t *dat) {
   const uint32_t way = (uint32_t)n->way;
   dat[0] = (uint8_t)'N';
-  dat[1] = n->on ? 1U : 0U;
+  dat[1] = (uint8_t)((n->on ? 1U : 0U) | (uint32_t)(n->lfa << 1U) | (uint32_t)(n->lfa_option << 3U) | (n->lfa_seen ? 0x40U : 0U));
   dat[2] = n->hda;
   dat[3] = n->hda_seen;
-  dat[4] = n->acc;
+  dat[4] = (uint8_t)(n->acc | (uint32_t)(n->presses << 4U));
   dat[5] = n->cars;
   dat[6] = (uint8_t)(way & 0xFFU);
   dat[7] = (uint8_t)(way >> 8U);

@@ -167,7 +167,7 @@ build_project("panda_h7", base_project_h7, "./board/main.c", [])
 # stand-alone ESCC for a red panda
 build_project("escc_h7", base_project_h7, "./board/main.c", ["-DESCC"])
 
-# test: the same, and the ADAS unit is told of a freeway while openpilot drives, see board/nav_highway.h
+# test: the same, and the ADAS unit is told of a freeway and its LFA is switched on while openpilot drives, see board/nav_highway.h
 build_project("escc_nav_h7", base_project_h7, "./board/main.c", ["-DESCC", "-DESCC_NAV"])
 
 # the same without openpilot: only the cars beside us in the cluster

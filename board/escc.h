@@ -79,10 +79,18 @@ static int escc_forward(int bus_number, CANPacket_t *msg) {
     #endif
   } else if (bus_number != ESCC_DRV_BUS) {
     cars_radar(&cars, msg->addr, len, msg->data, now);
+    #ifdef ESCC_NAV
+    CANPacket_t press;
+    (void)memcpy(&press, msg, sizeof(press));
+    if (nav_press(&nav, press.addr, len, press.data, now)) {
+      escc_new_checksum(&press);
+      can_send(&press, (uint8_t)bus_number, true);
+    }
+    #endif
   } else {
     bool changed = false;
     #ifdef ESCC_NAV
-    nav_listen(&nav, msg->addr, len, msg->data);
+    nav_listen(&nav, msg->addr, len, msg->data, now);
     #endif
     if ((ret == ESCC_CAR_BUS) && (msg->addr == 0x1EAU)) {
       changed = cars_fill(&cars, msg->data, len, now);
