@@ -35,6 +35,7 @@ from openpilot.common.realtime import config_realtime_process, DT_MDL
 from openpilot.common.transformations.camera import DEVICE_CAMERAS
 from openpilot.common.transformations.model import get_warp_matrix
 from openpilot.selfdrive.controls.lib.desire_helper import DesireHelper
+from openpilot.sunnypilot.selfdrive.controls.lib.rear_guard import RearGuard
 from openpilot.selfdrive.navigation.route import next_turn, requested_turn
 from openpilot.selfdrive.navigation.route_signal import RouteSignal
 from openpilot.selfdrive.controls.lib.drive_helpers import get_accel_from_plan, smooth_value
@@ -383,6 +384,7 @@ def main(demo=False):
   prev_action = log.ModelDataV2.Action()
 
   DH = DesireHelper()
+  rear_guard = RearGuard(CP)
   route_signal = RouteSignal()
   desire_frames = [q.shape[0] for m in (model, small_model) if m is not None for name, q in m.adapter.input_queues.items() if 'desire' in name]
   if desire_frames:
@@ -532,7 +534,11 @@ def main(demo=False):
       turn = next_turn(sm, time.monotonic())
       nav_turn = requested_turn(turn, v_ego, prev_action.shouldStop)
       own_signal = route_signal.update(turn, v_ego, time.monotonic())
-      DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, left_edge, right_edge, nav_turn, own_signal)
+      rear_guard.update(sm['carState'], time.monotonic())
+      DH.update(sm['carState'], sm['carControl'].latActive, lane_change_prob, left_edge, right_edge, nav_turn, own_signal,
+                rear_guard.left, rear_guard.right)
+      mdv2sp_send.modelDataV2SP.leftLaneChangeRearBlock = rear_guard.left
+      mdv2sp_send.modelDataV2SP.rightLaneChangeRearBlock = rear_guard.right
       modelv2_send.modelV2.meta.laneChangeState = DH.lane_change_state
       modelv2_send.modelV2.meta.laneChangeDirection = DH.lane_change_direction
       mdv2sp_send.valid = modelv2_send.valid

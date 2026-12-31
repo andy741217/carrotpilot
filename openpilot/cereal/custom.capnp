@@ -361,6 +361,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     laneChangeRoadEdge @24;
     bigModelReady @25;
     overtakeLeft @26;
+    laneChangeRearCar @27;
   }
 }
 
@@ -476,6 +477,8 @@ struct ModelDataV2SP @0xa1680744031fdb2d {
   blendfulLeftProb @7 :Float32;
   blendfulRightProb @8 :Float32;
   blendfulLaneWidth @9 :Float32;
+  leftLaneChangeRearBlock @10 :Bool;  # a car comes up from behind, see rear_guard.py
+  rightLaneChangeRearBlock @11 :Bool;
 
   enum TurnDirection {
     none @0;

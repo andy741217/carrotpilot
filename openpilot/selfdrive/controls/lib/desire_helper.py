@@ -43,9 +43,11 @@ class DesireHelper:
   def get_lane_change_direction(CS):
     return LaneChangeDirection.left if CS.leftBlinker else LaneChangeDirection.right
 
-  def update(self, carstate, lateral_active, lane_change_prob, left_edge_detected=False, right_edge_detected=False, nav_turn=None, route_signal=None):
+  def update(self, carstate, lateral_active, lane_change_prob, left_edge_detected=False, right_edge_detected=False, nav_turn=None, route_signal=None,
+             left_rear=False, right_rear=False):
     """nav_turn: 'left' or 'right' where the route turns, see selfdrive/navigation/route.py
-    route_signal: 'left' or 'right' while openpilot itself signals at that turn. It counts for the turn only, never for a lane change"""
+    route_signal: 'left' or 'right' while openpilot itself signals at that turn. It counts for the turn only, never for a lane change
+    left_rear, right_rear: a car comes up from behind in that lane. It holds a lane change back like one in the blind spot, but not a turn"""
     self.alc.update_params()
     self.lane_turn_controller.update_params()
     v_ego = carstate.vEgo
@@ -97,8 +99,8 @@ class DesireHelper:
                          ((carstate.steeringTorque > 0 and self.lane_change_direction == LaneChangeDirection.left) or
                           (carstate.steeringTorque < 0 and self.lane_change_direction == LaneChangeDirection.right))
 
-        blindspot_detected = ((carstate.leftBlindspot and self.lane_change_direction == LaneChangeDirection.left) or
-                              (carstate.rightBlindspot and self.lane_change_direction == LaneChangeDirection.right))
+        blindspot_detected = (((carstate.leftBlindspot or left_rear) and self.lane_change_direction == LaneChangeDirection.left) or
+                              ((carstate.rightBlindspot or right_rear) and self.lane_change_direction == LaneChangeDirection.right))
 
         edge_detected = ((left_edge_detected and self.lane_change_direction == LaneChangeDirection.left) or
                          (right_edge_detected and self.lane_change_direction == LaneChangeDirection.right))

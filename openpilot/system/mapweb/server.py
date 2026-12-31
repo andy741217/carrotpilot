@@ -335,6 +335,8 @@ class Snapshot:
     out["alert"] = [state.alertText1, state.alertText2] if state is not None and str(state.alertStatus) != "normal" else None
     if out["alert"] and str(getattr(state, "alertType", "")).startswith("overtakeLeft"):
       out["alert"] = ["左側可超車", ""]
+    elif out["alert"] and str(getattr(state, "alertType", "")).startswith("laneChangeRearCar"):
+      out["alert"] = ["後方有車接近", "先不變換車道，車過了再換"]
     out["blind"] = [int(cs.leftBlindspot), int(cs.rightBlindspot)]
 
     # Our own nose points where the front wheels go, not while standing with the wheel turned

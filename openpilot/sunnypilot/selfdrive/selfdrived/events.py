@@ -249,6 +249,14 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 0.1),
   },
 
+  EventNameSP.laneChangeRearCar: {
+    ET.WARNING: Alert(
+      "Car Approaching From Behind",
+      "",
+      AlertStatus.userPrompt, AlertSize.small,
+      Priority.LOW, VisualAlert.none, AudibleAlert.prompt, 0.1),
+  },
+
   EventNameSP.overtakeLeft: {
     ET.PERMANENT: Alert(
       "Left Lane Clear",
