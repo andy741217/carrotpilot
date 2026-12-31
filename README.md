@@ -1,5 +1,7 @@
 # Welcome to panda
 
+> **red panda 當 ESCC 用（Kia EV6）：請看 [ESCC.md](ESCC.md)**
+
 panda speaks CAN and CAN FD, and it runs on the [STM32H725](https://www.st.com/resource/en/reference_manual/rm0468-stm32h723733-stm32h725735-and-stm32h730-value-line-advanced-armbased-32bit-mcus-stmicroelectronics.pdf).
 
 ## Directory structure
