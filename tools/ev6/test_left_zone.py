@@ -1,10 +1,8 @@
-import json
 import unittest
 
 from openpilot.system.manager.ev6_research.left_zone import LeftZone
 from openpilot.system.manager.ev6_research.radar_interface import RadarInterface
 from openpilot.system.manager.ev6_research.rear_track import MS, TTL
-from tools.ev6.left_review import compare, review
 from tools.ev6.test_radar_pages import pages
 from tools.ev6.test_rear_track import cycle
 
@@ -80,29 +78,6 @@ class TestLeftZone(unittest.TestCase):
     self.assertEqual(self.feed(100, 23, start=50*MS)["stable"], "front")
     self.assertIsNone(self.feed(150, 56))
 
-  def test_live_replay_and_ui_agree(self):
-    radar, ui = RadarInterface(), pages.SpasMonitor()
-    frames = []
-    seen = []
-    for i, slot in enumerate([17, 18, 19, 22, 19, 22, 23, 24, 25, 26, 27]):
-      event = cycle(i, left=1, slot=slot)
-      frames.extend((event.logMonoTime, f.src, f.address, f.dat) for f in event.can)
-      payload = radar.update(event)
-      ui.observe_xy(payload)
-      row = json.loads(payload)["rear_tracks"]["L"]
-      if row:
-        marker = ui.rear_markers(event.logMonoTime)[0][0]
-        self.assertEqual(marker.state, "dot" if i < 6 else "bcw")
-        self.assertEqual(marker.zone, None if i < 6 else "front" if i == 10 else "rear")
-        seen.append((row["t"], row["scan_x_est_m"], row["scan_y_est_m"], marker.zone))
-    entries, zones = review(frames)
-    self.assertEqual(entries, [])
-    self.assertEqual(seen, [(r["t"], r["scan_x"], r["scan_y"], r["stable"] if r["ready"] else None) for r in zones])
-    self.assertEqual(ui.rear_markers(event.logMonoTime+TTL), ((), ()))
-    self.assertIsNone(json.loads(radar.update(cycle(0, left=1)))["rear_tracks"]["L"])
-    with self.assertRaises(ValueError):
-      review(frames[::-1])
-
   def test_marker_positions_and_old_records(self):
     row = dict(t=10, raw=300, state="bcw", bcw_t=10)
     self.assertIsNone(pages.sector_cue(row, 10)[0].zone)
@@ -119,23 +94,3 @@ class TestLeftZone(unittest.TestCase):
     row["state"] = "dot"
     self.assertIsNone(pages.sector_cue(row, 10)[0].zone)
 
-  def test_calibration_filters(self):
-    samples = [(100*MS, 0, "bcw", 19, 300, True)]
-    entry = (150*MS, 42)
-    def result(x=1., confirmed=100*MS, delta=0):
-      return compare(entry, samples, [((100+delta)*MS, x, 3.5)], {0: confirmed})
-    self.assertEqual(result()["status"], "overlap")
-    for delta in (-15, 0, 15):
-      self.assertEqual(result(delta=delta)["time_gate"], "pass")
-    for delta in (-16, 16):
-      self.assertEqual(result(delta=delta)["time_gate"], "wide_skew")
-    self.assertEqual((result()["dy"], result()["dy_plus_091"]), (-.5, .41))
-    self.assertEqual(result(0)["status"], "near_zero")
-    self.assertNotIn("dy", result(.2))
-    self.assertEqual(result(delta=41)["status"], "unpaired")
-    self.assertEqual(result(confirmed=120*MS)["status"], "unpaired")
-    samples[0] = (100*MS, 0, "bcw", 19, 300, False)
-    self.assertEqual(result()["time_gate"], "short_track")
-    self.assertEqual(compare((105*MS, 42), samples, [(110*MS, 1., 3.5)], {0: 0})["status"], "unpaired")
-    samples.append((120*MS, 110*MS, "dot", 17, 300, False))
-    self.assertEqual(result()["status"], "unpaired")

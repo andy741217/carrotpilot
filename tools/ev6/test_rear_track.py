@@ -1,9 +1,8 @@
 import json
 import unittest
-from pathlib import Path
 from types import SimpleNamespace as Obj
 
-from openpilot.system.manager.ev6_research.radar_interface import RadarInterface, scan_v2
+from openpilot.system.manager.ev6_research.radar_interface import RadarInterface
 from openpilot.system.manager.ev6_research.rear_track import MS, TTL, SectorTrack
 from tools.ev6.test_radar_pages import pages
 
@@ -112,25 +111,3 @@ class TestRearTrack(unittest.TestCase):
       ui.observe_xy(json.dumps(dict(schema="EV6_XY_V1", rows=[], rear_tracks={"L": bad})))
       self.assertEqual(ui.rear_markers(100*MS), ((), ()))
 
-  def test_dbc(self):
-    try:
-      import cantools
-    except ImportError:
-      self.skipTest("cantools required for offline DBC cross-check")
-    root = Path(__file__).resolve().parents[2] / "openpilot/system/manager/ev6_research"
-    status = cantools.database.load_file(root / "ev6_rear_status.dbc", strict=True)
-    bits = (255 << 139) | (31 << 152) | (2 << 160) | (107 << 163) | (63 << 172) | (1 << 184)
-    got = status.decode_message(490, bits.to_bytes(32, "little"), decode_choices=False)
-    for key, value in dict(LR_DETECT=2, RR_DETECT=1, LR_DETECT_DISTANCE=25.5, RR_DETECT_DISTANCE=10.7,
-                           LR_DETECT_LATERAL=3.1, RR_DETECT_LATERAL=6.3).items():
-      self.assertAlmostEqual(got[key], value)
-    self.assertEqual(status.decode_message(442, cycle(0, 2, 1).can[0].dat),
-                     dict(INDICATOR_LEFT_TWO=2, INDICATOR_RIGHT_TWO=1))
-    db = cantools.database.load_file(root / "ev6_scan_v2.dbc", strict=True)
-    self.assertEqual(len(db.messages), 16)
-    for m in db.messages:
-      data = bytes(range(32))
-      values = m.decode(data)
-      for j, (r, c, f) in enumerate(scan_v2(data), (m.frame_id % 8)*7):
-        self.assertAlmostEqual(values[f"RANGE_EST_{j:02}"], r/100)
-        self.assertEqual((values[f"CODE_{j:02}"], values[f"FLAG_{j:02}"]), (c, f))

@@ -18,7 +18,7 @@ BASES = (0x270, 0x288)
 SIDES = {base + i: side for base, side in zip(BASES, ("L", "R")) for i in range(8)}
 
 
-# Same seven little-endian records as ev6_scan_v2.dbc. Byte 7 is not a sample.
+# Seven little-endian records. Byte 7 is not a sample.
 OFFSETS = (3, 8, 12, 16, 20, 24, 28)
 
 

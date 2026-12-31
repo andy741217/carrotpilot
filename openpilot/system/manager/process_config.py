@@ -136,8 +136,6 @@ def and_(*fns):
 procs = [
   PythonProcess("ev6_servo_learner", "openpilot.selfdrive.controls.ev6_servo_learner",
                 ev6_servo_learning),
-  PythonProcess("ev6_radar_log", "openpilot.system.manager.ev6_radar_log",
-                lambda started, params, CP: started and not PC and CP.carFingerprint == "KIA_EV6"),
   DaemonProcess("manage_athenad", "openpilot.system.athena.manage_athenad", "AthenadPid", always_run),
 
   NativeProcess("loggerd", "openpilot/system/loggerd", ["./loggerd"], logging),
