@@ -371,7 +371,7 @@ function accept(m){
 }
 
 // ---- Turn signals: who uses them, and two buttons that only make light ----
-const HANDS={left:"左",right:"右"},WHO={nav:"導航",phone:"手機",test:"測試"};
+const HANDS={left:"左",right:"右"},WHO={nav:"導航",phone:"手機",overtake:"超車",test:"測試"};
 const WAITS={off:"目前沒有打燈",failed:"燈有異常，已停用",op:"等 op 啟動",bus:"收不到車輛訊號",route:"沒有導航",none:"下個路口不用打燈",done:"這個路口由你打燈"};
 let press=null;
 function signalText({on,by,driver,auto:[why,hand,m]}){
