@@ -12,6 +12,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import DT_MDL, Priority, config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.common.simple_kalman import KF1D
+from openpilot.selfdrive.controls.lib.radar_merge import RadarMerge, measured
 
 from opendbc.car import structs
 from opendbc.car.hyundai.values import HyundaiFlags
@@ -244,6 +245,7 @@ class RadarD:
     self.CP = CP
     self.CP_SP = CP_SP
     self.turn_lead_check = CP.carFingerprint == "KIA_EV6"
+    self.merge = RadarMerge() if CP.carFingerprint == "KIA_EV6" else None
 
     self.current_time = 0.0
     self.tracks: dict[int, Track] = {}
@@ -274,6 +276,12 @@ class RadarD:
     # A point with neither a measurement nor a distance is an empty slot, not a car at the bumper.
     ar_pts = {pt.trackId: [pt.dRel, pt.yRel, pt.vRel] for pt in rr.points
               if pt.dRel >= 0 and (pt.measured or pt.dRel > 0) and str(pt.radarSource) != "corner430"}
+    if self.merge is not None:  # the front radar and the car's camera report the same car: one target of both
+      try:
+        ar_pts = self.merge.update(measured(rr.points), sm.logMonoTime['radarTracks'] * 1e-9)
+      except Exception:
+        cloudlog.exception("radar merge failed, off for this drive")
+        self.merge = None
 
     # *** remove missing points from meta data ***
     for ids in list(self.tracks.keys()):

@@ -7,6 +7,9 @@ and that for some cycles in a row. The constants and the functions marked with *
 What is done about it is our own. On top of his conditions the speed counts: only a car that is slower than we are matters, one that pulls away does
 not. And it is no lead: it can only lower the acceleration, gently and to MOST at the hardest. As soon as the car is in our lane, openpilot follows it
 as always, with all the braking that takes.
+
+Who sees it: the front radar, with the car's camera where the radar has lost it (radar_merge.py), and right beside our front, where neither looks, the
+corner radars.
 """
 import math
 from collections import deque
@@ -16,11 +19,15 @@ import numpy as np
 import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.controls.lib.radar_merge import RadarMerge, measured
 
 PARAM = "Ev6CutIn"
 DT = 0.05
 RADAR_TO_CAMERA = 1.52
 SOURCES = ("frontRadar", "corner180")
+CORNER, CORNER_FIRST_ID = "corner430", 2100  # the object lists of the corner radars, in displayPoints
+CORNER_X = 10.0                   # m that they are followed ahead of us
+SAME = 3.0, 1.3, 2.5              # m, m, m/s between them and the front radar for one car
 RADAR_AGE = 0.3                   # s
 
 # * his values at the sensitivity 50
@@ -37,6 +44,7 @@ RADAR_INWARD, RADAR_MARGIN = 0.05, 0.35  # m/s
 MIN_SPEED_OTHER = 4.0             # m/s
 JUMP = (3.0, 0.60, 7.0)           # m, m, m/s from one cycle to the next: another target
 WINDOW = 6                        # cycles, 0.25 s
+LONG = 16, 10                     # cycles for the side speed of what only the corner radars see, and the least
 
 # our own
 STICKY = 12                       # cycles that a cut-in goes on after the last sign of it
@@ -52,13 +60,20 @@ JERK = 1.5                        # m/s^3
 class Track:
   def __init__(self):
     self.history, self.age, self.count, self.start, self.last = deque(maxlen=WINDOW), 0, 0, 0.0, None
+    self.sides = deque(maxlen=LONG[0])
+
+  def sideways(self):
+    n = len(self.sides)
+    return float(np.polyfit(np.arange(n) * DT, self.sides, 1)[0]) if n >= LONG[1] else 0.0
 
   def motion(self, d, y, v, center):
     """* update_lane_relative_motion: how fast it comes closer to the middle of our lane, m/s, and its place now. center: m to the left, by distance"""
     if self.last is not None and any(abs(a - b) > limit for a, b, limit in zip((d, y, v), self.last, JUMP, strict=True)):
       self.history.clear()
+      self.sides.clear()
       self.age = self.count = 0
     self.last = (d, y, v)
+    self.sides.append(y)
     self.age += 1
     path = y - center(d)
     self.history.append((d, y, path))
@@ -107,7 +122,8 @@ class CutIn:
   def __init__(self, CP):
     self.supported = CP.carFingerprint == "KIA_EV6" and CP.openpilotLongitudinalControl
     self.params, self.on, self.read, self.sock = Params(), False, -math.inf, None
-    self.points, self.points_t = (), -math.inf
+    self.points, self.beside, self.points_t = (), (), -math.inf
+    self.merge = RadarMerge()
     self.reset()
 
   def reset(self):
@@ -138,7 +154,16 @@ class CutIn:
     if msg is not None:
       errors = msg.radarTracks.errors
       if not (errors.canError or errors.radarFault):
-        self.points, self.points_t = msg.radarTracks.points, msg.logMonoTime * 1e-9
+        self.points, self.beside, self.points_t = msg.radarTracks.points, msg.radarTracks.displayPoints, msg.logMonoTime * 1e-9
+
+  def seen(self):
+    """[(number, m ahead, m to the left, m/s faster, m/s to the left or None)], every vehicle once"""
+    vy = {p.trackId: p.yvRel if math.isfinite(p.yvRel) else 0.0 for p in self.points if p.measured}
+    found = [(number, *p, vy.get(number)) for number, p in self.merge.update([q for q in measured([p for p in self.points if p.measured]) if q[1] in SOURCES], self.points_t).items()]
+    return found + [(p.trackId, p.dRel, p.yRel, p.vRel, None) for p in self.beside
+                    if p.measured and p.trackId >= CORNER_FIRST_ID and str(p.radarSource) == CORNER and 0.0 < p.dRel < CORNER_X and
+                    math.isfinite(p.yRel) and math.isfinite(p.vRel) and
+                    not any(abs(p.dRel - f[1]) < SAME[0] and abs(p.yRel - f[2]) < SAME[1] and abs(p.vRel - f[3]) < SAME[2] for f in found)]
 
   def decide(self, sm, a_prev, now):
     CS, model, lead = sm["carState"], sm["modelV2"], sm["radarState"].leadOne
@@ -159,32 +184,31 @@ class CutIn:
       return float(np.interp(d, xs, middle))
 
     want, who, seen = None, None, set()
-    for p in self.points:
-      if not p.measured or str(p.radarSource) not in SOURCES or not (math.isfinite(p.dRel) and math.isfinite(p.yRel) and math.isfinite(p.vRel)):
+    for number, d, y, v_rel, vy in self.seen():
+      if not 0.0 < d < MAX_X + 10.0 or abs(y) > 7.0:
         continue
-      if not 0.0 < p.dRel < MAX_X + 10.0 or abs(p.yRel) > 7.0:
-        continue
-      seen.add(p.trackId)
-      track = self.tracks.setdefault(p.trackId, Track())
-      inward, path = track.motion(p.dRel, p.yRel, p.vRel, center)
-      vy = p.yvRel if math.isfinite(p.yvRel) else 0.0
-      first = not lead.present or p.dRel < lead.dRel
-      if first and enters(track, p.dRel, p.yRel, p.vRel, vy, v_ego, inward, path, center, half):
+      seen.add(number)
+      track = self.tracks.setdefault(number, Track())
+      inward, path = track.motion(d, y, v_rel, center)
+      if vy is None:  # the corner radars' place to the side wanders, so as it moved over a longer time
+        vy = track.sideways()
+      first = not lead.present or d < lead.dRel
+      if first and enters(track, d, y, v_rel, vy, v_ego, inward, path, center, half):
         # * update_cutin_confirmation
         if track.count <= 0:
           track.start = abs(path)
         if track.count >= CONFIRM:
           track.count = STICKY
-        elif track.count + 1 >= CONFIRM and track.start - abs(path) >= PROGRESS + max(0.0, p.dRel - 25.0) * 0.005:
+        elif track.count + 1 >= CONFIRM and track.start - abs(path) >= PROGRESS + max(0.0, d - 25.0) * 0.005:
           track.count = STICKY
         else:
           track.count = min(track.count + 1, CONFIRM - 1)
       else:
         track.count = max(track.count - 1, 0) if first and track.count >= CONFIRM and abs(path) < 2 * half else 0
       if track.count >= CONFIRM:
-        a = ease(p.dRel, p.vRel, v_ego)
+        a = ease(d, v_rel, v_ego)
         if a is not None and (want is None or a < want):
-          want, who = a, p
+          want, who = a, (d, y, v_rel)
     self.tracks = {number: track for number, track in self.tracks.items() if number in seen}
 
     if want is None:
@@ -193,7 +217,7 @@ class CutIn:
       self.accel = self.who = None
       return None
     if self.accel is None:
-      cloudlog.info(f"cut-in: {who.dRel:.0f} m ahead, {who.yRel:.1f} m left, {who.vRel * 3.6:.0f} km/h, {want:.1f} m/s^2")
+      cloudlog.info(f"cut-in: {who[0]:.0f} m ahead, {who[1]:.1f} m left, {who[2] * 3.6:.0f} km/h, {want:.1f} m/s^2")
       self.accel = min(a_prev, 0.3)
     self.accel = max(want, self.accel - JERK * DT) if want < self.accel else min(want, self.accel + JERK * DT)
     self.who = who

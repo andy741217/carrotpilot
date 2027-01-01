@@ -67,6 +67,29 @@ class TestCutIn(unittest.TestCase):
         self.assertFalse(braked(Drive(noise=noise).go(y=y, seconds=20, faster=-2)), (noise, y))
     self.assertFalse(braked(Drive().go(y=3.8, across=0.8, until=2.8)[:12]))   # a short sway in its lane
 
+  def beside(self, across, noise, d=6.0, faster=-4, double=False, seconds=4.0):
+    """Only the corner radars see it, right beside our front"""
+    drive = Drive()
+    out, y = [], 3.5
+    for _ in range(round(seconds / 0.05)):
+      drive.t += 0.05
+      d += faster * KPH * 0.05
+      y -= across * 0.05
+      wander = drive.random.normal(0, noise)
+      drive.hint.beside = [Obj(trackId=2150, radarSource="corner430", measured=True, dRel=d, yRel=y + wander, vRel=faster * KPH, yvRel=0.0)]
+      drive.hint.points = [Obj(trackId=40, radarSource="frontRadar", measured=True, dRel=d + 0.2, yRel=y, vRel=faster * KPH, yvRel=-across)] if double else []
+      drive.hint.points_t = drive.t
+      self.assertEqual(len(drive.hint.seen()), int(d > 0.0))
+      out.append(drive.hint.update(drive.sm, 0.0, drive.t))
+    return out
+
+  def test_right_beside_us_the_corner_radars_see_it(self):
+    for noise in (0.0, 0.05):
+      self.assertTrue(braked(self.beside(1.0, noise, seconds=2.5)), noise)
+    self.assertTrue(braked(self.beside(1.0, 0.0, double=True, seconds=2.5)))
+    for noise in (0.05, 0.1, 0.15):
+      self.assertFalse(braked(self.beside(0.0, noise, faster=-1, d=9.0, seconds=20)), noise)
+
   def test_a_bend_is_no_cut_in(self):
     for bend in (1 / 400, -1 / 400, 1 / 200):
       self.assertFalse(braked(Drive(bend=bend).go(d=45.0, faster=-20, seconds=5)), bend)
