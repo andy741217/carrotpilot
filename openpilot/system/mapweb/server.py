@@ -728,6 +728,10 @@ class Snapshot:
     out["alert"] = [state.alertText1, state.alertText2] if state is not None and str(state.alertStatus) != "normal" else None
     if out["alert"] and str(getattr(state, "alertType", "")).startswith("overtakeLeft"):
       out["alert"] = ["左側可超車", ""]
+    elif out["alert"] and str(getattr(state, "alertType", "")).startswith("overtakeStopped"):
+      out["alert"] = ["取消換車道", "留在原車道"]
+    elif out["alert"] and str(getattr(state, "alertType", "")).startswith("overtakeWatch"):
+      out["alert"] = ["注意左側來車", "已經跨線，準備自己接手"]
     elif out["alert"] and str(getattr(state, "alertType", "")).startswith("overtaking"):
       out["alert"] = ["準備向左超車", "請看左後方，撥燈桿或踩煞車取消"]
     elif out["alert"] and str(getattr(state, "alertType", "")).startswith("laneChangeRearCar"):

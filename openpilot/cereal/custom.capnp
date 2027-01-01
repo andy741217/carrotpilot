@@ -364,6 +364,8 @@ struct OnroadEventSP @0xda96579883444c35 {
     laneChangeRearCar @27;
     overtaking @28;
     turnEaseOff @29;
+    overtakeStopped @30;
+    overtakeWatch @31;
   }
 }
 
@@ -482,6 +484,8 @@ struct ModelDataV2SP @0xa1680744031fdb2d {
   leftLaneChangeRearBlock @10 :Bool;  # a car comes up from behind, see rear_guard.py
   rightLaneChangeRearBlock @11 :Bool;
   overtakeSignal @12 :Bool;  # openpilot wants to signal left to overtake, see auto_overtake.py
+  overtakeStopped @13 :Bool; # it stopped that again
+  overtakeWatch @14 :Bool;   # something comes, and it is too late to stop
 
   enum TurnDirection {
     none @0;

@@ -1,8 +1,12 @@
 """EV6: overtakes by itself on a motorway. It signals left, waits, and moves over when the lane behind is still free. Off unless the driver
 switched it on.
 
-It begins where overtake_hint.py says that the left lane looks free. Then the lamp has to be seen for SIGNAL_TIME, and all that is asked for here has
-to be true the whole time. Something in between, and it stops for REST. It never moves back to the right by itself.
+Look, signal, move, and look on until it is over:
+- It begins where overtake_hint.py says that the left lane looks free and lane_gap.py finds room there, behind and ahead.
+- The lamp has to be seen for SIGNAL_TIME, and all that is asked for here has to be true the whole time. Something in between, and it stops for REST.
+- The driving model steers. Until our left side is at the line, a car that comes stops it, and the model goes back to the middle of our lane.
+- From the line on it goes on: turning back between two lanes is no better. It tells the driver instead (watch).
+It never moves back to the right by itself: no drive has shown yet that the radars see a scooter or a car passing there.
 
 Only on a road that the map calls a motorway: elsewhere the lane on the left may belong to the cars that come towards us, and nothing here could tell.
 
@@ -17,8 +21,10 @@ from openpilot.cereal import custom, log
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
-from openpilot.sunnypilot.selfdrive.controls.lib.overtake_hint import RADAR_AGE, SEEN_AGE, CORNER_FIRST_ID, left_free, left_lane
-from openpilot.sunnypilot.selfdrive.controls.lib.rear_guard import CORNER, too_close
+from openpilot.selfdrive.car.moving import turn_rate
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_gap import LaneGap
+from openpilot.sunnypilot.selfdrive.controls.lib.overtake_hint import CORNER_FIRST_ID, LINE, RADAR_AGE, SEEN_AGE, STRAIGHT, left_lane
+from openpilot.sunnypilot.selfdrive.controls.lib.rear_guard import CORNER
 
 PARAM = "Ev6AutoOvertake"
 HINT = custom.OnroadEventSP.EventName.overtakeLeft
@@ -27,7 +33,11 @@ MOTORWAY, MOTORWAY_LIMIT = "高速公路", 90 * CV.KPH_TO_MS  # part of the name
 SIGNAL_TIME = 4.0        # s that the lamp flashes before we move
 LAMP_TIME = 2.5          # s until it has to be lit
 START_TIME = 0.5         # s until the lane change has to begin
-ABORT_TIME = 1.5         # s after its start in which a car from behind still stops it: after that we are between the lanes
+ABORT_TIME = 1.5         # s after its start in which it can still be stopped while the line cannot be seen
+AT_LINE = 1.1            # m from our middle to the line: our left side with the mirror is there
+NEXT_LINE = 1.5          # m that the line jumps once the model counts the next one
+STUCK_TIME, STUCK = 4.0, 0.3  # s in which we have to come nearer to the line by this, m
+TOLD = 2.0               # s that the driver is told that it stopped
 UNSURE = 0.3             # s that the lines may be unclear
 AWARE = 80               # %, some 2.5 s without a look at the road
 REST = 30.0              # s after the end of one
@@ -39,14 +49,18 @@ class AutoOvertake:
     self.supported = CP.carFingerprint == "KIA_EV6" and CP.openpilotLongitudinalControl
     self.params, self.on, self.read = Params(), False, -math.inf
     self.socks = None
-    self.rest = -math.inf
+    self.rest = self.told = -math.inf
     self.reset()
     self.forget()
 
   def reset(self):
     self.signal = False  # to card: the lamp
     self.go = False      # to the desire helper: the lane change
+    self.watch = False   # to the driver: something comes, and it is too late to stop
     self.since = self.lit = self.started = self.unsure = None
+    self.line = self.line0 = None  # m from our middle to the line on the left: now, and when the lane change began
+    self.line_t, self.passed = -math.inf, 0.0  # passed: m that the line has jumped
+    self.over = False    # our left side has been at the line
 
   def forget(self):
     self.points, self.points_t, self.corner_t = (), -math.inf, -math.inf
@@ -54,11 +68,18 @@ class AutoOvertake:
     self.motorway, self.map_t = False, -math.inf
     self.lamp, self.lamp_t = "", -math.inf
     self.hint = False
+    self.gap = LaneGap()
 
-  def stop(self, why, now):
+  def stop(self, why, now, by_driver=False):
     cloudlog.warning(f"auto overtake: {why}")
     self.rest = now + REST
+    if why != "done" and not by_driver:
+      self.told = now + TOLD
     self.reset()
+
+  def stopped(self, now) -> bool:
+    """The driver has to know that it does not change lanes after all"""
+    return now < self.told
 
   def update(self, sm, model, state, now):
     """20 times a second. model: modelV2. state: the lane change state of the desire helper. now: monotonic s. An error here must never stop the
@@ -115,11 +136,31 @@ class AutoOvertake:
       return "brake"
     return "wheel" if CS.steeringPressed and CS.steeringTorque < 0 else ""
 
-  def behind(self, CS, now) -> str:
-    """Why nobody may move over now"""
+  def room(self, CS, now, begin) -> str:
+    """Why nobody may move over now. begin: before the lane change"""
     if not 0.0 <= now - self.points_t < RADAR_AGE or now - self.corner_t > SEEN_AGE:
       return "no radar"
-    return "car behind" if CS.leftBlindspot or too_close(self.points, CS.vEgo, CS.steeringAngleDeg)[0] else ""
+    if CS.leftBlindspot:
+      return "car beside"
+    return self.gap.problem(CS.vEgo, self.lead.vLead if self.lead is not None else 0.0, begin, now)
+
+  def follow_line(self, model, now):
+    """Where we are between the lines, by the line on our left"""
+    seen = len(model.laneLines) == 4 and len(model.laneLineProbs) == 4 and model.laneLineProbs[1] >= LINE[1] and len(model.laneLines[1].y)
+    if seen:
+      line = -model.laneLines[1].y[0]
+      if self.started is not None and self.line is not None and line > self.line + NEXT_LINE:
+        self.passed += line - self.line
+      self.line, self.line_t = line, now
+    if self.started is not None and not self.over:
+      if now - self.line_t < UNSURE:
+        self.over = self.line < AT_LINE or self.passed > 0.0
+      else:
+        self.over = now - self.started >= ABORT_TIME
+
+  def moved(self) -> float:
+    """m to the left since the lane change began"""
+    return 0.0 if self.line0 is None else max(self.line0 + self.passed - self.line, 0.0)
 
   def obstacle(self, sm, now) -> str:
     CS, seen = sm["carState"], sm["driverMonitoringState"]
@@ -135,11 +176,15 @@ class AutoOvertake:
       return "driver looks away"
     if self.lead is None or now - self.lead_t > LEAD_AGE or not self.lead.present:
       return "nobody ahead"
-    return self.behind(CS, now) or ("" if left_free(self.points, CS.vEgo, self.lead.vLead, CS.steeringAngleDeg) else "left lane not free")
+    if abs(turn_rate(CS.vEgo, CS.steeringAngleDeg)) > STRAIGHT * CS.vEgo:
+      return "bend"  # the lanes behind us are somewhere else
+    return self.room(CS, now, True)
 
   def decide(self, sm, model, state, now):
     CS = sm["carState"]
     no = self.driver_says_no(CS)
+    self.follow_line(model, now)
+    self.gap.update(self.points, CS.vEgo, CS.steeringAngleDeg, self.moved(), self.points_t)
     if self.since is None:
       if self.hint and now > self.rest and state == log.LaneChangeState.off and not no and left_lane(model):
         why = self.obstacle(sm, now)
@@ -162,17 +207,25 @@ class AutoOvertake:
         self.lit = now if lamp else None
         why = "" if lamp or now - self.since < LAMP_TIME else "no lamp"
       if why:
-        self.stop(why, now)
+        self.stop(why, now, bool(no))
       elif self.lit is not None and now - self.lit >= SIGNAL_TIME and self.unsure is None:
         cloudlog.warning("auto overtake: moves over")
-        self.started, self.go = now, True
+        self.started, self.go, self.line0 = now, True, self.line
       return
 
-    moving = state == log.LaneChangeState.laneChangeStarting
-    why = "wheel, brake or stalk" if no and now - self.started < ABORT_TIME else "stalk" if CS.rightBlinker else ""
-    if not why and now - self.started < ABORT_TIME:
-      why = self.behind(CS, now)
-    if not why and not moving and now - self.started > START_TIME:
-      why = "done"
-    if why:
-      self.stop(why, now)
+    moving, late = state == log.LaneChangeState.laneChangeStarting, now - self.started
+    back = not self.over
+    if CS.rightBlinker or (no and back):
+      self.stop("wheel, brake or stalk", now, True)
+      return
+    come = self.room(CS, now, False)
+    if come and back:
+      self.stop(come, now)
+    elif not moving and late > START_TIME:
+      self.stop("done", now)
+    elif not self.over and self.line0 is not None and late > STUCK_TIME and self.moved() < STUCK:
+      self.stop("does not move", now)
+    else:
+      if come and not self.watch:
+        cloudlog.warning(f"auto overtake: too late to stop, {come}")
+      self.watch = bool(come) and come != "no radar"

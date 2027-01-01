@@ -39,6 +39,8 @@ class Drive:
     self.helper.alc.lane_change_set_timer = 0
     self.helper.alc.update_params = self.helper.lane_turn_controller.update_params = lambda: None
     self.seen = []
+    self.slow_over = 1.0  # 0: it does not move
+    self.place = 0.0  # m to the left
 
   def receive(self):
     a, self.hint, asked = self.auto, False, self.hint
@@ -60,10 +62,16 @@ class Drive:
     sm = {"carState": self.CS, "carControl": Obj(latActive=self.active), "driverMonitoringState": self.face}
     for _ in range(round(seconds * 20)):
       self.t += 0.05
+      if change is not None:
+        change(self)
+      y = self.place - (3.5 if self.place > 1.75 else 0.0)
+      self.model.laneLines = [Obj(y=[q + y]) for q in (-5.2, -1.7, 1.7, 5.2)]
       self.auto.update(sm, self.model, self.helper.lane_change_state, self.t)
       # the model needs four seconds
       busy = self.helper.lane_change_state == STATE.laneChangeStarting and self.helper.lane_change_timer < 4.0
       before = self.helper.lane_change_state
+      if busy and self.place < 3.5:
+        self.place = 3.5 * self.slow_over * min(self.helper.lane_change_timer / 4.0, 1.0) ** 1.5
       self.helper.update(self.CS, self.active, 0.8 if busy else 0.0, overtake=self.auto.go)
       self.changes += self.helper.lane_change_state == STATE.laneChangeStarting and before != STATE.laneChangeStarting
       self.seen.append((round(self.t, 2), self.auto.signal, self.helper.desire))
@@ -89,6 +97,7 @@ class TestAutoOvertake(unittest.TestCase):
     self.assertLess(signal[-1] - moves[-1], 0.3)  # and the lamp goes off with it
     self.assertStopped(drive, 1)
     self.assertStopped(drive.begin(10), 1)  # a rest
+    drive.place = 0.0
     drive.go(20)
     self.assertStopped(drive.begin(15), 2)
 
@@ -147,18 +156,58 @@ class TestAutoOvertake(unittest.TestCase):
     drive.model.laneLineProbs = [0.8] * 4
     self.assertStopped(drive.go(10), 1)
 
-  def test_a_car_from_behind_right_after_the_start(self):
-    drive = Drive().begin(5.3)
-    self.assertTrue(drive.auto.go)
+  def test_a_car_from_behind_before_the_line_and_after_it(self):
+    drive = Drive().begin(5.8)
+    self.assertTrue(drive.auto.go and not drive.auto.over)
     drive.points.append(point(-70, 3.4, 60))
-    self.assertStopped(drive.go(0.1), 1)
-    drive = Drive().begin(7.5)  # between the lanes already: it goes on
+    self.assertStopped(drive.go(0.2), 1)
+    self.assertTrue(drive.auto.stopped(drive.t))
+    self.assertFalse(drive.go(3).auto.stopped(drive.t))
+    drive = Drive().begin(7.5)  # over the line already: it goes on, and says so
+    self.assertTrue(drive.auto.over)
+    self.assertFalse(drive.auto.watch)
     drive.points.append(point(-70, 3.4, 60))
     drive.go(0.5)
     self.assertEqual(drive.helper.desire, log.Desire.laneChangeLeft)
+    self.assertTrue(drive.auto.watch)
     drive.CS.rightBlinker = True  # but never against the driver
     drive.go(0.1)
     self.assertEqual(drive.helper.desire, log.Desire.none)
+    self.assertFalse(drive.auto.watch or drive.auto.stopped(drive.t))  # he knows
+
+  def test_stops_until_the_line_however_long_it_takes(self):
+    drive = Drive()
+    drive.slow_over = 0.3
+    drive.begin(7.2)  # 2.5 s after the start, and still in our lane
+    self.assertTrue(drive.auto.go and not drive.auto.over)
+    drive.points.append(point(-70, 3.4, 60))
+    self.assertStopped(drive.go(0.2), 1)
+
+  def test_without_the_line_the_time_counts(self):
+    for after, stops in ((0.9, True), (2.0, False)):
+      drive = Drive()
+      drive.slow_over = 0.3
+      drive.begin(4.75)
+      self.assertTrue(drive.auto.go)
+      drive.model.laneLineProbs = [0.1, 0.1, 0.8, 0.8]
+      drive.go(after)
+      drive.points.append(point(-70, 3.4, 60))
+      self.assertEqual(drive.go(0.2).auto.go, not stops)
+
+  def test_a_lane_change_that_does_not_move(self):
+    drive = Drive()
+    drive.slow_over = 0.0
+    self.assertStopped(drive.begin(9.3), 1)
+
+  def test_a_lane_change_passes_the_line_without_alarm(self):
+    drive = Drive()
+    drive.points.append(point(-60, 3.4, 0))    # far enough behind, as fast as we are
+    drive.points.append(point(70, 3.4, 5))
+    watched = []
+    drive.hint = True
+    drive.go(12, lambda d: watched.append(d.auto.watch))
+    self.assertEqual(drive.changes, 1)
+    self.assertFalse(any(watched))
 
   def test_the_wheel_to_the_left_is_no_no(self):
     drive = Drive()
@@ -186,6 +235,11 @@ class TestAutoOvertake(unittest.TestCase):
     msg = messaging.new_message("modelDataV2SP")
     msg.modelDataV2SP.overtakeSignal = True
     self.assertTrue(msg.as_reader().modelDataV2SP.overtakeSignal)
+    msg.modelDataV2SP.overtakeStopped, msg.modelDataV2SP.overtakeWatch = False, True
+    self.assertTrue(msg.as_reader().modelDataV2SP.overtakeWatch)
+    self.assertFalse(msg.as_reader().modelDataV2SP.overtakeStopped)
+    event = messaging.new_message("onroadEventsSP").onroadEventsSP
+    event.events = [{"name": "overtakeStopped"}, {"name": "overtakeWatch"}]
 
 
 if __name__ == "__main__":

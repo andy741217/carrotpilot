@@ -281,6 +281,22 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.MID, VisualAlert.none, AudibleAlert.prompt, 0.2),
   },
 
+  EventNameSP.overtakeStopped: {
+    ET.WARNING: Alert(
+      "Lane Change Cancelled",
+      "Staying in this lane",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlertSP.promptSingleHigh, 0.5),
+  },
+
+  EventNameSP.overtakeWatch: {
+    ET.WARNING: Alert(
+      "Watch the Left Lane",
+      "Car close, be ready to take over",
+      AlertStatus.critical, AlertSize.mid,
+      Priority.HIGH, VisualAlert.steerRequired, AudibleAlert.warningSoft, 0.5),
+  },
+
   EventNameSP.bigModelReady: {
     ET.PERMANENT: Alert(
       "Big Model Ready",
