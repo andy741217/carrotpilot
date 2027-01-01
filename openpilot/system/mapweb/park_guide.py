@@ -171,7 +171,8 @@ class ParkGuide:
   RESULT = "/dev/shm/ev6_steer_result"  # car/park_steer.py says there why it let go
   BACK_OF_US, FACE, WIDTH = 1.15, 4.0, 2.7  # m: the driver sits level with the middle of the next space then
   TURNED = 8.0  # deg, near enough to roll
-  STRAIGHT = 90.0  # deg: from farther than this the standing tyre sticks, and the steering let go
+  STRAIGHT = 12.0  # deg: the steering only takes hold of the wheel here (car/park_steer.py, GRAB)
+  LOOSE = 6  # times that the steering may let go in one parking
   MOVES = 3
   FAR = 60.0  # m: what the wheels and the yaw sensor tell drifts, then the kept place is not good enough any more
 
@@ -182,6 +183,8 @@ class ParkGuide:
     self.checked, self.least, self.path, self.began = -math.inf, 9.0, [], 0.0
     self.now, self.stopping = 0.0, False
     self.better = None
+    # the angle it holds, whether the steering let go, how often, the number for card, when card said so
+    self.last, self.loose, self.let, self.session, self.read = None, False, 0, 0, None
     self.kept, self.ready, self.straight = None, False, 0.0  # where the car stood (x, y, heading, way), whether it gets there from here, m
 
   def press(self, data) -> dict:
@@ -277,10 +280,15 @@ class ParkGuide:
 
   def let_go(self) -> str | None:
     try:
-      if os.path.getmtime(self.RESULT) < self.began:
+      written = os.path.getmtime(self.RESULT)
+      if written < self.began or written == self.read:
         return None
       with open(self.RESULT) as f:
         result = json.load(f)
+      if result.get("mode") == "park" and result.get("loose") and self.let < self.LOOSE:
+        self.loose, self.read = True, written
+        self.let += 1
+        return None
       return result["why"] if result.get("mode") == "park" else None
     except (OSError, ValueError, KeyError):
       return None
@@ -316,6 +324,8 @@ class ParkGuide:
         self.stage = "kept" if self.kept is not None else None
       else:
         self.end("停止了")
+    if asked:
+      self.last, self.loose, self.let, self.session = None, False, 0, self.id
     if self.stage is None:
       return None, None
     if self.stage == "kept":
@@ -329,14 +339,26 @@ class ParkGuide:
         running = False
     pose = self.pose(here)
     steer, say, hint, go = None, "", "", None
+    if running and self.loose:
+      self.last = None
+      if not standing:
+        say, hint = "停，踩煞車", "方向機放掉了"
+      elif abs(wheel_now) > self.STRAIGHT:
+        say, hint = "你來把方向盤轉正", f"煞車踩住，往{'右' if wheel_now > 0 else '左'}轉 {abs(wheel_now):.0f} 度"
+      else:  # on from here, as a new one for card
+        self.loose, self.session = False, self.session + 1
+        self.think(pose, here)
+        say, hint = ("踩煞車", self.why) if self.stage == "end" else ("煞車踩住", "")
+      shown = self.show(say, hint, pose)
+      return shown, {"session": self.session, "stop": True, "steer": False}
     if self.stage == "ahead":
       go = self.ahead - (here.way - self.from_way)
       steer = self.angle
       if standing and self.stopping:
         self.think(pose, here)
-        say, steer = "煞車踩住", None
+        say, steer = "煞車踩住", self.last
       elif gear != "D":
-        say, steer = "踩住煞車，掛 D", None
+        say, steer = "踩住煞車，掛 D", self.last  # let go of, a turned wheel can not be taken hold of again
       elif not self.rolling and abs(self.side * wheel_now - self.angle) > self.TURNED and here.way - self.from_way < 0.1:
         say, hint = "煞車踩住", "方向盤在轉"
       else:
@@ -355,7 +377,7 @@ class ParkGuide:
       start = 0.0 if straight > 0.05 else wheel(back_bend(pose, self.space))
       go = self.space.end - pose[1]
       if gear != "R":
-        say, self.rolling = "踩住煞車，掛 R", False
+        say, steer, self.rolling = "踩住煞車，掛 R", self.last, False
       elif not self.rolling and abs(self.side * wheel_now - start) > self.TURNED and standing:
         say, hint, steer = "煞車踩住", "方向盤在轉", start
       elif go < 0.25:
@@ -378,7 +400,7 @@ class ParkGuide:
           say, hint = "停！踩煞車", "會擦到旁邊的格子"
         elif self.least < STOP_MARGIN:
           self.think(pose, here)
-          say, hint = "煞車踩住", "換個角度再來"
+          say, hint, steer = "煞車踩住", "換個角度再來", self.last
     if self.stage == "done":
       off, turned, short = self.result
       say, steer = "停好了，掛 P", None
@@ -388,10 +410,11 @@ class ParkGuide:
     if self.stage == "end":
       say, hint, steer = "踩煞車", self.why, None
     shown = self.show(say, hint, pose)
+    self.last = steer
     if steer is not None:
       self.off_until = now + 1.0
-      return shown, {"session": self.id, "stop": True, "steer": True, "angle": self.side * steer}
-    return shown, {"session": self.id, "stop": True, "steer": False} if now < self.off_until else None
+      return shown, {"session": self.session, "stop": True, "steer": True, "angle": self.side * steer}
+    return shown, {"session": self.session, "stop": True, "steer": False} if now < self.off_until else None
 
   def picture(self, pose):
     """Seen from the car: the space, and the way still to go back, in m to the left and ahead"""

@@ -12,9 +12,10 @@ hard limits). Its own parking does the same dance: state 4, 60 ms later the stee
 On 2027-01-01 the steering followed this in D, 18 of 20 degrees at 20 a second. In P it let go after 0.24 s. In D it also lets go now and then, after 4 s
 once with none of our frames missing: the parking computer goes on saying standby in between. It agrees again when asked, so we ask again.
 
-The same day it let go six times within 5 s and knocked each time. On a standing tyre the wheel turns slower than we asked, and the panda stops an angle
-that is more than 40 degrees from the wheel. So the angle waits for the wheel now, starts and ends gently, goes slower when the steering works hard, and
-after letting go it asks again only once the wheel has come to rest.
+The same day it let go six times within 5 s and knocked each time. Frame by frame: whenever it agreed with the wheel turned far (22 times, 120 to 400
+degrees) its motor kicked towards straight for 10 to 20 ms, as if it began at 0, the wheel jumped by 10 to 45 degrees, a torque of 2000 was felt, and for
+that the panda stopped our frames. Near straight (11, 10, 7 degrees) there was none of this. So it only ever takes hold of a wheel that is near straight. When
+it lets go of a turned one that is the end, and the driver brings the wheel back. Why it lets go at all is open: none of our frames was missing.
 """
 import json
 import math
@@ -31,14 +32,13 @@ ASK_FILE, RESULT_FILE = "/dev/shm/ev6_steer_test", "/dev/shm/ev6_steer_result"
 WHEEL, STEERING = 0x125, 0xEA
 ASK, STEER = 4, 5
 ASK_TIME, MIN_ASK = 0.6, 0.06  # s
-MAX_START = 300.0  # deg
+GRAB = 15.0  # deg: farther from straight the steering kicks when it takes hold of the wheel
 HANDS, HANDS_TIME = 350, 0.2  # of the torque at the wheel, s. In two parkings of the car's own it was above for 0.3 s at most, with hands at the wheel
 LEAD = 25.0  # deg that the angle we ask for may be ahead of the wheel. It follows about 0.1 s late, and the panda stops it at 40
 RAMP = 250.0  # deg/s^2
-STANDING_RATE = 45.0  # deg/s on a standing tyre, which sticks and then breaks loose: torques of 2001 on 2027-01-01, nobody at the wheel
 EASE, HARD, SLOWEST = 250, 450, 0.25  # torque at the wheel: from the first on it goes slower, at the second only this share is left
 NEAR, STUCK, STUCK_TIME = 8.0, 2.0, 1.2  # deg, deg, s: farther behind than the first, the wheel has to get on by the second in this time
-PAUSE, REST, AGAIN, AGAIN_TIME = 0.2, 10.0, 3, 8.0  # s without a frame and deg/s of the wheel before asking again. How often it may let go in how many s
+PAUSE, REST, AGAIN, AGAIN_TIME = 0.2, 10.0, 12, 8.0  # s without a frame and deg/s of the wheel before asking again. How often it may let go in how many s
 PANDA_OFF, PANDA_TORQUE = 38.0, 580  # close to what the panda stops (hyundai_spas.h), to say why
 TRACE, TRACE_STEP, PULSES = 20, 0.02, 8  # what went before the first time that it let go, for the log: how many, s. And how many peaks of the torque
 FRESH = 0.1
@@ -68,7 +68,7 @@ class ParkSteer:
     self.result = None  # for the same thread
     self.wheel, self.answer, self.fault, self.torque, self.state = (0.0, -math.inf), (0, -math.inf), False, 0, (None, -math.inf)
     self.sent, self.drops = -math.inf, []
-    self.trace, self.traced, self.pulse, self.rolls = deque(maxlen=TRACE), -math.inf, None, False
+    self.trace, self.traced, self.pulse = deque(maxlen=TRACE), -math.inf, None
     self.speed, self.pace, self.got_on, self.worst = 0.0, 0.0, (0.0, 0.0), (0.0, 0)  # deg/s of the wheel, of what we ask for
     self.phase, self.mode, self.since, self.last, self.hands = None, "small", 0.0, 0.0, None
     self.began = None
@@ -117,9 +117,10 @@ class ParkSteer:
       self.seen.setdefault("pulses", []).append((round((now - self.pulse[0]) * 1000), self.pulse[1]))
     self.pulse = None
 
-  def end(self, why, now):
+  def end(self, why, now, loose=False):
+    """loose: it goes on once the driver has brought the wheel back to straight"""
     self.add_pulse(now)
-    self.result = {"why": why, "phase": self.phase, "time": round(now - (self.began or self.since), 2)} | self.seen
+    self.result = {"why": why, "loose": loose, "phase": self.phase, "time": round(now - (self.began or self.since), 2)} | self.seen
     self.log(f"steer test: {self.result}")
     if self.mode == "park":
       self.refused = self.order[0]
@@ -135,9 +136,10 @@ class ParkSteer:
 
   def trouble(self, CS, CC, signalling, now) -> str:
     gear = structs.CarState.GearShifter
+    gears = (gear.drive, gear.reverse, gear.neutral) if self.mode == "park" else (gear.drive, gear.reverse)
     self.hands = None if abs(self.torque) < HANDS else self.hands if self.hands is not None else now
     return ("" if CS.canValid else "CAN 訊號不正常") or self.pedals(CS) or \
-           ("OP 還開著" if CC.enabled or CC.latActive else "") or ("" if CS.gearShifter in (gear.drive, gear.reverse) else "只能在 D 或 R，P 檔方向機不給轉") or \
+           ("OP 還開著" if CC.enabled or CC.latActive else "") or ("" if CS.gearShifter in gears else "只能在 D 或 R，P 檔方向機不給轉") or \
            ("方向燈開著" if signalling or self.mode != "park" and (CS.leftBlinker or CS.rightBlinker) else "") or \
            ("" if now - min(self.wheel[1], self.answer[1], self.state[1]) < FRESH else "收不到方向盤或停車電腦的訊號") or \
            ("" if self.state[0] == STANDBY else "原廠自動停車在用") or ("方向機報故障" if self.fault else "") or \
@@ -148,7 +150,9 @@ class ParkSteer:
       return []
     asked, self.asked = self.asked, None
     session, order, stamp = self.order
-    parks = order is not None and now - stamp < PARK_FRESH and CS.gearShifter in (structs.CarState.GearShifter.drive, structs.CarState.GearShifter.reverse)
+    gear = structs.CarState.GearShifter  # N is on the way from D to R: what holds the wheel goes on, or it would have to take hold of a turned one
+    parks = order is not None and now - stamp < PARK_FRESH and (CS.gearShifter in (gear.drive, gear.reverse) or
+                                                                self.phase is not None and CS.gearShifter == gear.neutral)
     if self.phase is not None and self.mode == "park" and not parks:
       self.phase = self.began = None  # it does not want the wheel now, or the driver shifts
     if self.phase is None and parks and session != self.refused:
@@ -161,13 +165,15 @@ class ParkSteer:
       self.phase, self.mode, self.since, self.start, self.way, self.hands = "ask", asked, now, angle, 0.0, None
       self.seen = {"mode": asked, "start": angle, "most_left": angle, "most_right": angle, "way": 0.0, "fastest": 0.0, "off": 0.0, "torque": 0, "drops": 0}
       self.drops = []
-    why = self.trouble(CS, CC, signalling, now) or ("" if self.phase != "ask" or self.mode == "park" or abs(angle) < MAX_START else "方向盤先回正一點")
+    why = self.trouble(CS, CC, signalling, now)
     self.way += CS.vEgo * dt
-    self.rolls = CS.vEgo > 0.05
     self.seen |= {"most_left": max(self.seen["most_left"], angle), "most_right": min(self.seen["most_right"], angle), "fault": self.fault,
                   "way": round(self.way, 1), "fastest": max(self.seen["fastest"], round(CS.vEgo * 3.6, 1))}
     if why:
       self.end(why, now)
+      return []
+    if self.phase != "steer" and abs(angle) > GRAB:
+      self.end("方向盤先回正", now, True)
       return []
     if self.phase == "pause":
       if now - self.since < PAUSE or abs(self.speed) > REST:  # it springs back when it is let go. Taken hold of while it moves it knocks
@@ -188,8 +194,8 @@ class ParkSteer:
         self.seen["before"] = list(self.trace)
       self.drops = [t for t in self.drops if now - t < AGAIN_TIME] + [now]
       self.seen["drops"] += 1
-      if len(self.drops) >= AGAIN:
-        self.end(self.why_dropped(now), now)
+      if len(self.drops) >= AGAIN or abs(angle) > GRAB:
+        self.end(self.why_dropped(now), now, True)
       else:
         self.phase, self.since = "pause", now
       return []
@@ -197,13 +203,10 @@ class ParkSteer:
 
   def why_dropped(self, now) -> str:
     off, torque = self.worst
-    why = "方向盤跟不上" if off > PANDA_OFF else "方向盤太重或手太用力" if torque > PANDA_TORQUE else ""
-    return f"{why}，已停止" if why else "方向機一直放掉" if now - self.sent < 0.05 else "C4 底層擋住了，原因不明"
+    return "方向盤跟不上" if off > PANDA_OFF else "方向盤力道太大" if torque > PANDA_TORQUE else "方向機放掉了" if now - self.sent < 0.05 else "C4 底層擋住了"
 
   def turn(self, angle, dt, now):
     rate, steps, relative = MODES[self.mode] if self.mode != "park" else (PARK_RATE, [(self.order[1], math.inf)], False)
-    if self.mode == "park" and not self.rolls:
-      rate = STANDING_RATE
     target, stay = steps[self.step]
     target += self.start if relative else 0.0
     # not faster than it can stop at the target, and slower while the steering works hard or somebody holds the wheel a little

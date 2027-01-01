@@ -95,24 +95,61 @@ class TestParkSteer(unittest.TestCase):
     self.assertLess(result["off"], 20.0)
     self.check(car, 120.0)
 
-  def test_asks_again_when_the_steering_lets_go(self):
-    car = self.start("full")
-    car.lets_go = [102.0, 104.2, 111.0, 116.0]
-    result = car.step(3000)
-    self.assertEqual((result["why"], result["drops"]), ("完成", 4))
-    self.assertAlmostEqual(result["most_right"], -420.0, delta=2.0)
-    self.assertLess(result["off"], 20.0)
+  def test_asks_again_near_straight_only(self):
+    car = Car(angle=3.0)
+    car.lets_go = [101.0, 102.0, 103.0]
+    self.park(car, 5.0, 500)
+    self.assertIsNone(car.test.result)
+    self.assertEqual(car.test.seen["drops"], 3)
     states = [s for s, _ in car.sent]
-    self.assertEqual(sum(a == 5 and b == 4 for a, b in zip(states, states[1:], strict=False)), 4)  # and every time it asks first
-    for a, b in zip(car.sent, car.sent[1:], strict=False):
-      self.assertLess(abs(a[1] - b[1]), 2.0 if a[0] <= b[0] else 15.0)  # from where the wheel is
-    car = self.start("full")
-    car.lets_go = [101.0 + 0.5 * i for i in range(7)]
-    self.assertIn("C4 底層擋住了", car.step(2500)["why"])  # too often. The echo of the panda is missing here
-    car = self.start("full", 100)
+    self.assertEqual(sum(a == 5 and b == 4 for a, b in zip(states, states[1:], strict=False)), 3)
+    car = Car(angle=3.0)
+    car.lets_go = [105.0]
+    self.park(car, 200.0, 900)  # lets go far from straight: that is the end, it would kick
+    self.assertTrue(car.test.result["loose"])
+    self.assertNotIn(4, [s for s, _ in car.sent[20:]])
+    count = len(car.sent)
+    car.angle = 5.0  # the driver brought it back, the guide goes on
+    self.park(car, 200.0, 300, session=8)
+    self.assertGreater(len(car.sent), count + 200)
+    car = Car(angle=3.0)
+    car.lets_go = [101.0 + 0.45 * i for i in range(20)]
+    self.park(car, 5.0, 1200)
+    self.assertTrue(car.test.result["loose"])  # too often
+    car = Car(angle=3.0)
+    self.park(car, 5.0, 100)
     car.answers = False
     car.lets_go = [car.now + 0.5]
-    self.assertEqual(car.step(300)["why"], "方向機沒有答應")
+    self.park(car, 5.0, 400)
+    self.assertEqual(car.test.result["why"], "方向機沒有答應")
+
+  def test_never_takes_hold_of_a_turned_wheel(self):
+    for angle in (380.0, 20.0, -16.0, -193.0):
+      for mode in ("park", "roll", "full", "small"):
+        car = Car(angle=angle)
+        if mode != "park":
+          car.test.asked = mode
+          car.step(100)
+        else:
+          self.park(car, 0.0, 100)
+        self.assertEqual(car.sent, [])
+        self.assertTrue(car.test.result["loose"])
+
+  def test_holds_on_through_neutral(self):
+    car = Car()
+    self.park(car, 300.0, 800)
+    car.CS.gearShifter = Gear.neutral
+    self.park(car, 300.0, 60)
+    car.CS.gearShifter = Gear.reverse
+    self.park(car, 100.0, 500)
+    self.assertIsNone(car.test.result)
+    states = [s for s, _ in car.sent]
+    self.assertEqual(states, sorted(states))
+    self.assertAlmostEqual(car.angle, 100.0, delta=2.0)
+    car = Car()
+    car.CS.gearShifter = Gear.neutral  # but does not begin there
+    self.park(car, 300.0, 100)
+    self.assertEqual(car.sent, [])
 
   def test_a_heavy_wheel_is_waited_for(self):
     """On a standing tyre it turned slower than asked, was 40 degrees behind, and the panda stopped it, six times"""
@@ -127,19 +164,6 @@ class TestParkSteer(unittest.TestCase):
     car.top = 0.005
     self.park(car, -400.0, 400)
     self.assertIn("轉不動", car.test.result["why"])
-
-  def test_takes_hold_again_only_of_a_wheel_at_rest(self):
-    car = Car(angle=0.0)
-    car.springs = 1.2
-    self.park(car, 300.0, 500)
-    car.lets_go = [car.now + 0.2]
-    count = len(car.seen)
-    self.park(car, 300.0, 1000)
-    self.assertIsNone(car.test.result)
-    self.assertAlmostEqual(car.angle, 300.0, delta=2.0)
-    held = [h for h, _ in car.seen[count:]]
-    again = count + held.index(True, held.index(False))
-    self.assertLess(abs(car.seen[again - 1][1] - car.seen[again - 4][1]), 0.5)
 
   def test_slower_when_the_steering_works_hard(self):
     way = []
@@ -204,9 +228,9 @@ class TestParkSteer(unittest.TestCase):
       car.step()
 
   def test_follows_the_phone(self):
-    car = Car(angle=380.0)  # a parking goes on with the wheel far turned
+    car = Car(angle=10.0)
     car.CS.brakePressed, car.CS.leftBlinker = False, True
-    self.park(car, -430.0, 2100)  # slowly, the tyre stands
+    self.park(car, -430.0, 1200)
     self.assertIsNone(car.test.result)
     self.assertAlmostEqual(car.angle, -430.0, delta=2.0)
     car.CS.vEgo, car.CS.standstill = 0.6, False
@@ -215,6 +239,7 @@ class TestParkSteer(unittest.TestCase):
     count = len(car.sent)
     self.park(car, None, 100)  # it has enough
     self.assertEqual(len(car.sent), count)
+    car.angle = 0.0
     car.CS.gearShifter = Gear.neutral  # on the way from D to R
     self.park(car, 50.0, 100)
     self.assertEqual(len(car.sent), count)
@@ -238,15 +263,6 @@ class TestParkSteer(unittest.TestCase):
     self.assertEqual([p[1] for p in car.test.seen["pulses"]], [900])
     self.assertAlmostEqual(car.test.seen["pulses"][0][0], 50, delta=15)
 
-  def test_slower_on_a_standing_tyre(self):
-    far = []
-    for speed in (0.0, 0.6):
-      car = Car()
-      car.CS.vEgo, car.CS.standstill = speed, speed == 0.0
-      self.park(car, 400.0, 400)
-      far.append(car.angle)
-    self.assertLess(far[0], 0.65 * far[1])
-
   def test_what_ends_a_parking(self):
     for name, change in {"engaged": lambda c: setattr(c.CC, "enabled", True), "fast": lambda c: setattr(c.CS, "vEgo", 1.5),
                          "hands": lambda c: setattr(c, "torque", -400), "stock": lambda c: setattr(c, "stock", 4),
@@ -260,17 +276,15 @@ class TestParkSteer(unittest.TestCase):
       car.CC.enabled, car.CS.vEgo, car.torque, car.stock, car.fault, car.follows = False, 0.0, 0, 3, False, True
       self.park(car, 300.0, 200)
       self.assertEqual(len(car.sent), count, name)  # not again by itself
+      car.angle = 0.0
       self.park(car, 300.0, 50, session=8)
       self.assertGreater(len(car.sent), count, name)
 
   def test_never_a_wild_angle(self):
     for angle in (9000.0, math.inf, math.nan):
-      car = Car(angle=400.0)
-      self.park(car, angle, 300)
+      car = Car(angle=10.0)
+      self.park(car, angle, 1200)
       self.assertLessEqual(max((abs(a) for _, a in car.sent), default=0.0), 430.0)
-
-  def test_not_with_the_wheel_far_turned(self):
-    self.assertEqual(self.start(angle=320.0).step()["why"], "方向盤先回正一點")
 
 
 if __name__ == "__main__":

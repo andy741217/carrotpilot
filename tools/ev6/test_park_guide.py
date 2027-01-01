@@ -1,6 +1,9 @@
 """The guide for a parking: a driver who does what the phone says, a car with a slow steering wheel, and sensors that are a little wrong"""
+import json
 import math
+import os
 import random
+import tempfile
 import time
 import unittest
 from unittest import mock
@@ -10,7 +13,16 @@ from openpilot.system.mapweb.park_guide import ParkGuide, Space, curvature, move
 from openpilot.system.mapweb.spaces import Spaces
 
 
+def drive_count(drive):
+  """So that every result has a time of its own, the drive is faster than the clock"""
+  drive.written += 1
+  return drive.written
+
+
 class Drive:
+  written = 0
+  lets_go, held, jolts, result_file = 0.0, False, 0, None  # how often a second the steering lets go, and whether it holds the wheel
+
   def __init__(self, seed=None, side="left", speed=0.55):
     self.random = random.Random(seed)
     exact = seed is None
@@ -18,6 +30,7 @@ class Drive:
     self.turned, self.bias = (1.0, 0.0) if exact else (self.random.gauss(1, 0.006), math.radians(self.random.gauss(0, 0.02)))
     self.guide, self.here, self.now, self.real = ParkGuide(), Spaces(), 100.0, (0.0, 0.0, 0.0)
     self.gear, self.wheel, self.speed, self.wanted, self.usual, self.react = "D", 0.0, 0.0, None, speed, 0.0
+    self.refused = None
     self.side, self.sign, self.least, self.says, self.free = side, 1 if side == "left" else -1, 9.0, [], True
     self.space = Space(-self.guide.BACK_OF_US, self.guide.FACE, self.guide.WIDTH)
     with mock.patch.object(module.time, "monotonic", lambda: self.now):
@@ -35,9 +48,20 @@ class Drive:
     say = shown["say"]
     if not self.says or self.says[-1].split(" ")[0] != say.split(" ")[0]:
       self.says.append(say)
-    if order is not None and order["steer"]:
-      self.wanted = order["angle"]
+    if order is not None and order["steer"] and order["session"] != self.refused:
+      if not self.held and abs(self.wheel) > 15.0:  # it would kick
+        self.jolts += 1
+      self.held, self.wanted = True, order["angle"]
       self.wheel += min(max(self.wanted - self.wheel, -4.5), 4.5)
+      if self.lets_go and abs(self.wheel) > 15.0 and self.random.random() < self.lets_go * 0.05:
+        self.held, self.refused = False, order["session"]
+        with open(self.result_file, "w") as f:
+          json.dump({"why": "方向機放掉了", "loose": True, "mode": "park"}, f)
+        os.utime(self.result_file, (time.time() + 0.01 * drive_count(self),) * 2)
+    else:
+      self.held = False
+    if say == "你來把方向盤轉正":
+      self.wheel -= min(max(self.wheel, -6.0), 6.0)
     x, y, h = self.real
     self.least = min(self.least, self.space.room([(x, self.sign * y, self.sign * h)]))
     go = say.startswith("慢慢")
@@ -128,10 +152,33 @@ class TestParkGuide(unittest.TestCase):
       if drive.step()["stage"] == "done":
         break
 
+  def test_goes_on_after_the_steering_let_go(self):
+    """The driver brings the wheel back, the rest is planned anew. The steering never has to take hold of a turned wheel"""
+    done, loose = 0, 0
+    with tempfile.TemporaryDirectory() as root, mock.patch.object(ParkGuide, "RESULT", os.path.join(root, "result")):
+      for seed in range(24):
+        drive = Drive(seed, side=("left", "right")[seed % 2])
+        drive.lets_go, drive.result_file = 1 / 23, ParkGuide.RESULT
+        shown = drive.run(600)
+        self.assertEqual(drive.jolts, 0, drive.says)
+        self.assertIn(shown["stage"], ("done", "end"), drive.says)
+        loose += drive.guide.let
+        done += shown["stage"] == "done"
+        if shown["stage"] == "done":
+          self.assertLess(abs(drive.off()[0]), 0.3)
+    print(f"let go {loose} times in 24 parkings, {done} came to the end")
+    self.assertGreater(loose, 10)
+    self.assertGreaterEqual(done, 20)
+
+  def test_holds_the_wheel_while_the_gear_changes(self):
+    drive = Drive()
+    shown = drive.run()
+    self.assertEqual((shown["stage"], drive.jolts), ("done", 0), drive.says)
+
   def test_the_wheel_has_to_be_straight_first(self):
     guide = ParkGuide()
     guide.kept, guide.stage = (0.0, 0.0, 0.0, 0.0), "kept"
-    for angle, straight in ((334.0, False), (-120.0, False), (60.0, True)):
+    for angle, straight in ((334.0, False), (-120.0, False), (10.0, True)):
       guide.ready, guide.checked, guide.now = True, math.inf, 100.0
       here = type("Here", (), {"x": 4.0, "y": 0.0, "heading": 0.0, "way": 4.0, "t": 100.0})()
       guide.face_it, guide.pose = lambda here: None, lambda here: (4.0, 0.0, 0.0)
