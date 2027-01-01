@@ -7,12 +7,12 @@ from opendbc.car.structs import car
 import openpilot.cereal.messaging as messaging
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
-from openpilot.common.realtime import config_realtime_process, DT_CTRL, Priority, Ratekeeper
+from openpilot.common.realtime import config_realtime_process, DT_CTRL, DT_MDL, Priority, Ratekeeper
 from openpilot.common.swaglog import cloudlog
 
 from opendbc.car.car_helpers import interfaces
 from opendbc.car.vehicle_model import VehicleModel
-from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature
+from openpilot.selfdrive.controls.lib.drive_helpers import clip_curvature, get_curvature_from_plan
 from openpilot.selfdrive.controls.lib.latcontrol import LatControl
 from openpilot.selfdrive.controls.lib.latcontrol_pid import LatControlPID
 from openpilot.selfdrive.controls.lib.latcontrol_angle import LatControlAngle, STEER_ANGLE_SATURATION_THRESHOLD
@@ -62,6 +62,8 @@ class Controls(ControlsExt):
     self.LoC = LongControl(self.CP, self.CP_SP)
     self.VM = VehicleModel(self.CP)
     self.ev6_city_delay = ev6_angle_servo.read_city_delay(self.CP, self.params)
+    self.turn_exit = ev6_angle_servo.TurnExit() if ev6_angle_servo.read_city_delay(self.CP, self.params, ev6_angle_servo.EXIT_PARAM) else None
+    self.turn_exit_curvature = 0.0
     self.LaC: LatControl
     if self.CP.steerControlType == car.CarParams.SteerControlType.angle:
       self.LaC = LatControlAngle(self.CP, self.CP_SP, self.CI, DT_CTRL)
@@ -147,10 +149,15 @@ class Controls(ControlsExt):
       new_desired_curvature = self.sm['lateralManeuverPlan'].desiredCurvature if CC.latActive else self.curvature
     else:
       new_desired_curvature = model_v2.action.desiredCurvature if CC.latActive else self.curvature
-    self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
     lat_delay = self.sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS
     if self.ev6_city_delay:
       lat_delay = ev6_angle_servo.city_delay(lat_delay, CS.vEgo)
+    if self.turn_exit is not None:
+      if self.sm.updated['modelV2']:
+        self.turn_exit_curvature = self.update_turn_exit(CS, model_v2, lat_delay, sr, CC.latActive)
+      if CC.latActive and not self.sm.valid['lateralManeuverPlan']:
+        new_desired_curvature += self.turn_exit_curvature
+    self.desired_curvature, curvature_limited = clip_curvature(CS.vEgo, self.desired_curvature, new_desired_curvature, lp.roll)
 
     actuators.curvature = self.desired_curvature
     torque_kwargs = {}
@@ -175,6 +182,18 @@ class Controls(ControlsExt):
         setattr(actuators, p, 0.0)
 
     return CC, lac_log
+
+  def update_turn_exit(self, CS, model_v2, lat_delay, steer_ratio, lat_active) -> float:
+    """What to add to the model's curvature on the way out of a turn, see ev6_angle_servo.py. modelV2 in the log stays as the model said it"""
+    yaws, rates = model_v2.orientation, model_v2.orientationRate
+    if not lat_active or CS.vEgo < ev6_angle_servo.EXIT_SPEEDS[0] or CS.vEgo > ev6_angle_servo.EXIT_SPEEDS[-1] or not len(yaws.z) or not len(rates.z):
+      self.turn_exit.reset()
+      return 0.0
+    action_t = lat_delay + 1.5 * DT_MDL  # as in modeld
+    path = get_curvature_from_plan(list(yaws.z), list(rates.z), list(yaws.t), CS.vEgo, action_t)
+    degrees = math.degrees(self.CP.wheelbase * steer_ratio)
+    against = CS.steeringPressed and CS.steeringTorque * CS.steeringAngleDeg <= 0  # a hand that holds the wheel in the turn wants the same
+    return self.turn_exit.update(model_v2.action.desiredCurvature * degrees, path * degrees, CS.vEgo, not against) / degrees
 
   def publish(self, CC, lac_log):
     CS = self.sm['carState']

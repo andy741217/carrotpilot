@@ -1,10 +1,12 @@
-"""Offline tests: what happens in a turn in town when the wheel cannot keep up with the model (TurnSlowdown in selfdrive/controls/lib/ev6_curve_limit.py)."""
+"""Offline tests for turns in town: slower when the wheel cannot keep up (TurnSlowdown in ev6_curve_limit.py), and out of the turn no earlier than the
+model's own path (TurnExit in ev6_angle_servo.py)."""
 import re
 import unittest
 from pathlib import Path
 
 import numpy as np
 
+from openpilot.selfdrive.controls.lib.ev6_angle_servo import EXIT_MOST, TurnExit
 from openpilot.selfdrive.controls.lib.ev6_curve_limit import RESUMED, TURN_BRAKE, TURN_HINT_REST, TURN_LEAST, TurnSlowdown, turn_torque
 
 DT = 0.05
@@ -88,6 +90,48 @@ class TestTurnSlowdown(unittest.TestCase):
   def test_setting(self):
     keys = (ROOT / "openpilot/common/params_keys.h").read_text()
     self.assertRegex(keys, re.escape('{"Ev6TurnSlowdown", {PERSISTENT | BACKUP, BOOL, "0"}}'))
+
+    self.assertRegex(keys, re.escape('{"Ev6TurnExit", {PERSISTENT | BACKUP, BOOL, "0"}}'))
+
+
+class TestTurnExit(unittest.TestCase):
+  # a right turn from an rlog, every 0.25 s from 30.0 s: what the model asks and what its path needs, degrees
+  ASKED = [197, 198, 197, 190, 179, 156, 130, 92, 41, 10, 7, 11]
+  PATH = [203, 210, 207, 205, 218, 205, 180, 160, 114, 50, 0, -5]
+
+  def drive(self, asked, path, speed=4.5, active=True):
+    turn_exit = TurnExit()
+    return np.array([turn_exit.update(float(a), float(p), speed, active) for a, p in zip(asked, path, strict=True)])
+
+  def series(self, values, side=1):
+    return side * np.interp(np.arange(0, (len(values) - 1) * 0.25, DT), np.arange(len(values)) * 0.25, values)
+
+  def test_measured_turn(self):
+    for side in (1, -1):
+      asked, path = self.series(self.ASKED, side), self.series(self.PATH, side)
+      extra = self.drive(asked, path) * side
+      self.assertGreater(extra.max(), 25.0)
+      self.assertLessEqual(extra.max(), EXIT_MOST)
+      self.assertGreaterEqual(extra.min(), 0.0)
+      self.assertEqual(np.abs(extra[:10]).max(), 0.0)  # not on the way in
+      self.assertEqual(extra[-5:].max(), 0.0)  # all gone once the path is straight
+      more = extra > 1.0
+      self.assertLess((extra - np.maximum((path - asked) * side, 0.0))[more].max(), 12.0)  # not past the path, but for the step back
+
+  def test_left_alone(self):
+    turn = np.concatenate([np.linspace(0, 200, 40), np.full(20, 200), np.linspace(200, 0, 40)])
+    self.assertEqual(np.abs(self.drive(turn, turn)).max(), 0.0)  # both agree
+    self.assertEqual(np.abs(self.drive(turn, turn * 0.8)).max(), 0.0)  # the path is straighter
+    self.assertEqual(np.abs(self.drive(turn * 0.2, turn * 0.25)).max(), 0.0)  # a bend
+    self.assertEqual(np.abs(self.drive(-turn, turn)).max(), 0.0)  # the other way
+    asked, path = self.series(self.ASKED), self.series(self.PATH)
+    for change in ({"speed": 2.4}, {"speed": 11.1}, {"active": False}):
+      self.assertEqual(np.abs(self.drive(asked, path, **change)).max(), 0.0, change)
+    self.assertEqual(self.drive([float("nan")] * 3, [100.0] * 3).max(), 0.0)
+
+  def test_does_not_jump(self):
+    asked, path = np.r_[np.full(20, 200.0), np.full(20, 120.0), np.full(20, 0.0)], np.r_[np.full(40, 200.0), np.full(20, 0.0)]
+    self.assertLessEqual(np.abs(np.diff(self.drive(asked, path))).max(), 10.001)
 
 
 if __name__ == "__main__":

@@ -260,6 +260,12 @@ sections:
     description: 時速 8 到 40 轉彎，扭矩到頂而且方向盤落後模型 25 度以上時，輕輕減速（最多 -1.2 m/s²，不低於時速 8），讓方向盤跟上。模型和轉向都不變。你踩著油門時不會煞車，只在螢幕提示鬆油門。熄火才能改，下次發動生效。
     enablement:
     - $ref: '#/macros/offroad'
+  - key: Ev6TurnExit
+    widget: toggle
+    title: 出彎參考模型路線
+    description: 時速約 9 到 40 轉彎，模型的轉向指令比它自己規劃的路線更早回正時，往路線補回一部分（最多 30 度）。路線說該回正就跟著回正，不會硬撐。你出力往回轉時不補。需要開啟角度伺服。熄火才能改，下次發動生效。
+    enablement:
+    - $ref: '#/macros/offroad'
   - key: Ev6CityDelay
     widget: toggle
     title: 市區轉向緊跟模型
