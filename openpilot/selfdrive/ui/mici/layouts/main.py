@@ -5,7 +5,8 @@ from openpilot.selfdrive.ui.mici.layouts.home import MiciHomeLayout
 from openpilot.selfdrive.ui.mici.layouts.settings.settings import SettingsLayout
 from openpilot.selfdrive.ui.mici.layouts.offroad_alerts import MiciOffroadAlerts
 from openpilot.selfdrive.ui.mici.onroad.augmented_road_view import AugmentedRoadView
-from openpilot.selfdrive.ui.ui_state import device, ui_state
+from openpilot.selfdrive.ui.mici.onroad.park_page import ParkPage
+from openpilot.selfdrive.ui.ui_state import UIStatus, device, ui_state
 from openpilot.selfdrive.ui.mici.layouts.onboarding import OnboardingWindow
 from openpilot.selfdrive.ui.body.layouts.onroad import BodyLayout
 from openpilot.system.ui.widgets import Widget
@@ -38,16 +39,20 @@ class MiciMainLayout(Scroller):
     self._settings_layout = SettingsLayout()
     self._car_onroad_layout = AugmentedRoadView(bookmark_callback=self._on_bookmark_clicked)
     self._body_onroad_layout = BodyLayout()
+    self._park_page = ParkPage()  # beside the road view while the phone leads through a parking
+    self._park_page.set_visible(False)
+    self._parking = self._park_scroll = False
 
     # Initialize widget rects
     for widget in (self._home_layout, self._alerts_layout, self._settings_layout,
-                   self._car_onroad_layout, self._body_onroad_layout):
+                   self._car_onroad_layout, self._park_page, self._body_onroad_layout):
       # TODO: set parent rect and use it if never passed rect from render (like in Scroller)
       widget.set_rect(rl.Rectangle(0, 0, gui_app.width, gui_app.height))
 
     self._scroller.add_widgets([
       self._home_layout,
       self._car_onroad_layout,
+      self._park_page,
       self._body_onroad_layout,
     ])
     self._scroller.set_reset_scroll_at_show(False)
@@ -72,7 +77,27 @@ class MiciMainLayout(Scroller):
   @property
   def _onroad_layout(self) -> Widget:
     # For scroll_to
+    if self._parking and self._park_page.is_visible:
+      return self._park_page
     return self._body_onroad_layout if ui_state.is_body else self._car_onroad_layout
+
+  def _update_parking(self):
+    """The page of the parking opens by itself, and goes once it is over and out of sight"""
+    parking = ui_state.started and not ui_state.is_body and ui_state.status == UIStatus.DISENGAGED and self._park_page.active()
+    if parking != self._parking:
+      self._parking = parking
+      self._car_onroad_layout.set_bookmark_enabled(not parking)  # the same swipe opens the page
+      self._park_scroll = parking
+      if parking:
+        self._park_page.set_visible(True)
+    elif self._park_scroll:  # one frame later, when it has its place
+      self._park_scroll = False
+      gui_app.pop_widgets_to(self, lambda: self._scroll_to(self._onroad_layout))
+    elif not parking and self._park_page.is_visible:
+      if abs(self._park_page.rect.x) >= gui_app.width - 1:
+        self._park_page.set_visible(False)
+      else:
+        self._scroll_to(self._onroad_layout if ui_state.started else self._home_layout)
 
   def _setup_callbacks(self):
     self._alerts_layout.set_pairing_callback(self._settings_layout.show_pairing)
@@ -104,6 +129,8 @@ class MiciMainLayout(Scroller):
     # Don't pop if onboarding
     if gui_app.widget_in_stack(self._onboarding_window):
       return
+
+    self._update_parking()
 
     if ui_state.started != self._prev_onroad:
       self._prev_onroad = ui_state.started

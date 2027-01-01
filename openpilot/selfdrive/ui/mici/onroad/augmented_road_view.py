@@ -74,7 +74,7 @@ class BookmarkIcon(Widget):
 
   def is_swiping_left(self) -> bool:
     """Check if currently swiping left (for scroller to disable)."""
-    return self._is_swiping_left
+    return self._is_swiping_left and self.enabled
 
   def interacting(self):
     interacting, self._interacting = self._interacting, False
@@ -200,6 +200,9 @@ class AugmentedRoadView(CameraView):
   def is_swiping_left(self) -> bool:
     """Check if currently swiping left (for scroller to disable)."""
     return self._bookmark_icon.is_swiping_left()
+
+  def set_bookmark_enabled(self, enabled: bool):
+    self._bookmark_icon.set_enabled(enabled)
 
   def _update_state(self):
     super()._update_state()

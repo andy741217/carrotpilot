@@ -36,6 +36,7 @@ from openpilot.selfdrive.car.moving import STEER_TO_CURVE, ground_speed, turn_ra
 from openpilot.selfdrive.navigation import google_guide, offline_route
 from openpilot.system.mapweb.lane_log import LaneLog
 from openpilot.system.mapweb.park_guide import ParkGuide
+from openpilot.system.mapweb.park_screen import ParkScreen
 from openpilot.system.mapweb.road_map import LaneCount, OwnRoad, keep_dashes, markings, repaint, street_lamps, surfaces
 from openpilot.system.mapweb.stock_camera import StockCamera
 from openpilot.system.mapweb.vehicle_types import Recogniser
@@ -576,7 +577,7 @@ class Snapshot:
     self.spaces = SpacesFeed()
     self.space_t, self.space = -math.inf, None
     self.park_button, self.park_order, self.park_press = ParkButton(), None, 0
-    self.guide = ParkGuide()
+    self.guide, self.screen = ParkGuide(), ParkScreen()
     self.park_way = 0.0
     self.recogniser = None  # what the picture of the C4 shows, see vehicle_types.py
     self.loader = tiles.RoadLoader(Path(map_root) / "offline", log)
@@ -704,6 +705,7 @@ class Snapshot:
     gear = {"drive": "D", "reverse": "R"}.get(str(getattr(cs, "gearShifter", "")), "")
     guide, order = self.guide.update(now, self.spaces.spaces, gear, self.spaces.wheel, self.spaces.speed, cs is not None and not engaged)
     self.park_order = order or self.park_order
+    self.screen.show(guide, now)
     if guide is not None:
       out["guide"] = guide
     park = self.park(cs, now, search) if guide is None else None
