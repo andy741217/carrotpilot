@@ -19,6 +19,7 @@ class Car:
     finally:
       module.supported = original
     self.lets_go, self.agreed = [], False
+    self.top, self.springs, self.seen = 4.0, 0.0, []  # deg that the wheel turns in 10 ms, and goes back by when it is let go
     self.angle, self.answers, self.follows, self.now = angle, answers, follows, 100.0
     self.asking, self.answer, self.torque, self.stock, self.fault, self.sent = 0, 1, 0, 3, False, []
     self.CS = Obj(canValid=True, standstill=True, vEgo=0.0, brakePressed=True, gasPressed=False, gearShifter=Gear.drive, leftBlinker=False, rightBlinker=False)
@@ -45,7 +46,10 @@ class Car:
         state, angle = data[11] >> 2, int.from_bytes(data[12:14], "little", signed=True) / 10
         self.sent.append((state, angle))
         if state == 5 and self.follows:
-          self.angle += max(-4.0, min(4.0, 0.1 * (angle - self.angle)))  # late by 0.1 s
+          self.angle += max(-self.top, min(self.top, 0.1 * (angle - self.angle)))  # late by 0.1 s
+      if not self.agreed:
+        self.angle -= max(-self.springs, min(self.springs, self.angle))
+      self.seen.append((self.agreed, self.angle))
     return self.test.result
 
 
@@ -93,8 +97,8 @@ class TestParkSteer(unittest.TestCase):
 
   def test_asks_again_when_the_steering_lets_go(self):
     car = self.start("full")
-    car.lets_go = [102.0, 104.2, 109.0, 113.0]
-    result = car.step(2500)
+    car.lets_go = [102.0, 104.2, 111.0, 116.0]
+    result = car.step(3000)
     self.assertEqual((result["why"], result["drops"]), ("完成", 4))
     self.assertAlmostEqual(result["most_right"], -420.0, delta=2.0)
     self.assertLess(result["off"], 20.0)
@@ -104,11 +108,50 @@ class TestParkSteer(unittest.TestCase):
       self.assertLess(abs(a[1] - b[1]), 2.0 if a[0] <= b[0] else 15.0)  # from where the wheel is
     car = self.start("full")
     car.lets_go = [101.0 + 0.5 * i for i in range(7)]
-    self.assertEqual(car.step(2500)["why"], "C4 底層擋住了")  # too often. The echo of the panda is missing here
+    self.assertIn("C4 底層擋住了", car.step(2500)["why"])  # too often. The echo of the panda is missing here
     car = self.start("full", 100)
     car.answers = False
     car.lets_go = [car.now + 0.5]
     self.assertEqual(car.step(300)["why"], "方向機沒有答應")
+
+  def test_a_heavy_wheel_is_waited_for(self):
+    """On a standing tyre it turned slower than asked, was 40 degrees behind, and the panda stopped it, six times"""
+    for top in (0.2, 0.35, 0.6):
+      car = Car(angle=0.0)
+      car.top = top
+      self.park(car, -400.0, 2500)
+      self.assertIsNone(car.test.result)
+      self.assertAlmostEqual(car.angle, -400.0, delta=2.0)
+      self.assertLessEqual(max(abs(a - w) for (s, a), (_, w) in zip(car.sent, car.seen[-len(car.sent):], strict=True) if s == 5), 26.0)
+    car = Car(angle=0.0)
+    car.top = 0.005
+    self.park(car, -400.0, 400)
+    self.assertIn("轉不動", car.test.result["why"])
+
+  def test_takes_hold_again_only_of_a_wheel_at_rest(self):
+    car = Car(angle=0.0)
+    car.springs = 1.2
+    self.park(car, 300.0, 500)
+    car.lets_go = [car.now + 0.2]
+    count = len(car.seen)
+    self.park(car, 300.0, 1000)
+    self.assertIsNone(car.test.result)
+    self.assertAlmostEqual(car.angle, 300.0, delta=2.0)
+    held = [h for h, _ in car.seen[count:]]
+    again = count + held.index(True, held.index(False))
+    self.assertLess(abs(car.seen[again - 1][1] - car.seen[again - 4][1]), 0.5)
+
+  def test_slower_when_the_steering_works_hard(self):
+    way = []
+    for torque in (0, 300, -340):
+      car = Car(angle=0.0)
+      self.park(car, 300.0, 50)
+      car.torque = torque
+      self.park(car, 300.0, 100)
+      way.append(car.angle)
+    self.assertGreater(way[0], way[1] + 10)
+    self.assertGreater(way[1], way[2] + 5)
+    self.assertGreater(way[2], 15)
 
   def test_roll(self):
     car = self.start("roll", 500)
