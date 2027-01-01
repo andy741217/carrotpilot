@@ -5,7 +5,8 @@ while we drive over it: what was seen ahead is still known beside and behind us.
 us in 90 % of the time, and in 3 % without that memory.
 
 Display only, and no more than that may hang on it: the radars don't tell how high something is, so a sign above the road looks like something in our lane.
-That is why nothing single is shown there. And what no radar reports is not shown either: an empty place is not a free one.
+That is why something single is shown there only once we are so near that the beam passes below a sign. And what no radar reports is not shown either: an
+empty place is not a free one.
 Only from SHOWN on. In town it has not been tried yet, and parked cars have their own list there (traffic.py).
 """
 import math
@@ -20,7 +21,9 @@ BACK, AHEAD = -45.0, 90.0  # m that the page gets
 KEEP = -60.0
 POSTS = 13.0, 1.0      # m along and across between two posts of one rail: not every one shines
 SHORTEST = 6.0         # m, less is no rail
-OUR_LANE = 2.4         # m to the side: nothing single is shown in there
+OUR_LANE = 2.4         # m to the side: what is single in there may be a sign above the road
+ON_ROAD, NOW = 22.0, 0.3  # m ahead: a sign is out of the beam long before (at 37 and 27 m on the film of 2027-01-01), so what is still reported that
+#                           near, within that many s, stands on the road, whatever it is
 NEAR, GONE = (10.0, 30.0, 1.5), 0.5  # what stands right ahead is reported all the time. s without, and it was above the road
 VEHICLES = 3.5, 1.8    # m around a vehicle that are its own
 EVERY = 0.2            # s
@@ -90,7 +93,7 @@ class Standing:
     if now - self.made >= EVERY:
       self.made, self.id = now, self.id + 1
       self.tidy(now)
-      self.out = self.shapes([(k.x, k.y) for k in around.vehicles] if around is not None else [], beyond)
+      self.out = self.shapes([(k.x, k.y) for k in around.vehicles] if around is not None else [], beyond, now, v)
     lines, things = self.out
     self.rails = [list(zip(line[::2], line[1::2], strict=True)) for line in lines]
     return {"id": self.id, "rails": lines, "things": things}
@@ -122,20 +125,20 @@ class Standing:
     self.cells = keep
     self.driven = {key: t for key, t in self.driven.items() if now - t < MEMORY}
 
-  def shapes(self, vehicles, beyond):
+  def shapes(self, vehicles, beyond, now, v):
     """(rails, single things), on the grid's own ground. A rail: [x, y, x, y, ...], from behind us to ahead"""
     posts = []
     for key, cell in self.cells.items():
       if cell[0] >= NEED and key not in self.driven:
         x, y = self.ours(cell[2] / cell[4], cell[3] / cell[4])
         if BACK < x < AHEAD:
-          posts.append([x, y, cell[0]])
+          posts.append([x, y, cell[0], cell[1]])
     posts.sort()
     rails = []  # of each the posts so far
     for post in posts:
       best = None
       for rail in reversed(rails):
-        x, y, _ = rail[-1]
+        x, y, *_ = rail[-1]
         if post[0] - x > POSTS[0]:
           continue
         ys = [q[1] for q in rail[-4:]]
@@ -157,8 +160,11 @@ class Standing:
       else:
         weight = sum(q[2] for q in rail)
         x, y = (sum(q[i] * q[2] for q in rail) / weight for i in (0, 1))
-        if max(q[2] for q in rail) >= SINGLE and abs(y) > OUR_LANE and not any(abs(x - a) < VEHICLES[0] and abs(y - b) < VEHICLES[1] for a, b in vehicles):
-          spot = beyond([(x, y)]) if beyond is not None else [(x, y)]
+        late = now - max(q[3] for q in rail)
+        on_road = late < NOW and x + v * late < ON_ROAD  # where it was when it was last reported
+        taken = any(abs(x - a) < VEHICLES[0] and abs(y - b) < VEHICLES[1] for a, b in vehicles)
+        if max(q[2] for q in rail) >= SINGLE and (abs(y) > OUR_LANE or on_road) and not taken:
+          spot = beyond([(x, y)]) if beyond is not None and abs(y) > OUR_LANE else [(x, y)]
           things += [[round(q, 1) for q in self.place(*spot[0])]] if spot else []
     return lines, things
 
@@ -166,7 +172,7 @@ class Standing:
   def even(rail):
     """Its middle every 2 m, smooth"""
     line = []
-    for x, y, w in rail:
+    for x, y, w, _ in rail:
       if line and x - line[-1][0] / line[-1][2] < 2.0:
         q = line[-1]
         q[0], q[1], q[2] = q[0] + x * w, q[1] + y * w, q[2] + w

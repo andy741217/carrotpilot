@@ -21,7 +21,7 @@ class Drive:
   def go(self, seconds):
     for _ in range(round(seconds * 20)):
       self.t, self.x = self.t + 0.05, self.x + self.v * 0.05
-      still = [round(10 * q) for x, y in self.things if 10.0 < x - self.x < 60.0 for q in (x - self.x, y)]
+      still = [round(10 * q) for x, y in self.things if 5.0 < x - self.x < 60.0 for q in (x - self.x, y)]
       cars = [Obj(x=x if v else x - self.x, y=y, ahead=v, left=0.0, length=4.4, sure=True, sources=3) for x, y, v in self.vehicles]
       self.out = self.standing.update(Obj(still=still, vehicles=cars), self.t, self.v, self.turn, self.t)
     return self
@@ -55,6 +55,19 @@ class TestStanding(unittest.TestCase):
     self.assertAlmostEqual(x, 100.0 - drive.x, delta=0.6)
     self.assertAlmostEqual(y, 6.0, delta=0.4)
     self.assertEqual(Drive((100.0, 6.0), vehicles=[(100.0, 6.0, 0.0)]).go(2.5).single(), [])  # a parked car has its own picture
+
+  def test_on_the_road_or_above_it(self):
+    """A sign is lost before we are near. What is not stands on the road, whatever it is"""
+    def ends(near):
+      drive, seen = Drive((150.0, 0.5)), []
+      for _ in range(110):
+        drive.things = ((150.0, 0.5),) if 150.0 - drive.x - 1.25 > near else ()
+        seen += drive.go(0.05).single()
+      return seen
+    self.assertEqual(ends(27.0), [])
+    seen = ends(5.0)
+    self.assertGreater(len(seen), 3)
+    self.assertLess(max(x for x, _ in seen), 23.0)
 
   def test_where_others_drive_nothing_stands(self):
     self.assertEqual(Drive(*rail(3.5), vehicles=[(x, 3.5, V) for x in range(10, 62, 4)]).go(4).rails(), [])
