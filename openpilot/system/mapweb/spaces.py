@@ -31,7 +31,7 @@ PAST = 3.5  # m from the middle of a space to our rear axle where the car's own 
 class Spaces:
   def __init__(self):
     self.x = self.y = self.heading = self.way = 0.0
-    self.t = None
+    self.t, self.lost, self.fast = None, 0, 0.0  # lost: how often we moved without knowing how far
     self.scans = deque()  # (way, side 1 left -1 right, radar x, radar y, points as an array of x and y)
     self.parts = {1: {}, -1: {}}
     self.mark, self.mark_seen = None, 0.0  # the way at which to stop
@@ -49,7 +49,8 @@ class Spaces:
     elif self.t is not None:
       self.scans.clear()  # nobody knows where we are now
       self.mark = None
-    self.t = t
+      self.lost += max(abs(speed), self.fast) > 0.0
+    self.t, self.fast = t, abs(speed)
     if abs(speed) > MAX_SPEED:
       self.scans.clear()
     while self.scans and self.way - self.scans[0][0] > KEEP:
@@ -166,18 +167,21 @@ class SpacesFeed:
   CREEPING = 0.03  # m/s, less is standing
   RADARS = {base + i: (side, i) for base, side in ((0x270, 1), (0x288, -1)) for i in range(8)}
   RAW = [a.to_bytes(4, "little") for a in RADARS]
+  RAW_SPEED = SPEED.to_bytes(4, "little")
 
   def __init__(self):
     self.spaces = Spaces()
     self.speed = self.wheel = 0.0
     self.back = False
     self.yaw, self.still, self.stood = None, None, 0  # rad/s, what the sensor says while we stand, and for how many events
-    self.wait = 0
+    self.wait, self.quiet = 0, 0
 
   def message(self, raw):
     self.wait -= 1
-    if self.wait > 0 or not any(a in raw for a in self.RAW):
+    self.quiet += 1  # events since the last one that was read. The speed is needed without the radars too
+    if self.wait > 0 or not (any(a in raw for a in self.RAW) or self.quiet > 10 and self.RAW_SPEED in raw):
       return
+    self.quiet = 0
     from openpilot.cereal import messaging
     event = messaging.log_from_bytes(raw)
     radar = []

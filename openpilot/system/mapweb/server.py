@@ -1411,10 +1411,10 @@ def main():
         messaging.drain_sock_raw(can[0])
         snapshot.camera = camera
       for raw in messaging.drain_sock_raw(can[0]):
+        snapshot.spaces.message(raw)  # first: a parking hangs on it, whatever goes wrong in the others
         snapshot.drv.message(raw)
         snapshot.ultrasonic.message(raw)
         snapshot.auto_park.message(raw)
-        snapshot.spaces.message(raw)
         if snapshot.camera is not None:
           camera.message(raw)
 

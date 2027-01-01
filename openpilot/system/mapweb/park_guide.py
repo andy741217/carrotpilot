@@ -172,6 +172,7 @@ class ParkGuide:
   BACK_OF_US, FACE, WIDTH = 1.15, 4.0, 2.7  # m: the driver sits level with the middle of the next space then
   TURNED = 8.0  # deg, near enough to roll
   STRAIGHT = 12.0  # deg: the steering only takes hold of the wheel here (car/park_steer.py, GRAB)
+  STALE, STALE_KEPT, STALE_RUNNING = 0.5, 10.0, 2.5  # s without the speed: it waits, and how long until that is the end
   LOOSE = 6  # times that the steering may let go in one parking
   MOVES = 3
   FAR = 60.0  # m: what the wheels and the yaw sensor tell drifts, then the kept place is not good enough any more
@@ -182,7 +183,7 @@ class ParkGuide:
     self.origin, self.angle, self.ahead, self.from_way, self.rolling, self.moves, self.result = (0.0, 0.0, 0.0), 0.0, 0.0, 0.0, False, 0, None
     self.checked, self.least, self.path, self.began = -math.inf, 9.0, [], 0.0
     self.now, self.stopping = 0.0, False
-    self.better = None
+    self.better, self.silent, self.lost = None, None, 0
     # the angle it holds, whether the steering let go, how often, the number for card, when card said so
     self.last, self.loose, self.let, self.session, self.read = None, False, 0, 0, None
     self.kept, self.ready, self.straight = None, False, 0.0  # where the car stood (x, y, heading, way), whether it gets there from here, m
@@ -233,7 +234,7 @@ class ParkGuide:
 
   def face_it(self, here):
     """The row is square to the car that stood in the space, and we look along it by now, one way or the other"""
-    x, y, heading, _ = self.kept
+    x, y, heading = self.kept[:3]
     self.side = 1 if math.sin(here.heading - heading) > 0 else -1
     self.origin = here.x, here.y, heading + self.side * math.pi / 2
     dx, dy = x - here.x, y - here.y
@@ -244,7 +245,16 @@ class ParkGuide:
     """Shows where the kept space is, while the driver drives out"""
     self.stage = "kept"
     far = here.way - self.kept[3]
-    if far > self.FAR or here.t is None or self.now - here.t > 0.5:
+    stale = self.stale(here)
+    if 0.0 < stale <= self.STALE_KEPT and here.lost == self.kept[4]:
+      self.ready = False
+      self.face_it(here)
+      return self.show("等一下", "在等車速，車子先不要動", self.pose(here)), None
+    if here.lost != self.kept[4]:
+      self.kept = None
+      self.end("中間漏了車速，停回格子再記一次")
+      return self.show("踩煞車", self.why, (0.0, 0.0, 0.0)), None
+    if far > self.FAR or stale:
       self.kept = None
       self.end("開太遠了，位置不準。停回格子再記一次" if far > self.FAR else "收不到車速")
       return self.show("踩煞車", self.why, (0.0, 0.0, 0.0)), None
@@ -278,6 +288,14 @@ class ParkGuide:
     return {"say": say, "hint": hint, "stage": self.stage, "id": self.id, "side": self.side, "ready": self.ready and self.stage == "kept",
             "picture": self.picture(pose)}
 
+  def stale(self, here) -> float:
+    """For how long there is no speed, s, 0 when there is"""
+    if here.t is not None and self.now - here.t <= self.STALE:
+      self.silent = None
+      return 0.0
+    self.silent = self.now if self.silent is None else self.silent
+    return max(self.now - self.silent, 1e-3)
+
   def let_go(self) -> str | None:
     try:
       written = os.path.getmtime(self.RESULT)
@@ -299,7 +317,7 @@ class ParkGuide:
     asked, self.asked = self.asked, None
     standing = speed < STANDING * 2
     if asked == "keep":
-      self.kept, self.ready, self.checked = (here.x, here.y, here.heading, here.way), False, -math.inf
+      self.kept, self.ready, self.checked = (here.x, here.y, here.heading, here.way, here.lost), False, -math.inf
       if not standing:
         self.kept, self.stage = None, None
       else:
@@ -325,7 +343,7 @@ class ParkGuide:
       else:
         self.end("停止了")
     if asked:
-      self.last, self.loose, self.let, self.session = None, False, 0, self.id
+      self.last, self.loose, self.let, self.session, self.lost = None, False, 0, self.id, here.lost
     if self.stage is None:
       return None, None
     if self.stage == "kept":
@@ -333,10 +351,15 @@ class ParkGuide:
     running = self.stage not in ("end", "done")
     if running:
       why = None if now - self.heard < self.HEARD else "手機沒有回應"
-      why = why or ("收不到車速" if here.t is None or now - here.t > 0.5 else "OP 啟動了" if not free else None) or self.let_go()
+      stale = self.stale(here)
+      why = why or ("收不到車速" if stale > self.STALE_RUNNING or here.lost != self.lost else "OP 啟動了" if not free else None) or self.let_go()
       if why:
         self.end(why)
         running = False
+      elif stale:
+        shown = self.show("停，踩煞車", "在等車速", self.pose(here))
+        return shown, {"session": self.session, "stop": True, "steer": False} if self.last is None or gear not in ("D", "R") else \
+                      {"session": self.session, "stop": True, "steer": True, "angle": self.side * self.last}
     pose = self.pose(here)
     steer, say, hint, go = None, "", "", None
     if running and self.loose:

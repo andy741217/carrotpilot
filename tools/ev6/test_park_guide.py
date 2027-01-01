@@ -130,6 +130,10 @@ class TestParkGuide(unittest.TestCase):
         drive.now += 5.0
         drive.here.move(drive.now, 0.0, 0.0)
         shown, order = drive.guide.update(drive.now, drive.here, drive.gear, drive.wheel, 0.0, True)
+      elif name == "can":
+        for _ in range(60):  # it waits for a moment, and says stop
+          shown = drive.step()
+        _, order = drive.guide.update(drive.now, drive.here, drive.gear, drive.wheel, 0.0, drive.free)
       else:
         shown = drive.step()
         _, order = drive.guide.update(drive.now, drive.here, drive.gear, drive.wheel, 0.0, drive.free)
@@ -143,14 +147,19 @@ class TestParkGuide(unittest.TestCase):
       drive.speed, drive.free = speed, free
       self.assertEqual(drive.step()["stage"], "end")
 
-  def test_never_steers_out_of_gear(self):
-    drive = Drive()
+  def test_only_holds_while_the_gear_is_wrong(self):
+    """It keeps the angle that it has, nothing new: after letting go it could not take hold of a turned wheel again"""
+    drive, angle, changes = Drive(), None, 0
     for _ in range(3000):
       shown, order = drive.guide.update(drive.now, drive.here, drive.gear, drive.wheel, drive.speed, True)
-      if "掛" in shown["say"]:
-        self.assertFalse(order and order["steer"])
+      if "掛" in shown["say"] and order and order["steer"]:
+        self.assertEqual(order["angle"], angle)
+        changes += 1
+      angle = order["angle"] if order and order["steer"] else None
       if drive.step()["stage"] == "done":
         break
+    self.assertEqual(drive.guide.stage, "done")
+    self.assertGreater(changes, 0)
 
   def test_goes_on_after_the_steering_let_go(self):
     """The driver brings the wheel back, the rest is planned anew. The steering never has to take hold of a turned wheel"""
@@ -170,6 +179,51 @@ class TestParkGuide(unittest.TestCase):
     self.assertGreater(loose, 10)
     self.assertGreaterEqual(done, 20)
 
+  def test_waits_for_the_speed(self):
+    for seconds, still, stage, lost in ((2.0, True, "kept", 0), (30.0, True, None, 0), (2.0, False, None, 1)):
+      here, guide = Spaces(), ParkGuide()
+      now = 100.0
+      def go(speed, heard=True):
+        nonlocal now
+        now += 0.05
+        if heard:
+          here.move(now, speed, 0.0)  # noqa: B023
+        return guide.update(now, here, "D", 0.0, speed, True)[0]  # noqa: B023
+      guide.press({"side": "keep"})
+      self.assertEqual(go(0.0, False)["say"], "等一下")  # just started
+      self.assertEqual(go(0.0)["say"], "方框記住了")
+      for _ in range(10):
+        go(0.5)
+      if still:
+        go(0.0)
+      said = {go(0.0 if still else 0.5, False)["say"] for _ in range(round(min(seconds, 9.0) / 0.05))}
+      self.assertIn("等一下", said)
+      if seconds > 9:
+        for _ in range(60):
+          last = go(0.0, False)
+        self.assertEqual(last["hint"], "收不到車速")
+        continue
+      last = go(0.0 if still else 0.5)
+      self.assertEqual((here.lost, last["stage"] if stage else None), (lost, stage))
+      if not stage:
+        self.assertIn("漏了車速", last["hint"])
+
+  def test_waits_for_the_speed_on_the_way(self):
+    drive = Drive()
+    while drive.guide.stage != "back" or drive.speed < 0.3:
+      drive.step()
+    for _ in range(20):
+      drive.now += 0.05
+      drive.guide.heard = drive.now
+      shown, order = drive.guide.update(drive.now, drive.here, "R", drive.wheel, drive.speed, True)
+    self.assertEqual(shown["say"], "停，踩煞車")
+    self.assertTrue(order["steer"])
+    for _ in range(60):
+      drive.now += 0.05
+      drive.guide.heard = drive.now
+      shown, order = drive.guide.update(drive.now, drive.here, "R", drive.wheel, drive.speed, True)
+    self.assertEqual((shown["stage"], shown["hint"]), ("end", "收不到車速"))
+
   def test_holds_the_wheel_while_the_gear_changes(self):
     drive = Drive()
     shown = drive.run()
@@ -177,10 +231,10 @@ class TestParkGuide(unittest.TestCase):
 
   def test_the_wheel_has_to_be_straight_first(self):
     guide = ParkGuide()
-    guide.kept, guide.stage = (0.0, 0.0, 0.0, 0.0), "kept"
+    guide.kept, guide.stage = (0.0, 0.0, 0.0, 0.0, 0), "kept"
     for angle, straight in ((334.0, False), (-120.0, False), (10.0, True)):
       guide.ready, guide.checked, guide.now = True, math.inf, 100.0
-      here = type("Here", (), {"x": 4.0, "y": 0.0, "heading": 0.0, "way": 4.0, "t": 100.0})()
+      here = type("Here", (), {"x": 4.0, "y": 0.0, "heading": 0.0, "way": 4.0, "t": 100.0, "lost": 0})()
       guide.face_it, guide.pose = lambda here: None, lambda here: (4.0, 0.0, 0.0)
       guide.space = type("S", (), {"face": 5.0})()
       guide.show = lambda say, hint, pose: {"say": say}
