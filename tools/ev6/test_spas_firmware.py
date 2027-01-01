@@ -140,7 +140,11 @@ class TestSpasFirmware(unittest.TestCase):
       self.assertIsNone(self.steer(state, angle))
     self.ready()
     self.steer(4, 0.0)
-    self.assertIsNone(self.steer(5, 3.1))  # too fast
+    for sign in (1, -1):
+      self.ready()
+      self.steer(4, 0.0)
+      for cut in (3.0, 6.0):  # too fast: it goes on with what it may
+        self.assertEqual(int.from_bytes(self.steer(5, 30.0 * sign)[1][12:14], "little", signed=True) / 10, cut * sign)
     self.ready()
     self.steer(4, 0.0)
     for i in range(1, 15):

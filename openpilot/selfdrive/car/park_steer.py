@@ -50,6 +50,7 @@ class ParkSteer:
     self.asked = None  # a mode, from the thread that reads the file
     self.result = None  # for the same thread
     self.wheel, self.answer, self.fault, self.torque, self.state = (0.0, -math.inf), (0, -math.inf), False, 0, (None, -math.inf)
+    self.sent = -math.inf
     self.phase, self.mode, self.since, self.last, self.hands, self.behind = None, "small", 0.0, 0.0, None, None
     self.wanted, self.step, self.stay, self.start, self.way, self.seen = 0.0, 0, None, 0.0, 0.0, {}
 
@@ -58,6 +59,8 @@ class ParkSteer:
       return
     for _, frames in can_list:
       for address, data, src in frames:
+        if src == BUS + 128 and address == SPAS1 and len(data) == 24 and data[11] >> 2 & 7 in (ASK, STEER):
+          self.sent = now  # what the panda let out
         if src != BUS:
           continue
         if address == WHEEL and len(data) == 16:
@@ -117,7 +120,7 @@ class ParkSteer:
       else:
         return [frame(ASK, self.start)]
     if self.answer[0] != 2:
-      self.end("方向機中途放掉", now)
+      self.end("方向機中途放掉" if now - self.sent < 0.15 else "C4 底層擋住了", now)
       return []
     return self.turn(angle, dt, now)
 
