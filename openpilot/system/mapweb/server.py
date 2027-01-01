@@ -572,6 +572,27 @@ class PhonePose:
     return float(lat+dy), float(lon+dx), heading
 
 
+FLOW = 3.0                 # s ahead. Two minutes on a motorway (2027-01-01): half of them were within 0.2 m after 1 s and 1.1 m after 3 s, 9 of 10 within 0.6 and 3.2 m
+FLOW_FROM, FLOW_MOST = 3.0, 60.0  # m in FLOW that are worth showing, and the most
+NEXT_LANE = 1.7, 5.4       # m to the side of the lanes beside ours
+ARRIVES = -9.0             # m ahead to its nearer end: from there on it is beside us
+
+
+def flow(found, vehicles, v_ego) -> list:
+  """Where the moving vehicles go within FLOW seconds as we see it, when nobody changes his speed: [m, 1 when it comes up beside us from behind in a lane
+  next to ours], or None. Only along our way: to the side nothing better is known than that they stay in their lane. For the eyes only"""
+  faster = {k.number: k.ahead - v_ego for k in vehicles}
+  out = []
+  for q in found:
+    way = faster.get(q[0], 0.0) * FLOW
+    if q[5] or not math.isfinite(way) or abs(way) < FLOW_FROM:
+      out.append(None)
+    else:
+      comes = way > 0.0 and q[1] < ARRIVES < q[1] + way and NEXT_LANE[0] < abs(q[2]) < NEXT_LANE[1]
+      out.append([round(min(max(way, -FLOW_MOST), FLOW_MOST), 1), int(comes)])
+  return out
+
+
 class RadarPicture:
   """For the page with all radars: the vehicles of allAround, and what stands right beside our front, by the scan of the corner radars"""
   def __init__(self):
@@ -893,6 +914,7 @@ class Snapshot:
     out["ids"], out["still"] = [q[0] for q in found], [int(q[5]) for q in found]
     out["speeds"] = [None if q[6] is None or q[4] or q[5] else round(max(q[6], 0.0) * scale) for q in found]
     out["braking"] = [i for i, q in enumerate(found) if q[8]]
+    out["next"] = flow(found, around.vehicles, cs.vEgo)
     kinds = [q[3] for q in found]
     if self.camera is not None:
       try:

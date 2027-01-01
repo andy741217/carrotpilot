@@ -99,6 +99,8 @@ cd /data/openpilot && git fetch origin KSDV1 && git reset --hard origin/KSDV1 &&
 - 主畫面的車來自融合清單，路邊停車也會畫出來，可在「選單」關掉「路邊停車」。
 - 道路預設是**車子自己看到的**：相機看到的路緣，遇到護欄就以雷達量到的為準，不畫車道線，也不需要離線地圖。
 - **會動的車底下一定有路**：匝道、對向、橫向來車都會跟著畫出路面，車開過的地方留約 12 秒。
+- 會動的車前後有一條**半透明的帶子**，是它 3 秒後相對你的位置（假設大家都不變速）。後方來車會在 3 秒內到你旁邊的，帶子變**橘黃色**。可在「選單」關掉「3 秒後位置」。
+  只是推算：3 秒後常差 1 公尺，十次有一次差 3 公尺以上，也看不出對方要變換車道。
 - 想改回離線地圖和車道線，在「選單」打開「道路用離線地圖」。
 - 時速 50 公里以上會畫出雷達看到的**護欄和路邊物**，可在「選單」關掉。雷達只看得到前方的護欄柱，經過後靠記憶留在旁邊和後面（約 12 秒）。
   只供顯示，不參與控制。雷達分不出高度，所以本車道上的單一物體要到約 20 公尺內仍有回報才畫（標誌架那時已看不到）：**畫面上沒東西，不代表前方沒東西**。
@@ -128,6 +130,7 @@ cd /data/openpilot && git fetch origin KSDV1 && git reset --hard origin/KSDV1 &&
 |---|---|
 | `openpilot/selfdrive/car/all_around.py` | 融合：配對、編號、相機距離校正 |
 | `openpilot/selfdrive/car/all_aroundd.py` | 每秒 20 次送出 `allAround`（`custom.capnp`） |
+| `tools/ev6/test_film.py` | 考題：用影片核對過的雷達資料，改融合前後都要跑 |
 | `openpilot/selfdrive/car/around.py` | 其他功能讀清單用的程式 |
 | `openpilot/selfdrive/controls/lib/radar_merge.py` | 前車選擇用的合併規則 |
 | `openpilot/sunnypilot/selfdrive/controls/lib/` | `lane_gap`、`merge_gap`、`auto_overtake`、`rear_guard`、`cut_in`、`cross_traffic` |

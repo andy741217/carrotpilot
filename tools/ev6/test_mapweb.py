@@ -1069,6 +1069,16 @@ class TestVisionPage(unittest.TestCase):
     self.assertEqual(len(out["vehicles"]), 3)
 
 
+class TestFlow(unittest.TestCase):
+  def test_where_they_go(self):
+    def one(number, d, lat, ahead, still=False):
+      return (number, d, lat, "sedan", False, still, ahead, None, False, False), Obj(number=number, ahead=ahead)
+    found, vehicles = zip(one(1, -25.0, 3.4, 32.0), one(2, -25.0, 0.1, 32.0), one(3, 40.0, -3.4, 20.0), one(4, 30.0, 0.0, 25.5), one(5, -60.0, 3.4, 30.0),
+                          one(6, 20.0, -5.0, 0.0, True), one(7, 50.0, 7.0, -25.0), one(8, 10.0, 3.4, math.nan), strict=True)
+    found = (*found, (-1, 15.0, 0.0, None, False, False, None, None, False, True))  # of the model only
+    self.assertEqual(server.flow(found, vehicles, 25.0), [[21.0, 1], [21.0, 0], [-15.0, 0], None, [15.0, 0], None, [-60.0, 0], None, None])
+
+
 class TestRadarPicture(unittest.TestCase):
   def sm(self, age=0.1):
     from openpilot.cereal import messaging
