@@ -3,11 +3,12 @@
 The limit stays as it is and so does the steering: the torque is always what the angle servo needs for the wheel. Only the planner brakes
 gently, because the lateral acceleration goes with the square of the speed. The wheel lags behind the curve meanwhile, so the servo keeps its
 torque up by itself and eases it only as the wheel arrives.
-Off by default, the param Ev6CurveSlowdown (sunnylink, Steering) turns it on from the next start of the car.
+Off by default, the param Ev6CurveSlowdown (sunnylink, Steering) turns it on, together with the one for turns in town below, from the next start of the car.
 """
 import math
 
 PARAM = "Ev6CurveSlowdown"
+OFF, SLOW, SLOW_AND_EXIT = 0, 1, 2  # the last one also with TurnExit of ev6_angle_servo.py, which is only good in tight turns when the car slows down too
 HIGH_SPEED = 11.0          # m/s, from here on the car gets 330 at most, below up to 384
 AT_LIMIT = 326             # torque as sent to the car, of 330
 ROOM, EASED = 300, 250     # no more braking below the first, below the second the speed may rise again
@@ -20,7 +21,6 @@ EASED_TIME, BRAKE_TIME = 0.5, 6.0  # s
 # Turns in town, below 11 m/s. There the wheel has to go far and fast, and at full torque it cannot go faster: one measured turn was at
 # full torque for 1.9 s from 17 km/h on, with the wheel up to 80 degrees behind. A slower car gives the wheel more time for the same metres.
 # The model's steering request stays untouched: holding it until the wheel arrives made every simulated turn the same or worse.
-TURN_PARAM = "Ev6TurnSlowdown"
 TURN_LEAST = 8 / 3.6       # m/s, not slower for this. Parking is below it too
 TURN_LIMIT, TURN_ROOM = 0.95, 0.80  # share of the torque that there is
 TURN_BEND = 60.0           # degrees that the model asks for. Less is no turn
@@ -30,15 +30,16 @@ TURN_BRAKE = -1.2          # m/s^2
 TURN_EASED, TURN_HINT_REST = 0.3, 8.0  # s
 
 
-def read_enabled(params=None, key=PARAM) -> bool:
-  """Read once at the start, like the servo's own setting"""
+def read_mode(params=None) -> int:
+  """Read once at the start, like the servo's own setting. One switch for curves above 40 km/h and turns in town"""
   try:
     if params is None:
       from openpilot.common.params import Params
       params = Params()
-    return bool(params.get_bool(key))
+    value = int(params.get(PARAM) or OFF)  # was on and off only: 1 keeps its meaning
   except Exception:  # params library from before the param existed
-    return False
+    return OFF
+  return value if value in (SLOW, SLOW_AND_EXIT) else OFF
 
 
 class CurveSlowdown:

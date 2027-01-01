@@ -71,19 +71,21 @@ def read_mode(params=None):
   return value if value in (TO_85, TO_125) else OFF
 
 
-def read_city_delay(CP, params=None, key=CITY_PARAM) -> bool:
-  """Read once at the start, by the model and by the controller: both have to use the same delay. Ev6TurnExit needs the same car and servo."""
+def read_city_delay(CP, params=None) -> bool:
+  """Read once at the start, by the model and by the controller: both have to use the same delay."""
   try:
-    from opendbc.car.hyundai.values import CAR, HyundaiFlags
-    harness = HyundaiFlags.CANFD | HyundaiFlags.CANFD_LKA_STEER_MSG  # is_ev6_harness
-    if CP.carFingerprint != CAR.KIA_EV6 or CP.flags & harness != harness:
-      return False
     if params is None:
       from openpilot.common.params import Params
       params = Params()
-    return bool(params.get_bool(key)) and read_mode(params) != OFF
+    return bool(params.get_bool(CITY_PARAM)) and servo_steers(CP, params)
   except Exception:  # params library from before the param existed
     return False
+
+
+def servo_steers(CP, params) -> bool:
+  from opendbc.car.hyundai.values import CAR, HyundaiFlags
+  harness = HyundaiFlags.CANFD | HyundaiFlags.CANFD_LKA_STEER_MSG  # is_ev6_harness
+  return CP.carFingerprint == CAR.KIA_EV6 and CP.flags & harness == harness and read_mode(params) != OFF
 
 
 def city_delay(learned, speed):
@@ -99,7 +101,6 @@ def city_follow(delay_frames, speed):
 # Out of a turn in town the model's steering request can come back to the middle before the path that the same model plans does: in one right turn
 # 30 to 40 degrees less than its path needs, with 35 degrees of the turn still to go, which both the path and the drive agreed on. Then the request
 # goes part of the way to the path. It follows the path back to the middle, so it never holds the wheel, and it never steers the other way
-EXIT_PARAM = "Ev6TurnExit"
 EXIT_SPEEDS = [2.5, 3.5, 9.5, 11.0]   # m/s: fades in, fades out before 40 km/h
 EXIT_BEND = 60.0                      # degrees that the path needs. Less is no turn
 EXIT_SHARE, EXIT_MOST = 0.7, 30.0     # of the difference, and degrees at most

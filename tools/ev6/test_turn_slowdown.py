@@ -1,16 +1,13 @@
 """Offline tests for turns in town: slower when the wheel cannot keep up (TurnSlowdown in ev6_curve_limit.py), and out of the turn no earlier than the
 model's own path (TurnExit in ev6_angle_servo.py)."""
-import re
 import unittest
-from pathlib import Path
 
 import numpy as np
 
 from openpilot.selfdrive.controls.lib.ev6_angle_servo import EXIT_MOST, TurnExit
-from openpilot.selfdrive.controls.lib.ev6_curve_limit import RESUMED, TURN_BRAKE, TURN_HINT_REST, TURN_LEAST, TurnSlowdown, turn_torque
+from openpilot.selfdrive.controls.lib.ev6_curve_limit import RESUMED, TURN_BRAKE, TURN_HINT_REST, TURN_LEAST, CurveSlowdown, TurnSlowdown, turn_torque
 
 DT = 0.05
-ROOT = Path(__file__).resolve().parents[2]
 # One left turn, every 0.25 s from the plot of a drive: model, wheel (degrees), share of the torque, km/h
 TURN = [(13, 6, .09, 24), (20, 13, .14, 23), (53, 31, .27, 20), (97, 52, .74, 18), (139, 87, 1, 16), (198, 131, 1, 14), (247, 171, 1, 14), (279, 203, 1, 13),
         (316, 234, 1, 13), (337, 270, 1, 12), (335, 300, 1, 12), (338, 327, .99, 12), (349, 350, .63, 12), (310, 354, .27, 12), (276, 348, -.38, 12),
@@ -87,11 +84,17 @@ class TestTurnSlowdown(unittest.TestCase):
       self.assertEqual(sum(hint for _, hint in out), 0)
       self.assertEqual(sum(hint for _, hint in replay(side, False)[1]), 1)
 
-  def test_setting(self):
-    keys = (ROOT / "openpilot/common/params_keys.h").read_text()
-    self.assertRegex(keys, re.escape('{"Ev6TurnSlowdown", {PERSISTENT | BACKUP, BOOL, "0"}}'))
-
-    self.assertRegex(keys, re.escape('{"Ev6TurnExit", {PERSISTENT | BACKUP, BOOL, "0"}}'))
+  def test_from_one_speed_range_into_the_other(self):
+    both, speed, accel, out = (CurveSlowdown(DT), TurnSlowdown(DT)), 13.0, 0.3, []  # the planner runs both behind one switch
+    for _ in range(round(8 / DT)):
+      sent = 330 if speed > 11 else 384
+      most = [both[0].update(sent, 80.0, 0.03, speed, True, False, accel), both[1].update(sent, 80.0, 40.0, speed, True, False, True, accel)]
+      accel = min([0.3] + [x for x in most if x is not None])
+      out.append(accel)
+      speed += accel * DT
+    self.assertLess(speed, 7.0)
+    self.assertLess(max(out[10:round(5 / DT)]), 0.01)  # it never speeds up in between
+    self.assertGreaterEqual(min(out), TURN_BRAKE)
 
 
 class TestTurnExit(unittest.TestCase):

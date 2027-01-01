@@ -249,21 +249,16 @@ sections:
     enablement:
     - $ref: '#/macros/offroad'
   - key: Ev6CurveSlowdown
-    widget: toggle
-    title: 彎道扭矩到頂時減速
-    description: 時速 40 以上過彎，送出的扭矩到 330 時立刻輕輕減速（最多 -1 m/s²）。扭矩不變，照樣由角度伺服依方向盤的需求送出。op 控制油門煞車時才有效，踩油門會蓋過。熄火才能改，下次發動生效。
-    enablement:
-    - $ref: '#/macros/offroad'
-  - key: Ev6TurnSlowdown
-    widget: toggle
-    title: 市區轉彎跟不上時減速
-    description: 時速 8 到 40 轉彎，扭矩到頂而且方向盤落後模型 25 度以上時，輕輕減速（最多 -1.2 m/s²，不低於時速 8），讓方向盤跟上。模型和轉向都不變。你踩著油門時不會煞車，只在螢幕提示鬆油門。熄火才能改，下次發動生效。
-    enablement:
-    - $ref: '#/macros/offroad'
-  - key: Ev6TurnExit
-    widget: toggle
-    title: 出彎參考模型路線
-    description: 時速約 9 到 40 轉彎，模型的轉向指令比它自己規劃的路線更早回正時，往路線補回一部分（最多 30 度）。路線說該回正就跟著回正，不會硬撐。你出力往回轉時不補。需要開啟角度伺服。熄火才能改，下次發動生效。
+    widget: multiple_button
+    title: 過彎協助
+    description: 低速和 40 以上同一個開關。「減速」：扭矩到頂、方向盤跟不上時輕輕減速，40 以上最多 -1 m/s²，8 到 40 最多 -1.2 m/s² 且不低於時速 8。「減速＋出彎」：時速約 9 到 40 出彎時，模型的指令比它自己規劃的路線更早回正，就往路線補回一部分（最多 30 度，需要開啟角度伺服）。你踩著油門時不會煞車，低速會在螢幕提示鬆油門。熄火才能改，下次發動生效。
+    options:
+    - value: 0
+      label: 關
+    - value: 1
+      label: 減速
+    - value: 2
+      label: 減速＋出彎
     enablement:
     - $ref: '#/macros/offroad'
   - key: Ev6CityDelay

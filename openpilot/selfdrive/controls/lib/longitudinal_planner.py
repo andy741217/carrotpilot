@@ -13,7 +13,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
-from openpilot.selfdrive.controls.lib.ev6_curve_limit import TURN_PARAM, CurveSlowdown, TurnSlowdown, read_enabled as slow_in_curves
+from openpilot.selfdrive.controls.lib.ev6_curve_limit import OFF, CurveSlowdown, TurnSlowdown, read_mode as curve_mode
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
@@ -51,9 +51,10 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.accel_boost = AccelBoost()
     self.curve_speed = CurveSpeed(dt)
     self.turn_speed = TurnSpeed()
-    self.curve_slowdown = CurveSlowdown(dt) if CP.carFingerprint == "KIA_EV6" and slow_in_curves() else None
+    slow_in_curves = CP.carFingerprint == "KIA_EV6" and curve_mode() != OFF  # one switch for both speeds
+    self.curve_slowdown = CurveSlowdown(dt) if slow_in_curves else None
     self.slowing_in_curve = False
-    self.turn_slowdown = TurnSlowdown(dt) if CP.carFingerprint == "KIA_EV6" and slow_in_curves(key=TURN_PARAM) else None
+    self.turn_slowdown = TurnSlowdown(dt) if slow_in_curves else None
     self.slowing_in_turn = False
     self.cut_in = CutIn(CP)
     self.arrival = Arrival()

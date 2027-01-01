@@ -21,7 +21,7 @@ from openpilot.selfdrive.controls.lib.latcontrol_torque import LatControlTorque
 from openpilot.sunnypilot.selfdrive.controls.lib.latcontrol_torque_v0 import LatControlTorque as LatControlTorqueV0
 from openpilot.selfdrive.controls.lib.longcontrol import LongControl
 from openpilot.selfdrive.modeld.modeld import LAT_SMOOTH_SECONDS
-from openpilot.selfdrive.controls.lib import ev6_angle_servo
+from openpilot.selfdrive.controls.lib import ev6_angle_servo, ev6_curve_limit
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 
 from openpilot.sunnypilot.selfdrive.controls.controlsd_ext import ControlsExt
@@ -62,7 +62,8 @@ class Controls(ControlsExt):
     self.LoC = LongControl(self.CP, self.CP_SP)
     self.VM = VehicleModel(self.CP)
     self.ev6_city_delay = ev6_angle_servo.read_city_delay(self.CP, self.params)
-    self.turn_exit = ev6_angle_servo.TurnExit() if ev6_angle_servo.read_city_delay(self.CP, self.params, ev6_angle_servo.EXIT_PARAM) else None
+    turn_exit = ev6_curve_limit.read_mode(self.params) == ev6_curve_limit.SLOW_AND_EXIT and ev6_angle_servo.servo_steers(self.CP, self.params)
+    self.turn_exit = ev6_angle_servo.TurnExit() if turn_exit else None
     self.turn_exit_curvature = 0.0
     self.LaC: LatControl
     if self.CP.steerControlType == car.CarParams.SteerControlType.angle:

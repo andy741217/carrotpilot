@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 
 from openpilot.selfdrive.controls.lib import ev6_angle_servo as servo
-from openpilot.selfdrive.controls.lib.ev6_curve_limit import AT_LIMIT, BRAKE, EASED, ROOM, CurveSlowdown, read_enabled
+from openpilot.selfdrive.controls.lib.ev6_curve_limit import AT_LIMIT, BRAKE, EASED, OFF, ROOM, SLOW, SLOW_AND_EXIT, CurveSlowdown, read_mode
 
 DT = 0.05
 LIMIT = 330
@@ -124,11 +124,17 @@ class TestTogether(unittest.TestCase):
 
   def test_setting(self):
     class Params:
-      def get_bool(self, key):
-        raise KeyError(key)
-    self.assertFalse(read_enabled(Params()))
+      def __init__(self, value):
+        self.value = value
+
+      def get(self, key):
+        if self.value == "unknown":
+          raise KeyError(key)
+        return self.value
+    for value, mode in ((None, OFF), (0, OFF), (1, SLOW), (2, SLOW_AND_EXIT), (3, OFF), ("unknown", OFF)):
+      self.assertEqual(read_mode(Params(value)), mode, value)
     keys = (Path(__file__).resolve().parents[2] / "openpilot/common/params_keys.h").read_text()
-    self.assertRegex(keys, re.escape('{"Ev6CurveSlowdown", {PERSISTENT | BACKUP, BOOL, "0"}}'))
+    self.assertRegex(keys, re.escape('{"Ev6CurveSlowdown", {PERSISTENT | BACKUP, INT, "0"}}'))
 
 
 if __name__ == "__main__":
