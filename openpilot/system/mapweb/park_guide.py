@@ -85,8 +85,8 @@ def back_bend(pose, space, rest=0.1) -> float:
   return min(max(bend, -MAX_BEND), MAX_BEND)
 
 
-def back_angle(pose, angle, speed, space) -> float:
-  rest = max(curvature(abs(angle)) * max(speed, 0.15) * abs(angle) / WHEEL_RATE / 2, 0.1)
+def back_angle(pose, angle, speed, space, rate=WHEEL_RATE) -> float:
+  rest = max(curvature(abs(angle)) * max(speed, 0.15) * abs(angle) / rate / 2, 0.1)
   return wheel(back_bend(pose, space, rest))
 
 
@@ -98,13 +98,13 @@ def move(pose, angle, step):
   return x + math.cos(middle) * step, y + math.sin(middle) * step, turned
 
 
-def way_back(pose, space, angle=None, speed=SPEED):
+def way_back(pose, space, angle=None, speed=SPEED, rate=WHEEL_RATE):
   """The rest of the way back as poses. Without an angle the wheel is turned before the car rolls"""
   poses, angle = [pose], wheel(back_bend(pose, space)) if angle is None else angle
   for _ in range(round(24 / STEP)):
     if poses[-1][1] >= space.end:
       break
-    wanted, most = back_angle(poses[-1], angle, speed, space), WHEEL_RATE * STEP / speed
+    wanted, most = back_angle(poses[-1], angle, speed, space, rate), rate * STEP / speed
     angle += min(max(wanted - angle, -most), most)
     poses.append(move(poses[-1], angle, -STEP))
   return poses
@@ -174,7 +174,10 @@ class ParkGuide:
   STRAIGHT = 12.0  # deg: the steering only takes hold of the wheel here (car/park_steer.py, GRAB)
   STALE, STALE_KEPT, STALE_RUNNING = 0.5, 10.0, 2.5  # s without the speed: it waits, and how long until that is the end
   NEAR_BY_HAND, FAR_BY_HAND = 20.0, 120.0  # deg from the angle that is right: near enough to roll, and too far to go on
-  KEPT_MARGIN = -0.3  # m: a place where we stood has nothing beside it yet, and a little over its line is better than another move ahead
+  LAG, CAUGHT_UP = 60.0, 10.0  # deg that the wheel is behind on the way back. Where that ends crooked, the car waits once until it is there
+  CROOKED = 0.3, math.radians(6)  # m beside the middle, and turned
+  FAST, SLOW = 0.8, 0.5  # m/s: too fast from the first on, until below the second
+  SLOWEST = 25.0  # deg/s: the wheel turns slower than WHEEL_RATE when that is hard work, how fast is measured
   MOVES = 3
   FAR = 60.0  # m: what the wheels and the yaw sensor tell drifts, then the kept place is not good enough any more
 
@@ -188,7 +191,8 @@ class ParkGuide:
     self.log, self.noted = log, None
     # the angle it holds, whether the steering let go, how often, the number for card, when card said so
     self.last, self.loose, self.let, self.session, self.read = None, False, 0, 0, None
-    self.by_hand = self.halt = False
+    self.by_hand = self.halt = self.catching = self.stopped = self.crooked = self.fast = False
+    self.rate, self.wheel_was = WHEEL_RATE, None
     self.kept, self.ready, self.straight = None, False, 0.0  # where the car stood (x, y, heading, way), whether it gets there from here, m
 
   def press(self, data) -> dict:
@@ -218,6 +222,7 @@ class ParkGuide:
     """At a stop: back from here, or a move ahead first"""
     again = self.stage == "ahead"
     self.rolling, self.from_way, self.stopping = False, here.way, False
+    self.catching = self.stopped = self.crooked = self.fast = False
     self.straight = straight_back(pose, self.space)
     if self.straight is not None:
       self.stage = "back"
@@ -308,6 +313,14 @@ class ParkGuide:
     except (OSError, ValueError, KeyError, TypeError):
       return True
 
+  def measure(self, now, wheel_now):
+    """How fast the steering turns the wheel while it has far to go. Hard work is slow, and then the wheel has to come back earlier"""
+    was, self.wheel_was = self.wheel_was, (now, wheel_now)
+    if was is None or self.by_hand or self.last is None or not 0.01 < now - was[0] < 0.3:
+      return
+    if abs(self.side * self.last - wheel_now) > 40.0 and (self.side * self.last - wheel_now) * (wheel_now - was[1]) > 0:
+      self.rate += (min(max(abs(wheel_now - was[1]) / (now - was[0]), self.SLOWEST), WHEEL_RATE) - self.rate) * 0.1
+
   def let_go(self) -> str | None:
     try:
       written = os.path.getmtime(self.RESULT)
@@ -371,7 +384,8 @@ class ParkGuide:
         self.end("停止了")
     if asked:
       self.last, self.loose, self.let, self.session, self.lost = None, False, 0, self.id, here.lost
-      self.by_hand = self.halt = False
+      self.by_hand = self.halt = self.catching = self.stopped = False
+      self.rate, self.wheel_was = WHEEL_RATE, None
     if self.stage is None:
       return None, None
     if self.stage == "kept":
@@ -394,6 +408,7 @@ class ParkGuide:
       self.by_hand, self.last, self.halt = True, None, True
       self.session += 1
     near = self.NEAR_BY_HAND if self.by_hand else self.TURNED
+    self.measure(now, wheel_now)
     if self.stage == "ahead":
       go = self.ahead - (here.way - self.from_way)
       steer = self.angle
@@ -430,19 +445,26 @@ class ParkGuide:
           self.result = round((pose[0] - self.space.middle) * 100), round(math.degrees(pose[2]) + 90), round((self.space.end - pose[1]) * 100)
       else:
         self.rolling = True
-        steer = start if standing or straight > 0.05 else back_angle(pose, self.side * wheel_now, speed, self.space)
-        say, hint = "慢慢倒車" if speed < 0.8 else "太快了，慢一點", f"看後面，還有 {go:.1f} m"
+        steer = start if standing or straight > 0.05 else back_angle(pose, self.side * wheel_now, speed, self.space, self.rate)
+        self.fast = speed > (self.SLOW if self.fast else self.FAST)
+        say, hint = "太快了，慢一點" if self.fast else "慢慢倒車", f"看後面，還有 {go:.1f} m"
         if now - self.checked > 0.25:
           self.checked = now
           if straight > 0.05:
-            rest = [pose] + way_back(ahead_of_it, self.space, 0.0, max(speed, 0.3))
+            rest = [pose] + way_back(ahead_of_it, self.space, 0.0, max(speed, 0.3), self.rate)
           else:
-            rest = way_back(pose, self.space, self.side * wheel_now, max(speed, 0.3))
+            rest = way_back(pose, self.space, self.side * wheel_now, max(speed, 0.3), self.rate)
           self.least, self.path = self.space.room(rest[::2]), rest[::8]
-        margin = STOP_MARGIN if self.kept is None else self.KEPT_MARGIN
-        if self.least < margin and not standing:
+          self.crooked = abs(rest[-1][0] - self.space.middle) > self.CROOKED[0] or abs(rest[-1][2] + math.pi / 2) > self.CROOKED[1]
+        # one reason to stop at a time, and it stays until the car stands: a limit that comes and goes made it stop 20 times in one parking
+        behind = abs(self.side * wheel_now - steer)
+        self.catching = not self.by_hand and straight <= 0.05 and (behind > self.CAUGHT_UP if self.catching else self.crooked and behind > self.LAG)
+        self.stopped |= self.kept is None and self.least < STOP_MARGIN  # nothing is beside a place where we stood, and it never sends us out again
+        if self.stopped and not standing:
           say, hint = "停！踩煞車", "會擦到旁邊的格子"
-        elif self.least < margin:
+        elif self.catching:
+          say, hint = ("煞車踩住", "方向盤在轉") if standing else ("停一下，踩煞車", "等方向盤轉過來")
+        elif self.stopped:
           self.think(pose, here)
           say, hint, steer = "煞車踩住", "換個角度再來", self.last
     if self.stage == "done":
