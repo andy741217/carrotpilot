@@ -57,11 +57,22 @@ static bool hyundai_spas_steers(const CANPacket_t *msg) {
   return (msg->addr == HYUNDAI_SPAS1) && (msg->data[11] != 0U);
 }
 
-static bool hyundai_spas_steer_allowed(const CANPacket_t *stock, const CANPacket_t *ours, uint32_t now) {
-  const int angle = hyundai_spas_angle(ours->data[12], ours->data[13]);
-  const bool going_on = hyundai_spas_steer.sent && ((now - hyundai_spas_steer.last_ts) < HYUNDAI_SPAS_GAP_US);
+static bool hyundai_spas_steer_going_on(uint32_t now) {
+  return hyundai_spas_steer.sent && ((now - hyundai_spas_steer.last_ts) < HYUNDAI_SPAS_GAP_US);
+}
+
+// The host is not exact in time, so some steps are longer than others. A longer one is cut, not refused: the steering lets go without our frames
+static int hyundai_spas_steer_cut(int angle, uint32_t now) {
+  int ret = angle;
+  if (hyundai_spas_steer_going_on(now)) {
+    ret = CLAMP(angle, hyundai_spas_steer.last - HYUNDAI_SPAS_MAX_STEP, hyundai_spas_steer.last + HYUNDAI_SPAS_MAX_STEP);
+  }
+  return ret;
+}
+
+static bool hyundai_spas_steer_allowed(const CANPacket_t *stock, const CANPacket_t *ours, int angle, uint32_t now) {
+  const bool going_on = hyundai_spas_steer_going_on(now);
   const int off = ABS(angle - hyundai_spas_steer.angle);
-  const int step = ABS(angle - hyundai_spas_steer.last);
   const bool start = (ours->data[11] == HYUNDAI_SPAS_ASK) && (off <= HYUNDAI_SPAS_MAX_START);
 
   return ((stock->data[11] & HYUNDAI_SPAS_STATE_MASK) == HYUNDAI_SPAS_STANDBY) &&  // the car does not park by itself
@@ -69,7 +80,7 @@ static bool hyundai_spas_steer_allowed(const CANPacket_t *stock, const CANPacket
          hyundai_spas_steer.angle_seen && ((now - hyundai_spas_steer.angle_ts) < HYUNDAI_SPAS_WHEEL_US) &&
          (ABS(angle) <= HYUNDAI_SPAS_MAX_ANGLE) && (off <= HYUNDAI_SPAS_MAX_OFF) &&
          (safety.torque_driver.max < HYUNDAI_SPAS_MAX_TORQUE) && (safety.torque_driver.min > -HYUNDAI_SPAS_MAX_TORQUE) &&
-         (going_on ? (step <= HYUNDAI_SPAS_MAX_STEP) : start);
+         (going_on || start);
 }
 
 static bool hyundai_spas_match(const CANPacket_t *msg, uint8_t bus_number) {
@@ -134,14 +145,15 @@ static bool hyundai_spas_release(const CANPacket_t *stock, CANPacket_t *out) {
 
     const bool steers = send && hyundai_spas_steers(out);
     if (steers) {
-      send = hyundai_spas_steer_allowed(stock, out, now);
+      const int angle = hyundai_spas_steer_cut(hyundai_spas_angle(out->data[12], out->data[13]), now);
+      send = hyundai_spas_steer_allowed(stock, out, angle, now);
       if (send) {
         const CANPacket_t ours = *out;
         *out = *stock;
         out->data[11] = (uint8_t)((stock->data[11] & (uint8_t)~HYUNDAI_SPAS_STATE_MASK) | ours.data[11]);
-        out->data[12] = ours.data[12];
-        out->data[13] = ours.data[13];
-        hyundai_spas_steer.last = hyundai_spas_angle(ours.data[12], ours.data[13]);
+        out->data[12] = (uint8_t)((uint32_t)angle & 0xFFU);
+        out->data[13] = (uint8_t)(((uint32_t)angle >> 8) & 0xFFU);
+        hyundai_spas_steer.last = angle;
         hyundai_spas_steer.last_ts = now;
       }
       hyundai_spas_steer.sent = send;
