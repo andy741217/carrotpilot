@@ -38,6 +38,7 @@ from openpilot.system.mapweb.lane_log import LaneLog
 from openpilot.system.mapweb.park_guide import ParkGuide
 from openpilot.system.mapweb.park_screen import ParkScreen
 from openpilot.system.mapweb.road_map import LaneCount, OwnRoad, keep_dashes, markings, repaint, street_lamps, surfaces
+from openpilot.system.mapweb.seen_road import SeenRoad, way as seen_way
 from openpilot.system.mapweb.stock_camera import StockCamera
 from openpilot.sunnypilot.selfdrive.controls.lib.merge_gap import words as gap_words
 from openpilot.system.mapweb.standing import Standing
@@ -624,6 +625,7 @@ class Snapshot:
     self.brakes = Brakes()
     self.traffic = Traffic()
     self.standing, self.standing_failed = Standing(), False
+    self.seen_road, self.map_road = SeenRoad(), False
     self.params, self.asked = None, -math.inf
     self.gap_on = True
     self.lane_log = None  # keeps what the car sees of the lanes, by place
@@ -828,15 +830,16 @@ class Snapshot:
     beside = [(lat, bool(oncoming)) for (d, lat, _, oncoming, _), parked in zip(out["vehicles"], still, strict=True)
               if not parked and -25.0 < d < 40.0 and 2.2 < abs(lat) < (7.0 if oncoming else 4.6)]
     self.roads_of(sm, out, fresh, age, now, dt, cs, model, beside)
-    for i, (d, lat) in enumerate(self.own.place([(d, lat, on, angle) for d, lat, _, on, angle in out["vehicles"]])):
+    placed = self.map_road and out["pose"] is not None  # without the map they stay where they were measured
+    for i, (d, lat) in enumerate(self.own.place([(d, lat, on, angle) for d, lat, _, on, angle in out["vehicles"]]) if placed else ()):
       vehicle = out["vehicles"][i]
       if still[i] and math.hypot(d - vehicle[0], lat - vehicle[1]) > OFF_ROAD:
         still[i] = 2  # the page leaves it out
       vehicle[:2] = round(d, 1), round(lat, 2)
-    self.beside_road(out, around if around is not None and 0.0 <= age("allAround") < 0.5 else None, sm, fresh, age, cs, turn, now)
+    self.beside_road(out, model, around if around is not None and 0.0 <= age("allAround") < 0.5 else None, sm, fresh, age, cs, turn, now)
     return dumps(out)
 
-  def beside_road(self, out, around, sm, fresh, age, cs, turn, now):
+  def beside_road(self, out, model, around, sm, fresh, age, cs, turn, now):
     """Guard rails and what else stands beside the road. Only for the eyes: the page goes on without"""
     if self.standing_failed:
       return
@@ -846,9 +849,19 @@ class Snapshot:
         return
       motion = fresh("deviceMotion") if 0.0 <= age("deviceMotion") < 0.2 else None
       yaw = -float(motion.angularVelocityDevice.z) if motion is not None and motion.angularVelocityDevice.valid else turn
-      seen = self.standing.update(around, sm.logMonoTime["allAround"] / 1e9 if around is not None else None, float(cs.vEgo), yaw, now, self.own.beyond)
+      seen = self.standing.update(around, sm.logMonoTime["allAround"] / 1e9 if around is not None else None, float(cs.vEgo), yaw, now,
+                                  self.own.beyond if out["pose"] is not None else None)
       if seen is not None:
         out["beside"] = seen
+      if out["pose"] is None:  # no road of the map
+        rails = [[self.standing.ours(*p) for p in line] for line in self.standing.rails]
+        edges = [(list(e.x), list(e.y)) for e in model.roadEdges] if model is not None and len(model.roadEdges) == 2 == len(model.roadEdgeStds) else None
+        road = self.seen_road.update(edges, edges and list(model.roadEdgeStds), rails, float(cs.vEgo), yaw, now, self.camera_to_bumper)
+        if road is not None:
+          out["seen"] = road
+          out["notes"] = [note for note in out["notes"] if note != "NO GPS" and not note.startswith("MAP ")]
+        if model is not None:
+          out["path"] = seen_way(model.position.x, model.position.y, self.camera_to_bumper)
     except Exception as e:
       self.standing_failed = True
       self.log(f"mapweb standing: {e!r}")
@@ -857,6 +870,7 @@ class Snapshot:
     """The gap in the left lane while we signal"""
     if now - self.asked > 3.0:
       self.asked, self.gap_on = now, self.params.get_bool("Ev6MergeGap") if self.params is not None else True
+      self.map_road = self.params is not None and self.params.get_bool("Ev6MapRoad")
     if around is not None and self.gap_on and around.merge.on and (out["alert"] is None or out["alert"][0] == "左後有車接近"):
       merge = around.merge
       out["alert"] = gap_words(merge.state, merge.away, merge.faster, merge.arrives, merge.gap, merge.grows, self.metric)
@@ -925,6 +939,9 @@ class Snapshot:
     def geo(shift):
       return dumps([round(pose[0], 7), round(pose[1], 7), round(pose[2], 4), speed, round(shift, 2)])
     self.geo_json = geo(0.0)
+    if not self.map_road:
+      self.own.lost()
+      return
     self.loader.update(pose[0], pose[1])
     roads = self.loader.roads
     if roads is None:
@@ -1167,7 +1184,7 @@ class PhoneSignal:
 
 # Settings that the page may change, with the values it may set. Only those that take effect at once: the others stay in sunnylink
 QUICK = {"LongitudinalPersonality": (0, 1, 2), "AutoLaneChangeTimer": (0, 1, 3), "SpeedLimitMode": (0, 1, 2, 3),
-         "Ev6RearGuard": (False, True), "Ev6CutIn": (False, True), "Ev6MergeGap": (False, True),
+         "Ev6RearGuard": (False, True), "Ev6CutIn": (False, True), "Ev6MergeGap": (False, True), "Ev6MapRoad": (False, True),
          "Ev6CrossTraffic": (0, 1, 2), "Ev6OvertakeHint": (False, True), "Ev6AutoOvertake": (False, True)}
 
 

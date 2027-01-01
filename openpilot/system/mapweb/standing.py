@@ -48,6 +48,7 @@ class Standing:
     self.x = self.y = self.heading = 0.0  # our rear axle
     self.t = self.stamp = None
     self.shown, self.made, self.id, self.out = False, -math.inf, 0, ([], [])
+    self.rails = []  # the same lines as places (x, y) of the grid, for seen_road.py
 
   def place(self, x, y):
     """From m ahead of our front bumper and to the left"""
@@ -70,7 +71,7 @@ class Standing:
     self.x, self.y, self.heading = self.x + v * dt * math.cos(middle), self.y + v * dt * math.sin(middle), self.heading + turn * dt
     self.shown = v > (HIDDEN if self.shown else SHOWN)
     if not self.shown:
-      self.cells, self.driven, self.out = {}, {}, ([], [])
+      self.cells, self.driven, self.out, self.rails = {}, {}, ([], []), []
       return None
     if around is not None and stamp != self.stamp:
       self.stamp = stamp
@@ -86,6 +87,7 @@ class Standing:
       self.tidy(now)
       self.out = self.shapes([(k.x, k.y) for k in around.vehicles] if around is not None else [], beyond)
     lines, things = self.out
+    self.rails = [list(zip(line[::2], line[1::2], strict=True)) for line in lines]
     return {"at": [round(self.x, 2), round(self.y, 2), round(self.heading, 4)], "id": self.id, "rails": lines, "things": things}
 
   def report(self, x, y, now):

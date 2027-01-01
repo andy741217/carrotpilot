@@ -276,6 +276,15 @@ function lay(m,from,to,at,left,right,alpha){
   for(let i=0;i<n;i++){const f=i/(n-1),d=mix(from,to,f),l=at(d),b=Math.atan2(at(d+.5)-l,.5),s=sin(b),c=cos(b);p.setXYZ(i*2,d-s*left,l+c*left,0);p.setXYZ(i*2+1,d-s*right,l+c*right,0);const v=alpha?alpha(f):1;a.setX(i*2,v);a.setX(i*2+1,v)}
   p.needsUpdate=a.needsUpdate=true;m.visible=true;
 }
+const seenRoad=band(mats.road,-9,47);let seenNow=null;
+// The road as the car sees it, from edge to edge. The band is wider than the road: the shader draws its rim at 0.605 of it
+function paveSeen(r,v,k){
+  const late=min((performance.now()-received)/1000,.5)*v,{position:p,a}=seenRoad.geometry.attributes,n=p.count/2,last=r.edges[0].length-1;
+  const at=(e,d)=>{const q=clamp((d+late-r.from)/r.step,0,last),i=min(floor(q),last-1);return mix(e[i],e[i+1],q-i)};
+  const to=r.edges.map(e=>Array.from({length:n},(_,i)=>at(e,r.from+i*r.step)));seenNow=seenNow?seenNow.map((e,j)=>e.map((y,i)=>mix(y,to[j][i],k))):to;
+  for(let i=0;i<n;i++){const d=r.from+i*r.step,l=seenNow[0][i],e=seenNow[1][i],c=(l+e)/2,h=(l-e)/2/.605;p.setXYZ(i*2,d,c+h,0);p.setXYZ(i*2+1,d,c-h,0);a.setX(i*2,1);a.setX(i*2+1,1)}
+  p.needsUpdate=a.needsUpdate=true;seenRoad.visible=true;
+}
 const ground=band(mats.road,-9),bed=()=>lay(ground,-30,120,()=>0,13.8,-13.8),way=band(rainbow(),-5);way.geometry.setAttribute("far",new T.BufferAttribute(new Float32Array(N*2),1));
 let pathNow=null,ends=0;
 // A strip along places that are PACE m apart. It may go around corners
@@ -289,7 +298,7 @@ function along(m,[x,y],from,to,half,alpha){
 const blind=[1,-1].map(y=>{const m=new T.Mesh(new T.PlaneGeometry(9,2.6),new T.MeshBasicMaterial({color:0xe23a34,blending:T.CustomBlending,opacity:0,depthTest:false,depthWrite:false}));m.position.set(-4.5,y*2.9,0);m.renderOrder=-6;scene.add(m);return m});
 
 // Ease the way towards the newest one, place by place
-function follow(now,to,k){if(!now)return to.map(v=>[...v]);return to.map((v,j)=>v.map((w,i)=>i<now[j].length?mix(now[j][i],w,k):w))}
+function easeWay(now,to,k){if(!now)return to.map(v=>[...v]);return to.map((v,j)=>v.map((w,i)=>i<now[j].length?mix(now[j][i],w,k):w))}
 
 // ---- The roads of the offline map ----
 const roads=new T.Mesh(new T.PlaneGeometry(700,700),network);roads.frustumCulled=false;roads.renderOrder=-10;scene.add(roads);
@@ -736,7 +745,7 @@ function connect(){
 
 // ---- Settings that take effect at once. The rest is in sunnylink ----
 const QUICK=[["LongitudinalPersonality","跟車",[[0,"積極"],[1,"標準"],[2,"輕鬆"]]],["AutoLaneChangeTimer","打燈換車道",[[0,"輕推"],[1,"直接換"],[3,"等 1 秒"]]],["SpeedLimitMode","速限",[[0,"關"],[1,"顯示"],[2,"提醒"],[3,"照速限"]]],
-  ["Ev6CrossTraffic","橫向來車",[[0,"關"],[1,"警示"],[2,"警示＋煞車"]]],["Ev6RearGuard","後車接近先不換"],["Ev6CutIn","切入提早減速"],["Ev6MergeGap","左燈顯示空檔"],["Ev6OvertakeHint","提醒可超車"],["Ev6AutoOvertake","自動超車（測試）"]];
+  ["Ev6CrossTraffic","橫向來車",[[0,"關"],[1,"警示"],[2,"警示＋煞車"]]],["Ev6RearGuard","後車接近先不換"],["Ev6CutIn","切入提早減速"],["Ev6MergeGap","左燈顯示空檔"],["Ev6MapRoad","道路用離線地圖"],["Ev6OvertakeHint","提醒可超車"],["Ev6AutoOvertake","自動超車（測試）"]];
 let quick=null,sure=0,busy=0;
 function settings(q){
   const box=$("quick");if(q&&!busy)quick=q;box.hidden=!quick||!opt.quick;if(box.hidden)return;
@@ -780,11 +789,11 @@ function draw(now){
   let ox=0,oy=0;if(roads.visible){const a=turned=PI/2-pose[2];ox=-(pose[0]*cos(a)+pose[1]*sin(a))-BUMPER;oy=pose[0]*sin(a)-pose[1]*cos(a)+pose[4];gone=null}else{if(gone===null)gone=0;gone=(gone+v*dt)%4096;turned=0}
   {const a=cos(turned),b=sin(turned),x=gone===null?ox:-gone,y=gone===null?oy:0;common.world.value.set(a,-b,-(a*x-b*y),b,a,-(b*x+a*y),0,0,1)}
   common.brake.value=mix(common.brake.value,m.lamps[0]?1:0,k);
-  marks.visible=roads.visible;paintwork.uniforms.seen.value.set(...(m.paint||[-1,0,-1,0]));ground.visible=false;if(!roads.visible)bed();
+  marks.visible=roads.visible;paintwork.uniforms.seen.value.set(...(m.paint||[-1,0,-1,0]));ground.visible=seenRoad.visible=false;if(!roads.visible){if(m.seen)paveSeen(m.seen,v,k);else bed()}if(!m.seen)seenNow=null;
   if(marks.visible){const a=cos(turned),b=sin(turned),{x:u,y:w}=common.shift.value;marks.matrix.set(a,b,0,a*u+b*w+ox, -b,a,0,-b*u+a*w+oy, 0,0,1,0, 0,0,0,1);marks.matrixWorldNeedsUpdate=true;street.matrix.copy(marks.matrix);street.matrixWorldNeedsUpdate=true}street.visible=marks.visible;stand(m,v,dt,k);
   // The way ahead, as the map has it
-  if(m.path&&m.path[0].length>1&&roads.visible){
-    pathNow=follow(pathNow,m.path,k);const end=(pathNow[0].length-1)*PACE,u=way.material.uniforms;ends=ends?mix(ends,end,k*.5):end;
+  if(m.path&&m.path[0].length>1&&(roads.visible||m.seen)){
+    pathNow=easeWay(pathNow,m.path,k);const end=(pathNow[0].length-1)*PACE,u=way.material.uniforms;ends=ends?mix(ends,end,k*.5):end;
     u.c.value.set((opt.night?NIGHT:DAY).idle);u.rainbow.value=m.engaged?1:0;u.t.value=now/9000%1;
     along(way,pathNow,.4,clamp(ends,3,end),.92,f=>(m.engaged?.92:.4)*min(1,f*8+.25)*(1-ease((f-.45)/.55)));
   }else{way.visible=false;pathNow=null;ends=0}
