@@ -29,6 +29,10 @@ AXLE = 3.75              # m from our rear axle, around which we turn, to the fr
 LATERAL = {FRONT: 0.25, CORNER: 0.3, CAMERA: 0.0}  # m, puts followers at 0 and both neighbouring lanes at the same distance
 HALF = 2.1               # m from the end that a radar sees to the middle, until it is known better
 MOVING = 2.5             # m/s over the ground that it takes to begin a vehicle
+ROADSIDE = 0.2           # of our speed, the same for the roadside: the faster we are, the more a rail or a sign seems to move (2027-01-01: 9 to 11 km/h)
+OURS_AHEAD, OURS_SIDE = 20.0, 8.0  # m ahead from where, and to the side up to where, a slow one is never taken for the roadside
+FAST = 14.0              # m/s from which on what stands beyond our side and only the camera sees is the roadside, not a parked car
+BESIDE = 20.0, 2.0       # m ahead up to where, and to the side from where, the corner radars see everybody: one that they don't is none
 FRONT_TURN = 0.05       # rad/s, and the front radar alone begins none
 FRONT_SIDE = 3.0, 0.15   # m, and m per m ahead: the same farther to the side
 AHEAD, BEHIND, ASIDE = 150.0, -110.0, 60.0
@@ -40,6 +44,7 @@ SHARE = 0.1              # the same for how far off the camera is
 RADAR_HOLD = 0.3         # s after the last radar report that the camera does not say where
 SURE, DROVE = 3, 5.0     # reports until it counts, and m that one has to drive that only the front radar sees: a rail can look like a car
 LOST, LOST_NEAR, LOST_CAMERA = 0.8, 1.2, 0.5  # s without a report. Near us the radars lose one for a moment
+LOST_UNSURE = 0.25       # s, the same until it counts: one or two reports are no vehicle that we lost
 TREND = 1.0, 0.6         # s of speeds for the acceleration, and the least
 
 
@@ -109,6 +114,15 @@ class AllAround:
   def alive(self, source, now) -> bool:
     return now - self.heard[source] < 0.3
 
+  def moves(self, x, y, speed) -> bool:
+    """Fast enough to begin a vehicle, and not the roadside"""
+    ours = x > OURS_AHEAD and abs(y) < OURS_SIDE
+    return speed > (MOVING if ours else max(MOVING, ROADSIDE * self.v))
+
+  def unseen(self, x, y) -> bool:
+    """It would be beside us or close ahead in the next lane, where the corner radars should see it too"""
+    return x < BESIDE[0] and abs(y) > BESIDE[1] and self.heard[CORNER] > self.heard[FRONT] - 0.3
+
   def read(self, source, raw, age):
     """(x, y, speed ahead, speed to the left or None, length or None, kind, may begin a vehicle), or None. For the camera x is the nearer end as it says it"""
     v, turn = self.v, self.turn
@@ -118,7 +132,7 @@ class AllAround:
         return None
       speed, heading, y = bits(raw, 128, 10) * 0.1, math.radians(bits(raw, 138, 9, True)), bits(raw, 76, 11, True) * 0.1 + LATERAL[CORNER]
       ahead, left = speed * math.cos(heading), speed * math.sin(heading)
-      begin = speed > MOVING and bits(raw, 58, 2) == 2 and not bits(raw, 61, 1)
+      begin = self.moves(x, y, speed) and bits(raw, 58, 2) == 2 and not bits(raw, 61, 1)
       out = x, y, ahead, left, bits(raw, 41, 7) * 0.1, UNKNOWN, begin
     elif source == FRONT:
       if bits(raw, 52, 3) != 3:  # 4: guessed
@@ -126,7 +140,7 @@ class AllAround:
       x, y = bits(raw, 64, 12) * 0.05, bits(raw, 76, 12, True) * 0.05 + LATERAL[FRONT]
       ahead = bits(raw, 88, 14, True) * 0.01 + v - turn * y
       # in a turn, and far to the side, the roadside seems to move too
-      begin = abs(ahead) > MOVING and abs(turn) < FRONT_TURN and abs(y) < FRONT_SIDE[0] + FRONT_SIDE[1] * x
+      begin = self.moves(x, y, abs(ahead)) and abs(turn) < FRONT_TURN and abs(y) < FRONT_SIDE[0] + FRONT_SIDE[1] * x and not self.unseen(x, y)
       out = x, y, ahead, None, None, UNKNOWN, begin
     else:
       kind = bits(raw, 60, 3)
@@ -136,7 +150,11 @@ class AllAround:
       rel = bits(raw, 91, 12) * 0.05 - 100.0  # what it says of the speed to the side makes parked cars cross the road
       if x < 0.3 or rel < -99.0:
         return None
-      out = x, y, rel + v - turn * y, None, None, kind, x < 60.0
+      ahead = rel + v - turn * y
+      # parked cars and scooters are what the radars miss, so these count by the camera alone
+      away = self.v > FAST and abs(y) > OURS_SIDE and abs(ahead) < ROADSIDE * self.v
+      begin = x < 60.0 and not away and (kind == SCOOTER or abs(ahead) < MOVING or not self.unseen(x, y))
+      out = x, y, ahead, None, None, kind, begin
     x, y, ahead, left = out[:4]
     if not BEHIND < x < AHEAD or abs(y) > ASIDE:
       return None
@@ -255,7 +273,7 @@ class AllAround:
     keep = []
     for k in sorted(self.vehicles, key=lambda k: -k.count):
       near = abs(k.x + 2.3) < 12.0 and abs(k.y) < 6.0
-      if now - k.last > (LOST_CAMERA if set(k.seen) == {CAMERA} else LOST_NEAR if near else LOST):
+      if now - k.last > (LOST_UNSURE if k.count < SURE else LOST_CAMERA if set(k.seen) == {CAMERA} else LOST_NEAR if near else LOST):
         continue
       same = next((o for o in keep if self.miss(o, k.x, k.y, k.ahead, k.left, CLOSE) is not None), None)
       if same is None:

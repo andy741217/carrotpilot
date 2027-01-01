@@ -132,6 +132,29 @@ class TestAllAround(unittest.TestCase):
     parked, = Road([30.0, -4.0, 0.0, 0.0, aa.CAMERA], v=5.0).go(1)  # but the camera knows a parked car
     self.assertLess(parked.speed, 0.5)
 
+  def test_the_roadside_of_a_motorway(self):
+    """2027-01-01: 50 of 90 numbers in two minutes were a rail or a sign, and one car twice"""
+    fast = 26.0
+    for car in ([10.0, 3.3, 2.7, 0.0, aa.FRONT], [5.0, -15.0, 2.7, 0.0, aa.CORNER], [57.0, -19.0, 0.5, 0.0, aa.CAMERA]):
+      self.assertEqual(Road(car, v=fast, share=1.0).go(0.6), [], car)
+    # one beside us that only the camera sees: none, unless the corner radars are silent
+    self.assertEqual(len(Road([6.0, -5.0, 24.0, 0.0, aa.CAMERA], [-60.0, 0.0, 26.0, 0.0, aa.CORNER], v=fast, share=1.0).go(0.6)), 1)
+    self.assertEqual(len(Road([6.0, -5.0, 24.0, 0.0, aa.CAMERA], v=fast, share=1.0).go(0.6)), 1)
+    # a slow one in our way, one in the next lane, a car beside us, a stopped one ahead
+    for car in ([60.0, 0.0, 3.0, 0.0, aa.FRONT], [60.0, 3.5, 3.0, 0.0, aa.CORNER], [5.0, -3.5, 24.0, 0.0, aa.CORNER], [50.0, 0.0, 0.0, 0.0, aa.CAMERA]):
+      self.assertEqual(len(Road(car, v=fast, share=1.0).go(0.6 if car[4] != aa.FRONT else 1.9)), 1, car)
+    road = Road([6.0, -3.0, 24.0, 0.0, aa.CAMERA], [-60.0, 0.0, 26.0, 0.0, aa.CORNER], v=fast, share=1.0)
+    road.cars[0].kind = aa.SCOOTER  # the radars may miss it
+    self.assertEqual(len(road.go(0.6)), 2)
+    self.assertEqual(len(Road([10.0, -5.0, 2.7, 0.0, aa.CORNER], v=8.0).go(0.6)), 1)  # in town nothing changes
+
+  def test_one_report_is_no_vehicle_that_we_lost(self):
+    road = Road([40.0, 3.4, 15.0, 0.0, aa.CORNER])
+    road.cycle()
+    road.cars[0].who = 0
+    road.go(0.35)
+    self.assertEqual(road.around.vehicles, [])
+
   def test_speeding_up(self):
     road = Road([-40.0, 3.4, 15.0, 0.0, aa.CORNER])
     for _ in range(40):
