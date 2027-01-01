@@ -20,6 +20,56 @@ typedef struct {
 
 static hyundai_spas_slot hyundai_spas_slots[2];
 
+// The steering wheel by SPAS1, for a test: only while the car stands with the brake pressed, slowly, and by little. The steering takes an angle from
+// the parking ECU after state 3 (standby), 4 for 60 ms, then 5. Ours is the ECU's own frame with the state and the angle changed.
+#define HYUNDAI_SPAS_WHEEL 0x125U
+#define HYUNDAI_SPAS_STATE_MASK 0x1CU
+#define HYUNDAI_SPAS_STANDBY 0x0CU
+#define HYUNDAI_SPAS_ASK 0x10U
+#define HYUNDAI_SPAS_STEER 0x14U
+#define HYUNDAI_SPAS_WHEEL_US 100000U  // an older angle does not count
+#define HYUNDAI_SPAS_GAP_US 70000U     // without a frame of ours for longer it has to ask again
+#define HYUNDAI_SPAS_MAX_ANGLE 4500    // 0.1 deg
+#define HYUNDAI_SPAS_MAX_OFF 120       // from where the wheel is
+#define HYUNDAI_SPAS_MAX_START 20
+#define HYUNDAI_SPAS_MAX_STEP 10       // each 20 ms: 50 deg/s
+#define HYUNDAI_SPAS_MAX_TORQUE 450    // of the driver
+
+typedef struct {
+  int angle;       // of the wheel
+  uint32_t angle_ts;
+  bool angle_seen;
+  int last;        // that we sent
+  uint32_t last_ts;
+  bool sent;
+} hyundai_spas_steering;
+
+static hyundai_spas_steering hyundai_spas_steer;
+
+static int hyundai_spas_angle(uint8_t low, uint8_t high) {
+  const int value = ((int)high << 8) | (int)low;
+  return (value > 32767) ? (value - 65536) : value;
+}
+
+static bool hyundai_spas_steers(const CANPacket_t *msg) {
+  return (msg->addr == HYUNDAI_SPAS1) && (msg->data[11] != 0U);
+}
+
+static bool hyundai_spas_steer_allowed(const CANPacket_t *stock, const CANPacket_t *ours, uint32_t now) {
+  const int angle = hyundai_spas_angle(ours->data[12], ours->data[13]);
+  const bool going_on = hyundai_spas_steer.sent && ((now - hyundai_spas_steer.last_ts) < HYUNDAI_SPAS_GAP_US);
+  const int off = ABS(angle - hyundai_spas_steer.angle);
+  const int step = ABS(angle - hyundai_spas_steer.last);
+  const bool start = (ours->data[11] == HYUNDAI_SPAS_ASK) && (off <= HYUNDAI_SPAS_MAX_START);
+
+  return ((stock->data[11] & HYUNDAI_SPAS_STATE_MASK) == HYUNDAI_SPAS_STANDBY) &&  // the car does not park by itself
+         safety.brake_pressed && !safety.vehicle_moving && !safety.controls_allowed && !safety.gas_pressed &&
+         hyundai_spas_steer.angle_seen && ((now - hyundai_spas_steer.angle_ts) < HYUNDAI_SPAS_WHEEL_US) &&
+         (ABS(angle) <= HYUNDAI_SPAS_MAX_ANGLE) && (off <= HYUNDAI_SPAS_MAX_OFF) &&
+         (safety.torque_driver.max < HYUNDAI_SPAS_MAX_TORQUE) && (safety.torque_driver.min > -HYUNDAI_SPAS_MAX_TORQUE) &&
+         (going_on ? (step <= HYUNDAI_SPAS_MAX_STEP) : start);
+}
+
 static bool hyundai_spas_match(const CANPacket_t *msg, uint8_t bus_number) {
   return (bus_number == HYUNDAI_SPAS_BUS) && (msg->extended == 0U) && ((msg->addr == HYUNDAI_SPAS1) || (msg->addr == HYUNDAI_SPAS2));
 }
@@ -28,13 +78,15 @@ static uint32_t hyundai_spas_index(const CANPacket_t *msg) {
   return (msg->addr == HYUNDAI_SPAS1) ? 0U : 1U;
 }
 
-// checksum, counter and zeros, and in SPAS2 the turn signal: 0 off, 3 left, 4 right. This is no way to anything else of the parking ECU
+// checksum, counter and zeros, and in SPAS2 the turn signal: 0 off, 3 left, 4 right, in SPAS1 the steering wheel: state and angle, checked again
+// when it goes out. This is no way to anything else of the parking ECU
 static bool hyundai_spas_valid(const CANPacket_t *msg) {
   bool valid = GET_LEN(msg) == ((msg->addr == HYUNDAI_SPAS1) ? 24U : 32U);
   for (uint32_t i = 3U; valid && (i < GET_LEN(msg)); i++) {
     const uint8_t b = msg->data[i];
     const bool signal = (msg->addr == HYUNDAI_SPAS2) && (i == 16U) && ((b == 0x60U) || (b == 0x80U));
-    valid = (b == 0U) || signal;
+    const bool steer = hyundai_spas_steers(msg) && ((i == 12U) || (i == 13U) || ((i == 11U) && ((b == HYUNDAI_SPAS_ASK) || (b == HYUNDAI_SPAS_STEER))));
+    valid = (b == 0U) || signal || steer;
   }
   return valid;
 }
@@ -60,6 +112,11 @@ static bool hyundai_spas_hold(const CANPacket_t *msg, uint8_t bus_number) {
 // For every received frame. True: send `out` on the same bus now
 static bool hyundai_spas_release(const CANPacket_t *stock, CANPacket_t *out) {
   bool send = false;
+  if ((stock->addr == HYUNDAI_SPAS_WHEEL) && (stock->bus == HYUNDAI_SPAS_BUS) && (stock->extended == 0U) && (GET_LEN(stock) == 16U)) {
+    hyundai_spas_steer.angle = hyundai_spas_angle(stock->data[3], stock->data[4]);
+    hyundai_spas_steer.angle_ts = microsecond_timer_get();
+    hyundai_spas_steer.angle_seen = true;
+  }
   if (hyundai_spas_match(stock, stock->bus)) {
     hyundai_spas_slot *slot = &hyundai_spas_slots[hyundai_spas_index(stock)];
     const uint32_t now = microsecond_timer_get();
@@ -73,7 +130,22 @@ static bool hyundai_spas_release(const CANPacket_t *stock, CANPacket_t *out) {
     }
     EXIT_CRITICAL();
 
-    if (send && (stock->addr == HYUNDAI_SPAS2)) {
+    const bool steers = send && hyundai_spas_steers(out);
+    if (steers) {
+      send = hyundai_spas_steer_allowed(stock, out, now);
+      if (send) {
+        const CANPacket_t ours = *out;
+        *out = *stock;
+        out->data[11] = (uint8_t)((stock->data[11] & (uint8_t)~HYUNDAI_SPAS_STATE_MASK) | ours.data[11]);
+        out->data[12] = ours.data[12];
+        out->data[13] = ours.data[13];
+        hyundai_spas_steer.last = hyundai_spas_angle(ours.data[12], ours.data[13]);
+        hyundai_spas_steer.last_ts = now;
+      }
+      hyundai_spas_steer.sent = send;
+    }
+
+    if (send && (steers || (stock->addr == HYUNDAI_SPAS2))) {
       // Go on with the stock counter, so the receiver takes ours as the next frame. With a counter of its own the lamp lit only every 5 s
       out->data[2] = (uint8_t)(stock->data[2] + 1U);
       const uint32_t checksum = hyundai_common_canfd_compute_checksum(out);
