@@ -1,6 +1,8 @@
 """Planar geometry for routes, and route-relative map pose and progress tracking."""
 import numpy as np
 
+from openpilot.selfdrive.navigation.corner_speed import read_entry
+
 METERS_PER_DEGREE = 2 * np.pi * 6371008.8 / 360  # mean Earth radius, as Mapbox measures distances
 
 # Training renders the map on the route rather than at the measured position:
@@ -133,22 +135,38 @@ def next_turn(sm, now: float):
   return float(nav.maneuverDistance) - max(sm['carState'].vEgo, 0.0) * age, nav.maneuverType, nav.maneuverModifier, assist, angle
 
 
-def approach_speed(turn) -> float | None:
-  """The most speed that still suits the next turn, None when there is no reason to slow down."""
+def corner_speed(sm):
+  """(m/s, m before the turn where it is reached) that navd worked out for the next turn, see corner_speed.py, or None"""
+  try:
+    found = read_entry(sm['navInstruction'])
+  except (KeyError, AttributeError, TypeError, ValueError):
+    return None
+  return found[:2] if found is not None else None
+
+
+def turn_base(kind, modifier, angle) -> float | None:
+  """m/s for a turn of which nothing else is known"""
+  if kind not in TURN_KINDS or modifier not in TURN_SPEED:
+    return None
+  if not angle:
+    return TURN_SPEED[modifier]
+  # the same corner cut the same way has a radius that goes with 1 / tan(angle / 2)
+  return float(np.clip(TURN_SPEED['left'] / np.sqrt(np.tan(np.radians(min(angle, 170.0)) / 2)), *CORNER_SPEEDS))
+
+
+def approach_speed(turn, known=None) -> float | None:
+  """The most speed that still suits the next turn, None when there is no reason to slow down. known: corner_speed()"""
   if turn is None or turn[3] < SLOW:
     return None
   distance, kind, modifier, _, angle = turn
-  speed = None
-  if kind in TURN_KINDS:
-    speed = TURN_SPEED.get(modifier)
-    if speed is not None and angle:
-      # the same corner cut the same way has a radius that goes with 1 / tan(angle / 2)
-      speed = float(np.clip(TURN_SPEED['left'] / np.sqrt(np.tan(np.radians(min(angle, 170.0)) / 2)), *CORNER_SPEEDS))
+  speed, settle = turn_base(kind, modifier, angle), SETTLE
+  if speed is not None and known is not None and known[0] < speed:  # only ever slower
+    speed, settle = known
   elif 'roundabout' in kind or 'rotary' in kind:
     speed = ROUNDABOUT_SPEED
   if speed is None or distance < PASSED:
     return None
-  return float(np.sqrt(speed ** 2 + 2 * SLOW_DECEL * max(distance - SETTLE, 0.0)))
+  return float(np.sqrt(speed ** 2 + 2 * SLOW_DECEL * max(distance - settle, 0.0)))
 
 
 def requested_turn(turn, v_ego: float, stopping: bool) -> str | None:
@@ -169,7 +187,7 @@ class TurnSpeed:
 
   def update(self, sm, now: float) -> float | None:
     turn = next_turn(sm, now)
-    speed = approach_speed(turn)
+    speed = approach_speed(turn, corner_speed(sm) if turn is not None else None)
     if speed is not None and turn[0] < SETTLE:
       self.held, self.until = speed, now + TURN_TIME
     elif turn is None or turn[3] < SLOW or now > self.until or abs(sm['carState'].steeringAngleDeg) < TURNING:

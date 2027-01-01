@@ -10,13 +10,15 @@ import requests
 
 import openpilot.cereal.messaging as messaging
 from openpilot.common.api import API_HOST, Api
+from openpilot.common.hardware.hw import Paths
 from openpilot.common.params import Params
 from openpilot.common.realtime import Ratekeeper
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.navigation import google_guide, offline_route
+from openpilot.selfdrive.controls.lib import ev6_curve_limit
+from openpilot.selfdrive.navigation import corner_speed, google_guide, offline_route
 from openpilot.selfdrive.navigation.course import CarCourse
 from openpilot.selfdrive.navigation.helpers import latest_gps_source, mapbox_token
-from openpilot.selfdrive.navigation.route import ASSIST, along_path, corner_angle, goes_along, local_meters
+from openpilot.selfdrive.navigation.route import ASSIST, SIDES, along_path, corner_angle, goes_along, local_meters, turn_base
 
 REROUTE_DISTANCE = 25
 LEFT_DISTANCE = 15  # m: from here on the car is off the route
@@ -49,6 +51,8 @@ def set_banner(instruction, banners, distance_to_maneuver):
 
 
 class RouteEngine:
+  corners = None  # corner_speed.Corners, only where the driver switched it on
+
   def __init__(self, sm, pm, params=None):
     self.sm = sm
     self.pm = pm
@@ -216,7 +220,7 @@ class RouteEngine:
     # How much openpilot may do with it
     if self.assist:
       msg.navInstruction.allManeuvers = [{'distance': msg.navInstruction.maneuverDistance, 'type': ASSIST[self.assist],
-                                          'modifier': self.next_corner()}]
+                                          'modifier': self.next_corner()}] + self.next_speed(msg.navInstruction)
 
     # Total remaining distance and time: the rest of this step, then every step after it
     remaining = 1.0 - along_geometry / max(step['distance'], 1)
@@ -239,6 +243,28 @@ class RouteEngine:
           self.params.remove("NavDestination")
           self.clear_route()
 
+  def next_speed(self, instruction) -> list:
+    """What corner_speed.py makes of the next turn. Without it, and after any error, the turn is taken as before"""
+    try:
+      if self.corners is None or self.last_position is None:
+        return []
+      angle = self.next_corner() if self.step_idx is not None else ''
+      base, distance = turn_base(instruction.maneuverType, instruction.maneuverModifier, float(angle or 0)), instruction.maneuverDistance
+      if base is None:
+        return []
+      self.corners.near(self.last_position, distance)
+      side = SIDES[instruction.maneuverModifier]
+      if self.step_idx is None:
+        return [self.corners.ahead(base, self.last_position, self.course.degrees, side, distance)]
+      assert self.route_geometry is not None
+      if not angle:
+        return []
+      return [self.corners.route(base, self.route_geometry[self.step_idx], self.route_geometry[self.step_idx + 1], float(angle), side, distance)]
+    except Exception:
+      cloudlog.exception("navd.corner_speed_failed")
+      self.corners = None  # not again in this drive
+      return []
+
   def google_mode(self) -> int:
     try:
       return int(self.params.get(google_guide.PARAM) or 0)
@@ -260,7 +286,7 @@ class RouteEngine:
     instruction.showFull = True
     assist = min(mode, google_guide.TURN) - google_guide.SHOW  # route.SHOW, SLOW, TURN
     if assist > 0:
-      instruction.allManeuvers = [{'distance': instruction.maneuverDistance, 'type': ASSIST[assist], 'modifier': ''}]
+      instruction.allManeuvers = [{'distance': instruction.maneuverDistance, 'type': ASSIST[assist], 'modifier': ''}] + self.next_speed(instruction)
     return True
 
   def next_corner(self) -> str:
@@ -327,6 +353,8 @@ def main():
 
   rk = Ratekeeper(1.0)
   route_engine = RouteEngine(sm, pm)
+  if ev6_curve_limit.read_mode(route_engine.params) == ev6_curve_limit.ALL:
+    route_engine.corners = corner_speed.Corners(Paths.mapd_root(), log=cloudlog.warning)
   while True:
     route_engine.update()
     rk.keep_time()

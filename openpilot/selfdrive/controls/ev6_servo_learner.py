@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Learns the EV6 angle servo's stiffness table from the messages of the running drive. See lib/ev6_servo_learning.py.
+The same for the speed into the turns of a route, see navigation/corner_speed.py. Each has its own switch.
 
 Status:           cd /data/openpilot && PYTHONPATH=. python3 openpilot/selfdrive/controls/ev6_servo_learner.py --status
 Start over:       the same with --reset
@@ -7,6 +8,7 @@ From old drives:  the same with --from-logs, car off. Not needed, saves driving 
 """
 import argparse
 import json
+import math
 import os
 import sys
 import time
@@ -14,12 +16,15 @@ from pathlib import Path
 
 import numpy as np
 
-from openpilot.selfdrive.controls.lib import ev6_servo_learning as learning
+from openpilot.selfdrive.controls.lib import ev6_curve_limit, ev6_servo_learning as learning
+from openpilot.selfdrive.navigation import corner_speed
 
 SERVICES = ("carControl", "carState", "carOutput", "vehicleParameters", "controlsState")
+CORNER_SERVICES = (*SERVICES, "navInstruction")
 PERIOD = 0.1          # s between looks at the queues
 MINUTE = 60.0         # s of driving taken in at once
 MIN_PIECE = 3.0       # s
+WHEELBASE = 2.9       # m
 TARGET_LEAD = 0.31    # s, the wanted angle is meant for this much later
 
 
@@ -78,6 +83,44 @@ def pieces(data):
   return result
 
 
+class CornerLearner:
+  """Judges each turn of a route and keeps what the next one can learn from it."""
+  def __init__(self, memory=None, log=lambda **what: None):
+    self.watch, self.memory, self.log = corner_speed.Watch(), memory or corner_speed.Memory(), log
+    self.car = self.control = self.params = None
+    self.sent = self.last = 0.0
+
+  def feed(self, e):
+    kind = e.which()
+    t = e.logMonoTime / 1e9
+    if kind == "carState":
+      self.car = e.carState
+    elif kind == "carOutput":
+      self.sent = e.carOutput.actuatorsOutput.torqueOutputCan
+    elif kind == "carControl":
+      self.control = e.carControl
+    elif kind == "vehicleParameters":
+      self.params = e.vehicleParameters
+    elif kind == "navInstruction":
+      nav = e.navInstruction
+      found = corner_speed.read_entry(nav) if e.valid else None
+      side = nav.maneuverModifier.split(" ")[-1]
+      if found is not None and side in corner_speed.SIDES:
+        self.watch.ask(t, nav.maneuverDistance, side, found[0], found[2], found[3])
+    elif kind == "controlsState" and None not in (self.car, self.control, self.params) and t - self.last >= 0.045:
+      self.last = t
+      c, cs = e.controlsState, self.car
+      angle = cs.steeringAngleDeg - self.params.angleOffsetDeg
+      behind = -math.degrees((c.desiredCurvature - c.curvature) * WHEELBASE * max(self.params.steerRatio, 0.1))
+      turn = self.watch.update(t, angle, angle + behind, self.sent / ev6_curve_limit.turn_torque(cs.vEgo), cs.vEgo, self.control.latActive, cs.steeringPressed)
+      if turn is not None:
+        kind, name, wanted, driven, hard = turn
+        self.memory.load()
+        self.memory.learn(kind, name, wanted, driven, hard)
+        self.memory.save()
+        self.log(kind=kind, wanted=round(wanted * 3.6, 1), driven=round(driven * 3.6, 1), hard=hard, factor=round(self.memory.factor(kind, name), 3))
+
+
 def write(path, text):
   """Readers see the old or the new file, never half of one."""
   temporary = f"{path}.tmp"
@@ -95,6 +138,7 @@ def start_over(params, state_path=None, live_path=None):
   write(state_path, json.dumps(state))
   if os.path.exists(live_path):
     write(live_path, learning.live_text(state))
+  Path(corner_speed.FILE).unlink(missing_ok=True)  # the speeds into turns too
   params.put(learning.STATUS_PARAM, "已清除，重新學習 | " + learning.status(state), block=True)
   params.put_bool(learning.RESET_PARAM, False, block=True)
 
@@ -201,17 +245,29 @@ def main():
   # goes on as usual, the manager ends it if this was all there was to do
 
   os.nice(10)
-  learner = Learner(params.get("Ev6AngleServo"), lambda text: params.put(learning.STATUS_PARAM, text))
-  socks = [messaging.sub_sock(s) for s in SERVICES]
+  learner = corners = None
+  if (params.get(learning.PARAM) or 0) > 0:
+    learner = Learner(params.get("Ev6AngleServo"), lambda text: params.put(learning.STATUS_PARAM, text))
+  if ev6_curve_limit.read_mode(params) == ev6_curve_limit.ALL:
+    corners = CornerLearner(log=lambda **what: cloudlog.event("ev6_corner_speed", **what))
+  socks = [messaging.sub_sock(s) for s in (CORNER_SERVICES if corners is not None else SERVICES)]
   while True:
     time.sleep(PERIOD)
     messages = [e for sock in socks for e in messaging.drain_sock(sock)]
+    if corners is not None:
+      try:
+        for e in sorted(messages, key=lambda e: e.logMonoTime):
+          corners.feed(e)
+      except Exception:
+        cloudlog.exception("ev6_corner_speed")
+        corners = None  # not again in this drive
     try:
-      if learner.feed(messages):
+      if learner is not None and learner.feed(messages):
         cloudlog.event("ev6_servo_learner", scales=[b["scale"] for b in learner.state["bands"]])
     except Exception:  # learning is optional
       cloudlog.exception("ev6_servo_learner")
-      learner.collector = Collector()
+      if learner is not None:
+        learner.collector = Collector()
 
 
 if __name__ == "__main__":

@@ -310,7 +310,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"Ev6ServoLearning", {PERSISTENT | BACKUP, INT, "0"}},  // 0 off, 1 learn only, 2 learn and apply
     {"Ev6ServoLearningReset", {PERSISTENT, BOOL, "0"}},
     {"Ev6ServoLearningStatus", {PERSISTENT, STRING}},
-    {"Ev6CurveSlowdown", {PERSISTENT | BACKUP, INT, "0"}},  // at the torque limit in curves and town turns: 0 off, 1 slow down, 2 also come out of a turn as the model's path does
+    {"Ev6CurveSlowdown", {PERSISTENT | BACKUP, INT, "0"}},  // at the torque limit in curves and town turns: 0 off, 1 slow down, 2 also come out of a turn as the model's path does, 3 also slower into the turns of a route, learned
     {"Ev6CityDelay", {PERSISTENT | BACKUP, BOOL, "0"}},  // in town the wheel follows the model more closely
     {"Ev6NavSignal", {PERSISTENT | BACKUP, BOOL, "1"}},  // turn signals for the turns of a route
     {"Ev6OvertakeHint", {PERSISTENT | BACKUP, BOOL, "0"}},  // tells when the car ahead is slow and the left lane looks free, nothing else

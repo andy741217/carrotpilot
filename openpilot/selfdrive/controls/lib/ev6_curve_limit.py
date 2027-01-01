@@ -8,7 +8,9 @@ Off by default, the param Ev6CurveSlowdown (sunnylink, Steering) turns it on, to
 import math
 
 PARAM = "Ev6CurveSlowdown"
-OFF, SLOW, SLOW_AND_EXIT = 0, 1, 2  # the last one also with TurnExit of ev6_angle_servo.py, which is only good in tight turns when the car slows down too
+OFF, SLOW, SLOW_AND_EXIT, ALL = 0, 1, 2, 3
+# SLOW_AND_EXIT: also TurnExit of ev6_angle_servo.py, which is only good in tight turns when the car slows down too
+# ALL: also the speed into the turns of a route, navigation/corner_speed.py
 HIGH_SPEED = 11.0          # m/s, from here on the car gets 330 at most, below up to 384
 AT_LIMIT = 326             # torque as sent to the car, of 330
 ROOM, EASED = 300, 250     # no more braking below the first, below the second the speed may rise again
@@ -39,7 +41,7 @@ def read_mode(params=None) -> int:
     value = int(params.get(PARAM) or OFF)  # was on and off only: 1 keeps its meaning
   except Exception:  # params library from before the param existed
     return OFF
-  return value if value in (SLOW, SLOW_AND_EXIT) else OFF
+  return value if value in (SLOW, SLOW_AND_EXIT, ALL) else OFF
 
 
 class CurveSlowdown:

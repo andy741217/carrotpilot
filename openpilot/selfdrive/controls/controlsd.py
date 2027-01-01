@@ -62,7 +62,7 @@ class Controls(ControlsExt):
     self.LoC = LongControl(self.CP, self.CP_SP)
     self.VM = VehicleModel(self.CP)
     self.ev6_city_delay = ev6_angle_servo.read_city_delay(self.CP, self.params)
-    turn_exit = ev6_curve_limit.read_mode(self.params) == ev6_curve_limit.SLOW_AND_EXIT and ev6_angle_servo.servo_steers(self.CP, self.params)
+    turn_exit = ev6_curve_limit.read_mode(self.params) >= ev6_curve_limit.SLOW_AND_EXIT and ev6_angle_servo.servo_steers(self.CP, self.params)
     self.turn_exit = ev6_angle_servo.TurnExit() if turn_exit else None
     self.turn_exit_curvature = 0.0
     self.LaC: LatControl
