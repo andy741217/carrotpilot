@@ -72,8 +72,18 @@ class TestStanding(unittest.TestCase):
   def test_where_others_drive_nothing_stands(self):
     self.assertEqual(Drive(*rail(3.5), vehicles=[(x, 3.5, V) for x in range(10, 62, 4)]).go(4).rails(), [])
 
-  def test_only_on_fast_roads_and_forgotten_after_a_gap(self):
-    self.assertIsNone(Drive(*rail(6.0), v=10.0).go(4).out)
+  def test_in_town_nothing_is_joined(self):
+    """Between two parked cars there may be an alley"""
+    drive = Drive(*rail(6.0, every=6), (100.0, 0.5), v=8.0).go(8)
+    self.assertEqual(drive.out["rails"], [])
+    self.assertGreater(len(drive.single()), 8)
+    self.assertLess(max(abs(y - 6.0) for _, y in drive.single()), 0.5)  # and what may be a sign above our lane is not there
+    drive.v = 0.0
+    self.assertGreater(len(drive.go(5).single()), 8)  # also while we stand
+    drive.v = V
+    self.assertEqual(len(drive.go(3).rails()), 1)
+
+  def test_forgotten_after_a_gap(self):
     drive = Drive(*rail(6.0)).go(4)
     drive.t += 1.0
     drive.things = ()

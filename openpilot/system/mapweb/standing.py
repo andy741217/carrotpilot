@@ -7,12 +7,15 @@ us in 90 % of the time, and in 3 % without that memory.
 Display only, and no more than that may hang on it: the radars don't tell how high something is, so a sign above the road looks like something in our lane.
 That is why something single is shown there only once we are so near that the beam passes below a sign. And what no radar reports is not shown either: an
 empty place is not a free one.
-Only from SHOWN on. In town it has not been tried yet, and parked cars have their own list there (traffic.py).
+Lines only from SHOWN on. In town what stands beside the road are parked cars, poles and pillars with the mouths of alleys between them: joined to a line they
+would close a way that is open (checked against the film of 2027-01-01 09:51). So below that only single things are shown, and the parked cars have their own
+list (traffic.py).
 """
 import math
 
 CELL = 0.5             # m
-SHOWN, HIDDEN = 50 / 3.6, 42 / 3.6  # m/s
+SHOWN, HIDDEN = 50 / 3.6, 42 / 3.6  # m/s, from there on things are joined to rails
+ONE = 1.5              # m, in town: what is that near to each other is one thing
 NEED, SINGLE, MOST = 1.5, 3.5, 6.0  # weight from which on a cell counts, the same for a single thing, and the most it gets
 WEIGHT, FAR = (1.0, 0.35), 80.0     # of a report close by and at FAR, m
 SPREAD = 0.006         # m to the side per m of distance, how sure the radar is
@@ -78,9 +81,6 @@ class Standing:
     middle = self.heading + turn * dt / 2
     self.x, self.y, self.heading = self.x + v * dt * math.cos(middle), self.y + v * dt * math.sin(middle), self.heading + turn * dt
     self.shown = v > (HIDDEN if self.shown else SHOWN)
-    if not self.shown:
-      self.cells, self.driven, self.out, self.rails = {}, {}, ([], []), []
-      return None
     if around is not None and stamp != self.stamp:
       self.stamp = stamp
       late = min(max(now - stamp, 0.0), 0.3)
@@ -135,6 +135,14 @@ class Standing:
           posts.append([x, y, cell[0], cell[1]])
     posts.sort()
     rails = []  # of each the posts so far
+    if not self.shown:
+      for post in posts:
+        one = next((rail for rail in reversed(rails) if math.dist(rail[0][:2], post[:2]) < ONE), None)
+        if one is None:
+          rails.append([post])
+        else:
+          one.append(post)
+      posts = []
     for post in posts:
       best = None
       for rail in reversed(rails):
@@ -151,7 +159,7 @@ class Standing:
         best[1].append(post)
     lines, things = [], []
     for rail in rails:
-      if rail[-1][0] - rail[0][0] >= SHORTEST and len(rail) > 2:
+      if self.shown and rail[-1][0] - rail[0][0] >= SHORTEST and len(rail) > 2:
         line = self.even(rail)
         if beyond is not None:
           line = beyond(line)
