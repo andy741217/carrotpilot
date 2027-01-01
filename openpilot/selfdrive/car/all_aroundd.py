@@ -9,6 +9,7 @@ from openpilot.common.params import Params
 from openpilot.common.realtime import config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.car.all_around import CAMERA, CORNER, FRONT, SIZES, AllAround
+from openpilot.sunnypilot.selfdrive.controls.lib.merge_gap import MergeGap
 
 EVERY = 0.05
 
@@ -16,6 +17,32 @@ EVERY = 0.05
 def frames(event):
   """(address, bytes) of the radars and the camera, from the A-CAN: bus 1 with the ESCC, 0 without"""
   return [(f.address, bytes(f.dat)) for f in event.can if f.src <= 1 and f.address in SIZES and len(f.dat) == SIZES[f.address]]
+
+
+class Fusion:
+  """The vehicles, and out of them the lane to our left"""
+  def __init__(self):
+    self.around, self.merge = AllAround(), MergeGap()
+
+  def frame(self, t, address, data):
+    self.around.frame(t, address, data)
+
+  def step(self, now, CS):
+    self.around.step(now, CS.vEgo, CS.steeringAngleDeg)
+    msg = message(self.around, now)
+    if self.merge is not None:
+      try:  # it is only for the eyes, and what drives needs the vehicles
+        self.left_lane(msg.allAround, now, CS)
+      except Exception:
+        cloudlog.exception("merge gap failed, off for this drive")
+        self.merge = None
+    return msg
+
+  def left_lane(self, out, now, CS):
+    self.merge.update(out.vehicles, CS.vEgo, CS.steeringAngleDeg, CS.leftBlinker and not CS.rightBlinker, self.around.alive(CORNER, now), now)
+    if self.merge.show is not None:
+      out.merge.state, out.merge.away, out.merge.faster, out.merge.arrives, out.merge.gap, out.merge.grows = self.merge.show
+      out.merge.on = True
 
 
 def message(around, now):
@@ -37,7 +64,7 @@ def main():
 
   pm, sm = messaging.PubMaster(["allAround"]), messaging.SubMaster(["carState"])
   can = messaging.sub_sock("can")
-  around, following, now = AllAround(), -math.inf, 0.0
+  fusion, following, now = Fusion(), -math.inf, 0.0
   while True:
     sm.update(20)
     try:
@@ -45,15 +72,14 @@ def main():
         event = messaging.log_from_bytes(raw)
         now = event.logMonoTime * 1e-9
         for address, data in frames(event):
-          around.frame(now, address, data)
+          fusion.frame(now, address, data)
       if now < following or not sm.seen["carState"]:
         continue
       following = now + EVERY - min(max(now - following, 0.0), EVERY / 2)
-      around.step(now, sm["carState"].vEgo, sm["carState"].steeringAngleDeg)
-      pm.send("allAround", message(around, now))
+      pm.send("allAround", fusion.step(now, sm["carState"]))
     except Exception:
       cloudlog.exception("all around: begins anew")
-      around = AllAround()
+      fusion = Fusion()
 
 
 if __name__ == "__main__":

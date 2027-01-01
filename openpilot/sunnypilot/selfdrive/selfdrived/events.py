@@ -313,6 +313,14 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.HIGH, VisualAlert.fcw, AudibleAlert.warningSoft, 0.5),
   },
 
+  EventNameSP.mergeWait: {
+    ET.PERMANENT: Alert(
+      "Car Coming, Left Lane",
+      "Let it pass first",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlertSP.promptSingleHigh, 1.),
+  },
+
   EventNameSP.bigModelReady: {
     ET.PERMANENT: Alert(
       "Big Model Ready",

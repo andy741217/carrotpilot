@@ -368,6 +368,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     overtakeWatch @31;
     crossTrafficLeft @32;
     crossTrafficRight @33;
+    mergeWait @34;
   }
 }
 
@@ -532,6 +533,19 @@ struct AllAround @0xcd96dafb67a082d0 {
   front @1 :Bool;   # the front radar, the corner radars and the car's camera: do they report
   corner @2 :Bool;
   camera @3 :Bool;
+
+  # the lane to our left while we signal, see merge_gap.py
+  merge @4 :Merge;
+
+  struct Merge {
+    on @0 :Bool;
+    state @1 :UInt8;    # 0 nobody seen, 1 seen, 2 beside us, 3 wait
+    away @2 :Float32;   # m between the one behind and us, nan: nobody
+    faster @3 :Float32; # m/s
+    arrives @4 :Float32; # s
+    gap @5 :Float32;    # m between the one ahead there and the one behind
+    grows @6 :Float32;  # m/s
+  }
 
   struct Vehicle {
     number @0 :UInt32;   # the same for as long as it is there

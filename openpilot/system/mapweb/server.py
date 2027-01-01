@@ -39,6 +39,7 @@ from openpilot.system.mapweb.park_guide import ParkGuide
 from openpilot.system.mapweb.park_screen import ParkScreen
 from openpilot.system.mapweb.road_map import LaneCount, OwnRoad, keep_dashes, markings, repaint, street_lamps, surfaces
 from openpilot.system.mapweb.stock_camera import StockCamera
+from openpilot.sunnypilot.selfdrive.controls.lib.merge_gap import words as gap_words
 from openpilot.system.mapweb.traffic import Traffic
 from openpilot.system.mapweb.vehicle_types import Recogniser
 from openpilot.system.mapweb.spaces import SpacesFeed
@@ -621,6 +622,8 @@ class Snapshot:
     self.headings = scene.Headings()
     self.brakes = Brakes()
     self.traffic = Traffic()
+    self.params, self.asked = None, -math.inf
+    self.gap_on = True
     self.lane_log = None  # keeps what the car sees of the lanes, by place
     self.camera_to_bumper = camera_to_bumper
     self.metric = metric
@@ -773,6 +776,9 @@ class Snapshot:
       out["alert"] = ["準備向左超車", "請看左後方，撥燈桿或踩煞車取消"]
     elif out["alert"] and str(getattr(state, "alertType", "")).startswith("laneChangeRearCar"):
       out["alert"] = ["後方有車接近", "先不變換車道，車過了再換"]
+    elif out["alert"] and str(getattr(state, "alertType", "")).startswith("mergeWait"):
+      out["alert"] = ["左後有車接近", "先讓它過"]
+    self.left_gap(out, fresh("allAround") if 0.0 <= age("allAround") < 0.5 else None, now)
     out["blind"] = [int(cs.leftBlindspot), int(cs.rightBlindspot)]
 
     # Our own nose points where the front wheels go, not while standing with the wheel turned
@@ -826,6 +832,14 @@ class Snapshot:
         still[i] = 2  # the page leaves it out
       vehicle[:2] = round(d, 1), round(lat, 2)
     return dumps(out)
+
+  def left_gap(self, out, around, now):
+    """The gap in the left lane while we signal"""
+    if now - self.asked > 3.0:
+      self.asked, self.gap_on = now, self.params.get_bool("Ev6MergeGap") if self.params is not None else True
+    if around is not None and self.gap_on and around.merge.on and (out["alert"] is None or out["alert"][0] == "左後有車接近"):
+      merge = around.merge
+      out["alert"] = gap_words(merge.state, merge.away, merge.faster, merge.arrives, merge.gap, merge.grows, self.metric)
 
   def all_around(self, out, around, leads, cs, turn, now, scale, path):
     """The vehicles out of the one list of all radars and the camera"""
@@ -1133,7 +1147,8 @@ class PhoneSignal:
 
 # Settings that the page may change, with the values it may set. Only those that take effect at once: the others stay in sunnylink
 QUICK = {"LongitudinalPersonality": (0, 1, 2), "AutoLaneChangeTimer": (0, 1, 3), "SpeedLimitMode": (0, 1, 2, 3),
-         "Ev6RearGuard": (False, True), "Ev6CutIn": (False, True), "Ev6CrossTraffic": (0, 1, 2), "Ev6OvertakeHint": (False, True), "Ev6AutoOvertake": (False, True)}
+         "Ev6RearGuard": (False, True), "Ev6CutIn": (False, True), "Ev6MergeGap": (False, True),
+         "Ev6CrossTraffic": (0, 1, 2), "Ev6OvertakeHint": (False, True), "Ev6AutoOvertake": (False, True)}
 
 
 class Quick:
@@ -1501,7 +1516,7 @@ def main():
     snapshot = Snapshot(Paths.mapd_root(), 1.52, params.get_bool("IsMetric"), cloudlog.warning)
     snapshot.lane_log = LaneLog(log=cloudlog.warning)
 
-    snapshot.recogniser = recogniser
+    snapshot.recogniser, snapshot.params = recogniser, params
     snapshot.park_button, snapshot.guide = park_button, guide
     pm = messaging.PubMaster(["parkSearch"])
     camera, can = StockCamera(1.52), []
