@@ -139,7 +139,8 @@ static bool hyundai_spas_release(const CANPacket_t *stock, CANPacket_t *out) {
       send = ((now - slot->ts) < HYUNDAI_SPAS_HOLD_US) && !safety.relay_malfunction && (GET_LEN(stock) == GET_LEN(&slot->msg)) &&
              (hyundai_common_canfd_compute_checksum(stock) == checksum);
       *out = slot->msg;
-      slot->pending = false;
+      // The steering lets go when one or two of ours are missing, so the last one stands in for a late one, until it is too old
+      slot->pending = send && hyundai_spas_steers(&slot->msg);
     }
     EXIT_CRITICAL();
 
