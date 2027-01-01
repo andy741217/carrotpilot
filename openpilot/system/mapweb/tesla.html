@@ -95,9 +95,9 @@ const AREA=400,GRID=1024;  // m around the middle of the map data, and the cells
 const LEN=4.6,MIDDLE=-2.34,BUMPER=1.52,EARTH=6378137,RAD=PI/180,N=40;
 const DAY={sky:0x8fc3ee,horizon:0xdde9f1,land:0xdfe4e4,kerb:0xf7f9fa,beam:0,road:0xaab3ba,line:0xffffff,car:0xaab1b8,lead:0x59636d,glass:0x3b434b,idle:0x8f99a3};
 const NIGHT={sky:0x000000,horizon:0x040506,land:0x040506,kerb:0x15181b,beam:.35,road:0x0c0e10,line:0xaab1b8,car:0xb9bfc5,lead:0xe6eaed,glass:0x0d1013,idle:0x4d565e};
-const opt={mode:"auto",night:true,top:false,split:true,span:400,quick:false};
-try{const o=JSON.parse(localStorage.getItem("vision"));if(o){opt.top=!!o.top;opt.split=o.split!==false;if(["day","night"].includes(o.mode))opt.mode=o.mode;opt.span=clamp(+o.span||500,120,3000)}}catch(e){}
-const keep=()=>{try{localStorage.setItem("vision",JSON.stringify({top:opt.top,split:opt.split,span:opt.span,mode:opt.mode}))}catch(e){}};
+const opt={mode:"auto",night:true,top:false,split:true,span:400,quick:false,parked:true};
+try{const o=JSON.parse(localStorage.getItem("vision"));if(o){opt.top=!!o.top;opt.split=o.split!==false;opt.parked=o.parked!==false;if(["day","night"].includes(o.mode))opt.mode=o.mode;opt.span=clamp(+o.span||500,120,3000)}}catch(e){}
+const keep=()=>{try{localStorage.setItem("vision",JSON.stringify({top:opt.top,split:opt.split,span:opt.span,mode:opt.mode,parked:opt.parked}))}catch(e){}};
 let state=null,received=0,token=null,trip=null,map=null,ready=false,note="",source;
 
 let gl=null;
@@ -459,8 +459,9 @@ function accept(m){
   state=m;received=t;
   const left=cars,next=[],scooters=new Set(m.camera?m.camera.scooters:[]),large=new Set(m.camera?m.camera.large:[]),braking=new Set(m.braking||[]);
   [...m.vehicles,...(m.camera&&m.camera.people||[]).map(([d,lat])=>[d,lat,"person",0])].forEach(([d,lat,kind,on,angle=0],n)=>{
-    const foot=kind==="person";let best=-1,gap=4;left.forEach((v,i)=>{const e=abs(v.to[0]-d)+2*abs(v.to[1]-lat);if(v.on===on&&(v.kind==="person")===foot&&e<gap){gap=e;best=i}});
-    const v=best<0?{d,lat,angle}:left.splice(best,1)[0],type=foot?"person":scooters.has(n)?"scooter":large.has(n)?"large":"sedan";
+    const foot=kind==="person",id=m.ids?m.ids[n]:undefined,still=!!(m.still&&m.still[n]);if(still&&(!opt.parked||m.still[n]===2))return;
+    let best=id===undefined?-1:left.findIndex(v=>v.id===id),gap=4;if(best<0)left.forEach((v,i)=>{if(id!==undefined&&v.id!==undefined&&(still||v.still||m.ids.includes(v.id)))return;const e=abs(v.to[0]-d)+2*abs(v.to[1]-lat);if(v.on===on&&(v.kind==="person")===foot&&e<gap){gap=e;best=i}});
+    const v=best<0?{d,lat,angle}:left.splice(best,1)[0],type=foot?"person":m.kinds&&m.kinds[n]||(scooters.has(n)?"scooter":large.has(n)?"large":"sedan");v.id=id;v.still=still;
     if(!v.mesh||v.mesh.userData.type!==type){if(v.mesh)drop(v.mesh);v.mesh=mesh(type)}
     v.to=[d,lat,angle];v.kind=kind;v.on=on;v.lit=!foot&&braking.has(n);const s=m.speeds&&m.speeds[n];v.pace=s==null?null:v.pace==null||abs(s-v.pace)>=2?s:v.pace;next.push(v);
   });
@@ -710,13 +711,13 @@ const QUICK=[["LongitudinalPersonality","跟車",[[0,"積極"],[1,"標準"],[2,"
 let quick=null,sure=0,busy=0;
 function settings(q){
   const box=$("quick");if(q&&!busy)quick=q;box.hidden=!quick||!opt.quick;if(box.hidden)return;
-  const now=JSON.stringify([quick,sure>performance.now()]);if(box.dataset.now===now)return;box.dataset.now=now;
+  const now=JSON.stringify([quick,opt.parked,sure>performance.now()]);if(box.dataset.now===now)return;box.dataset.now=now;
   const make=(tag,cls,text="")=>Object.assign(document.createElement(tag),{className:cls,textContent:text});
   box.replaceChildren(...QUICK.filter(([key])=>key in quick).map(([key,name,picks])=>{
     const row=make("div",picks?"row":"");
     if(picks){const line=make("div","pick");line.append(...picks.map(([value,word])=>Object.assign(make("button",quick[key]===value?"on":"",word),{onclick:()=>choose(key,value)})));row.append(make("span","",name),line);return row}
     const risky=key==="Ev6AutoOvertake",ask=risky&&sure>performance.now(),b=make("button","flip"+(quick[key]?" on":""));b.append(make("b",ask?"sure":"",ask?"再按一次開啟，左後方要自己看":name),make("i",""));b.querySelector("b").style.fontWeight=ask?700:500;
-    b.disabled=risky&&!quick[key]&&!quick.Ev6OvertakeHint;b.onclick=()=>{if(risky&&!quick[key]&&!ask){sure=performance.now()+4000;settings();setTimeout(settings,4100);return}sure=0;choose(key,!quick[key])};row.append(b);return row}),Object.assign(make("div",""),{innerHTML:'<a class="flip" href="/around" style="text-decoration:none"><b>環車雷達圖</b><span>›</span></a>'}));
+    b.disabled=risky&&!quick[key]&&!quick.Ev6OvertakeHint;b.onclick=()=>{if(risky&&!quick[key]&&!ask){sure=performance.now()+4000;settings();setTimeout(settings,4100);return}sure=0;choose(key,!quick[key])};row.append(b);return row}),(()=>{const row=make("div",""),b=make("button","flip"+(opt.parked?" on":""));b.append(make("b","","路邊停車"),make("i",""));b.querySelector("b").style.fontWeight=500;b.onclick=()=>{opt.parked=!opt.parked;keep();settings()};row.append(b);return row})(),Object.assign(make("div",""),{innerHTML:'<a class="flip" href="/around" style="text-decoration:none"><b>環車雷達圖</b><span>›</span></a>'}));
 }
 async function choose(key,value){
   const before=quick;quick={...quick,[key]:value};busy++;settings();let after=before;
@@ -760,7 +761,7 @@ function draw(now){
   }else{way.visible=false;pathNow=null;ends=0}
   for(const c of cars){
     c.d+=(c.to[0]-c.d)*k*.8;c.lat+=(c.to[1]-c.lat)*k*.8;c.angle+=wrap(c.to[2]-c.angle)*k;
-    const g=c.mesh,half=g.userData.l/2;g.position.set(c.d+(c.d<-LEN/2?LEN-half:half),c.lat,0);g.rotation.z=c.angle+(c.on?PI:0);for(const b of g.paint)b.material=(g.skin||mats)[(c.kind==="lead"?"lead":"car")+(g.skin&&c.lit?"Lit":"")];for(const b of g.userData.lights||[])b.material=c.lit?bright:dim;if(g.glow)g.glow.visible=c.lit;
+    const g=c.mesh,half=g.userData.l/2;g.position.set(c.d+(c.id>0?2.1:c.d<-LEN/2?LEN-half:half),c.lat,0);g.rotation.z=c.angle+(c.on?PI:0);for(const b of g.paint)b.material=(g.skin||mats)[(c.kind==="lead"?"lead":"car")+(g.skin&&c.lit?"Lit":"")];for(const b of g.userData.lights||[])b.material=c.lit?bright:dim;if(g.glow)g.glow.visible=c.lit;
   }
   blind.forEach((b,i)=>{b.material.opacity=mix(b.material.opacity,m.blind[i]?.42:0,k)});
   if(now-hand.at>8000&&!fingers.size){hand.yaw=hand.pitch=0;hand.zoom=1}

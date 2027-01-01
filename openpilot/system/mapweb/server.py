@@ -39,10 +39,12 @@ from openpilot.system.mapweb.park_guide import ParkGuide
 from openpilot.system.mapweb.park_screen import ParkScreen
 from openpilot.system.mapweb.road_map import LaneCount, OwnRoad, keep_dashes, markings, repaint, street_lamps, surfaces
 from openpilot.system.mapweb.stock_camera import StockCamera
+from openpilot.system.mapweb.traffic import Traffic
 from openpilot.system.mapweb.vehicle_types import Recogniser
 from openpilot.system.mapweb.spaces import SpacesFeed
 
 PORT = 8099
+OFF_ROAD = 1.5  # m, a parked one further than this from the road stands in a yard
 RATE = 20.0
 MAX_CLIENTS = 8
 SERVICES = ["deviceMotion", "carState", "modelV2", "radarTracks", "radarState", "gpsLocationSP", "selfdriveState", "navInstruction", "navRoute",
@@ -618,6 +620,7 @@ class Snapshot:
     self.filter = scene.VehicleFilter()
     self.headings = scene.Headings()
     self.brakes = Brakes()
+    self.traffic = Traffic()
     self.lane_log = None  # keeps what the car sees of the lanes, by place
     self.camera_to_bumper = camera_to_bumper
     self.metric = metric
@@ -806,6 +809,50 @@ class Snapshot:
     turn = turn_rate(cs.vEgo, cs.steeringAngleDeg)
     if out["alert"] and out["alert"][0] == "左側可超車":
       out["alert"][1] = car_behind(tracks, cs.vEgo, turn, scale)
+    around = fresh("allAround")
+    if around is not None and around.corner and radar is not None and 0.0 <= age("allAround") < 0.5:
+      self.all_around(out, around, leads, cs, turn, now, scale, path)
+      returns = []
+    else:
+      returns = self.from_radar_tracks(out, points, leads, tracks, cs, turn, now, scale, path, age)
+    out["returns"] = [rounded(r, 1) for r in returns] if SHOW_STATIONARY else []
+    still = out.get("still", [0] * len(out["vehicles"]))
+    beside = [(lat, bool(oncoming)) for (d, lat, _, oncoming, _), parked in zip(out["vehicles"], still, strict=True)
+              if not parked and -25.0 < d < 40.0 and 2.2 < abs(lat) < (7.0 if oncoming else 4.6)]
+    self.roads_of(sm, out, fresh, age, now, dt, cs, model, beside)
+    for i, (d, lat) in enumerate(self.own.place([(d, lat, on, angle) for d, lat, _, on, angle in out["vehicles"]])):
+      vehicle = out["vehicles"][i]
+      if still[i] and math.hypot(d - vehicle[0], lat - vehicle[1]) > OFF_ROAD:
+        still[i] = 2  # the page leaves it out
+      vehicle[:2] = round(d, 1), round(lat, 2)
+    return dumps(out)
+
+  def all_around(self, out, around, leads, cs, turn, now, scale, path):
+    """The vehicles out of the one list of all radars and the camera"""
+    found = self.traffic.update(around.vehicles, leads, cs.vEgo, turn, now)
+    vehicles = [scene.Vehicle(q[1], q[2], "lead" if q[9] else "around", q[4]) for q in found]
+    angles = self.headings.update(vehicles, cs.vEgo, turn, now, path)
+    out["vehicles"] = [[round(v.d, 1), round(v.lat, 2), v.kind, int(v.oncoming), round(a if q[7] is None else q[7], 3)]
+                       for v, a, q in zip(vehicles, angles, found, strict=True)]
+    out["ids"], out["still"] = [q[0] for q in found], [int(q[5]) for q in found]
+    out["speeds"] = [None if q[6] is None or q[4] or q[5] else round(max(q[6], 0.0) * scale) for q in found]
+    out["braking"] = [i for i, q in enumerate(found) if q[8]]
+    kinds = [q[3] for q in found]
+    if self.camera is not None:
+      try:
+        self.recognise(self.camera.kinds, now)
+        self.camera.echoes.own = cs.vEgo, turn
+        scooters, large = self.camera.scooters(vehicles, now), self.camera.large
+        kinds = [kind or ("scooter" if i in scooters else "large" if i in large else None) for i, kind in enumerate(kinds)]
+        out["camera"] = {"scooters": [], "large": [], "people": self.camera.people(vehicles, now)}
+      except Exception as e:
+        if not self.camera_failed:
+          self.log(f"mapweb camera: {e!r}")
+        self.camera_failed = True
+    out["kinds"] = [kind or "sedan" for kind in kinds]
+
+  def from_radar_tracks(self, out, points, leads, tracks, cs, turn, now, scale, path, age):
+    """The same without that list. Returns the radar returns that are no vehicle"""
     vehicles, returns = self.filter.update(points, leads, cs.vEgo, age("radarTracks"), now, turn, self.camera.drives(now) if self.camera is not None else ())
     angles = self.headings.update(vehicles, cs.vEgo, turn, now, path)
     out["vehicles"] = [[round(v.d, 1), round(v.lat, 2), v.kind, int(v.oncoming), round(a, 3)] for v, a in zip(vehicles, angles, strict=True)]
@@ -823,12 +870,7 @@ class Snapshot:
         if not self.camera_failed:
           self.log(f"mapweb camera: {e!r}")
         self.camera_failed = True
-    out["returns"] = [rounded(r, 1) for r in returns] if SHOW_STATIONARY else []
-    beside = [(lat, bool(oncoming)) for d, lat, _, oncoming, _ in out["vehicles"] if -25.0 < d < 40.0 and 2.2 < abs(lat) < (7.0 if oncoming else 4.6)]
-    self.roads_of(sm, out, fresh, age, now, dt, cs, model, beside)
-    for vehicle, (d, lat) in zip(out["vehicles"], self.own.place([(d, lat, on, angle) for d, lat, _, on, angle in out["vehicles"]]), strict=True):
-      vehicle[:2] = round(d, 1), round(lat, 2)
-    return dumps(out)
+    return returns
 
   def roads_of(self, sm, out, fresh, age, now, dt, cs, model, beside):
     """The roads of the map around us and our place on them"""

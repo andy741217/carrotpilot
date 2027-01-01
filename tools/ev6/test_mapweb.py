@@ -1050,6 +1050,25 @@ class TestServer(unittest.TestCase):
     self.assertEqual(self.feed.clients, 0)
 
 
+class TestVisionPage(unittest.TestCase):
+  def test_vehicles_of_all_radars(self):
+    from openpilot.cereal import messaging
+    msg = messaging.new_message("allAround")
+    msg.allAround.corner = True
+    for v, (number, x, y, ahead, kind) in zip(msg.allAround.init("vehicles", 3), ((5, 22.1, 0.0, 9.0, 2), (6, -20.0, 3.4, 14.0, 3), (7, 12.0, -4.0, 0.0, 2)), strict=True):
+      v.number, v.x, v.y, v.ahead, v.kind, v.sources, v.length, v.sure = number, x, y, ahead, kind, 6, 4.4, True
+    errors = Obj(**dict.fromkeys(server.RADAR_ERRORS, False))
+    sm = Sm(carState=car_state(), radarTracks=Obj(errors=errors, points=[], displayPoints=[]), allAround=msg.as_reader().allAround)
+    with tempfile.TemporaryDirectory() as root:
+      snapshot = server.Snapshot(root, 1.52, True)
+      for i in range(12):
+        sm.logMonoTime = dict.fromkeys(server.SERVICES, int((9.98 + i / 20) * 1e9))
+        out = json.loads(snapshot.update(sm, 10.0 + i / 20))
+    self.assertEqual((out["ids"], out["kinds"], out["still"]), ([5, 7, 6], ["sedan", "sedan", "scooter"], [0, 1, 0]))
+    self.assertEqual(out["speeds"], [32, None, 50])
+    self.assertEqual(len(out["vehicles"]), 3)
+
+
 class TestRadarPicture(unittest.TestCase):
   def sm(self, age=0.1):
     from openpilot.cereal import messaging
