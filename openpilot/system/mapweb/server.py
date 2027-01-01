@@ -728,6 +728,8 @@ class Snapshot:
     out["alert"] = [state.alertText1, state.alertText2] if state is not None and str(state.alertStatus) != "normal" else None
     if out["alert"] and str(getattr(state, "alertType", "")).startswith("overtakeLeft"):
       out["alert"] = ["左側可超車", ""]
+    elif out["alert"] and str(getattr(state, "alertType", "")).startswith("crossTraffic"):
+      out["alert"] = ["左邊有車過來" if "Left" in str(state.alertType) else "右邊有車過來", "會從我們前面橫過"]
     elif out["alert"] and str(getattr(state, "alertType", "")).startswith("overtakeStopped"):
       out["alert"] = ["取消換車道", "留在原車道"]
     elif out["alert"] and str(getattr(state, "alertType", "")).startswith("overtakeWatch"):
@@ -1055,7 +1057,7 @@ class PhoneSignal:
 
 # Settings that the page may change, with the values it may set. Only those that take effect at once: the others stay in sunnylink
 QUICK = {"LongitudinalPersonality": (0, 1, 2), "AutoLaneChangeTimer": (0, 1, 3), "SpeedLimitMode": (0, 1, 2, 3),
-         "Ev6RearGuard": (False, True), "Ev6CutIn": (False, True), "Ev6OvertakeHint": (False, True), "Ev6AutoOvertake": (False, True)}
+         "Ev6RearGuard": (False, True), "Ev6CutIn": (False, True), "Ev6CrossTraffic": (0, 1, 2), "Ev6OvertakeHint": (False, True), "Ev6AutoOvertake": (False, True)}
 
 
 class Quick:

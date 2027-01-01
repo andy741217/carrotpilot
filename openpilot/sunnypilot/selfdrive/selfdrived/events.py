@@ -297,6 +297,22 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.HIGH, VisualAlert.steerRequired, AudibleAlert.warningSoft, 0.5),
   },
 
+  EventNameSP.crossTrafficLeft: {
+    ET.PERMANENT: Alert(
+      "Vehicle From the Left",
+      "Crossing in front of you",
+      AlertStatus.critical, AlertSize.mid,
+      Priority.HIGH, VisualAlert.fcw, AudibleAlert.warningSoft, 0.5),
+  },
+
+  EventNameSP.crossTrafficRight: {
+    ET.PERMANENT: Alert(
+      "Vehicle From the Right",
+      "Crossing in front of you",
+      AlertStatus.critical, AlertSize.mid,
+      Priority.HIGH, VisualAlert.fcw, AudibleAlert.warningSoft, 0.5),
+  },
+
   EventNameSP.bigModelReady: {
     ET.PERMANENT: Alert(
       "Big Model Ready",

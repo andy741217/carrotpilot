@@ -1,0 +1,127 @@
+"""What comes across in front of us: when it warns, when it brakes, and that it lets everything else alone"""
+import math
+import unittest
+from types import SimpleNamespace as Obj
+from unittest import mock
+
+from opendbc.car.structs import car
+from openpilot.sunnypilot.selfdrive.controls.lib import cross_traffic as ct
+
+KPH = 1 / 3.6
+LEFT, RIGHT = ct.EventName.crossTrafficLeft, ct.EventName.crossTrafficRight
+
+
+def report(number, x, y, speed, heading, length=4.4, state=2, guess=0):
+  value = 0
+  for start, size, v in ((24, 6, number), (41, 7, length * 10), (58, 2, state), (61, 1, guess), (64, 12, x * 10), (76, 11, y * 10), (128, 10, speed * 10),
+                         (138, 9, heading)):
+    value |= (round(v) & ((1 << size) - 1)) << start
+  return value.to_bytes(24, "little")
+
+
+class Junction:
+  """others: [m ahead, m to the left, km/h, the way it goes in degrees: 90 to the left, -90 to the right]"""
+  def __init__(self, *others, speed=15, mode=ct.BRAKE, driving=True, gas=False, drives=True):
+    self.params = Obj(get=lambda *a, **k: mode)
+    with mock.patch.object(ct, "Params", lambda: self.params):
+      self.cross = ct.CrossTraffic(Obj(carFingerprint="KIA_EV6", openpilotLongitudinalControl=True))
+    self.cross.receive = self.receive
+    self.CS = Obj(vEgo=speed * KPH, steeringAngleDeg=0.0, gasPressed=gas, gearShifter=car.CarState.GearShifter.drive)
+    self.others, self.t, self.a, self.events = [list(o) for o in others], 100.0, 0.0, set()
+    self.driving, self.drives, self.extra, self.hardest, self.way, self.gap, self.out = driving, drives, {}, 0.0, 0.0, math.inf, None
+
+  def receive(self):
+    for i, (x, y, speed, heading) in enumerate(self.others):
+      for address, number in ((0x279, 10 + i), (0x241, 30 + i)):
+        self.cross.frame(self.t, address, report(number, x, y, speed * KPH, heading, **self.extra))
+
+  def go(self, seconds):
+    for _ in range(round(seconds * 20)):
+      self.t += 0.05
+      for o in self.others:
+        o[0] += (o[2] * KPH * math.cos(math.radians(o[3])) - self.CS.vEgo) * 0.05
+        o[1] += o[2] * KPH * math.sin(math.radians(o[3])) * 0.05
+        if abs(o[1]) < 0.95 + 2.2 and -4.68 - 1.0 < o[0] - 0.0 < 1.0:
+          self.gap = 0.0  # touched
+      events = Obj(add=self.events.add)
+      self.out = self.cross.update({"carState": self.CS}, events, self.driving, self.a, self.t)
+      want = self.out[0] if self.out is not None else 0.0
+      self.hardest = min(self.hardest, want)
+      self.a += max(min(want - self.a, 0.5), -0.5)  # the brakes need a moment
+      if self.drives:
+        self.CS.vEgo = max(self.CS.vEgo + self.a * 0.05, 0.0)
+    return self
+
+
+class TestCrossTraffic(unittest.TestCase):
+  def test_warns_and_stops_before_its_way(self):
+    for speed, other, side in ((15, (9, 14, 25, -90), LEFT), (15, (9, -14, 25, 90), RIGHT), (20, (12, 16, 30, -90), LEFT), (10, (6, 15, 35, -90), LEFT)):
+      with self.subTest(speed=speed, other=other):
+        j = Junction(other, speed=speed).go(4)
+        self.assertEqual(j.events, {side})
+        self.assertLess(j.hardest, -0.9)
+        self.assertGreaterEqual(j.hardest, -ct.MOST)
+        self.assertGreater(j.gap, 0.0)
+        self.assertIsNone(j.out)  # and lets go when it has passed
+
+  def test_without_it_we_would_meet(self):
+    self.assertEqual(Junction((9, 14, 25, -90), speed=15, mode=ct.WARN).go(4).gap, 0.0)
+
+  def test_only_warns(self):
+    for change in ({"mode": ct.WARN}, {"driving": False}, {"gas": True}):
+      j = Junction((9, 14, 25, -90), **change).go(1.5)
+      self.assertEqual((j.events, j.hardest), ({LEFT}, 0.0))
+
+  def test_off(self):
+    j = Junction((9, 14, 25, -90), mode=ct.OFF).go(3)
+    self.assertEqual((j.events, j.hardest), (set(), 0.0))
+
+  def test_too_late_to_stop_before_it(self):
+    j = Junction((3.0, 9, 30, -90), speed=25).go(0.5)
+    self.assertEqual((j.events, j.hardest), ({LEFT}, 0.0))
+
+  def test_goes_on_braking_when_it_gets_tight(self):
+    j = Junction((9.0, 14, 25, -90), speed=20)
+    j.go(0.3)
+    self.assertLess(j.hardest, 0.0)
+    j.others[0][0] -= 1.5  # nearer than it looked
+    j.go(0.1)
+    self.assertLess(j.out[0], -2.0)
+
+  def test_what_does_not_count(self):
+    for name, speed, other in (("goes away", 15, (9, 5, 25, 90)), ("long gone before us", 15, (25, 8, 40, -90)), ("long after us", 30, (3, 30, 15, -90)),
+                               ("far ahead while we stand", 0, (20, 15, 40, -90)), ("towards us", 15, (20, 3.4, 30, 180)), ("our way", 15, (10, 0, 15, 0)),
+                               ("walks or stands", 15, (9, 5, 4, -90)), ("behind us", 15, (-8, 10, 30, -90)), ("we are too fast", 60, (15, 15, 30, -90))):
+      with self.subTest(name):
+        j = Junction(other, speed=speed).go(3)
+        self.assertEqual((j.events, j.hardest), (set(), 0.0))
+
+  def test_while_we_stand(self):
+    j = Junction((3, 18, 30, -90), speed=0).go(1.0)
+    self.assertEqual((j.events, j.out[1]), (set(), True))  # waits without a sound
+    self.assertIsNone(j.go(4).out)
+    self.assertEqual(Junction((3, 18, 30, -90), speed=0, driving=False).go(1.0).events, set())
+    self.assertEqual(Junction((3, 18, 30, -90), speed=0, driving=False, gas=True).go(1.0).events, {LEFT})
+
+  def test_one_report_or_only_guesses(self):
+    self.assertEqual(Junction((9, 14, 25, -90)).go(0.1).events, set())
+    for extra in ({"guess": 1}, {"state": 1}):
+      j = Junction((9, 14, 25, -90))
+      j.extra = extra
+      self.assertEqual(j.go(2).events, set())
+
+  def test_other_gears_cars_and_errors(self):
+    j = Junction((9, 14, 25, -90))
+    j.CS.gearShifter = car.CarState.GearShifter.reverse
+    self.assertEqual(j.go(2).events, set())
+    with mock.patch.object(ct, "Params", lambda: None):
+      self.assertFalse(ct.CrossTraffic(Obj(carFingerprint="HYUNDAI_IONIQ_5", openpilotLongitudinalControl=True)).supported)
+    j = Junction((9, 14, 25, -90))
+    j.cross.receive = mock.Mock(side_effect=ValueError)
+    with mock.patch.object(ct.cloudlog, "exception"):
+      self.assertIsNone(j.go(1).out)
+    self.assertFalse(j.cross.supported)
+
+
+if __name__ == "__main__":
+  unittest.main()

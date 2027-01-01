@@ -366,6 +366,8 @@ struct OnroadEventSP @0xda96579883444c35 {
     turnEaseOff @29;
     overtakeStopped @30;
     overtakeWatch @31;
+    crossTrafficLeft @32;
+    crossTrafficRight @33;
   }
 }
 

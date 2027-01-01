@@ -23,6 +23,7 @@ from openpilot.selfdrive.controls.lib.park_search import ParkSearch
 from openpilot.selfdrive.navigation.route import SLOW_BRAKE, Arrival, TurnSpeed
 from openpilot.common.swaglog import cloudlog
 
+from openpilot.sunnypilot.selfdrive.controls.lib.cross_traffic import CrossTraffic
 from openpilot.sunnypilot.selfdrive.controls.lib.cut_in import CutIn
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
 
@@ -57,6 +58,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.turn_slowdown = TurnSlowdown(dt) if slow_in_curves else None
     self.slowing_in_turn = False
     self.cut_in = CutIn(CP)
+    self.cross_traffic = CrossTraffic(CP)
     self.arrival = Arrival()
     self.park_search = ParkSearch(self.dt)
 
@@ -177,6 +179,11 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       most = self.cut_in.update(sm, a_prev, time.monotonic())
       if most is not None:  # it can only lower the acceleration
         candidates.append((most, LongitudinalPlanSource.cruise, False))
+
+    # also while the driver has the pedals, for the warning. It can only lower the acceleration
+    most = self.cross_traffic.update(sm, self.events_sp, not reset_state and sm['carControl'].longActive, a_prev, time.monotonic())
+    if most is not None:
+      candidates.append((most[0], LongitudinalPlanSource.cruise, most[1]))
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
