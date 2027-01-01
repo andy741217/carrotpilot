@@ -1437,7 +1437,7 @@ def main():
   params = Params()
   trip = Trip(params)
   trip.park_button = park_button = ParkButton()
-  trip.guide = guide = ParkGuide()
+  trip.guide = guide = ParkGuide(cloudlog.warning)
   recogniser = Recogniser(lambda: feed.watching > 0, lambda: not params.get_bool("IsOffroad"), lambda: not params.get_bool("NetworkMetered"),
                           cloudlog.warning)
   while True:

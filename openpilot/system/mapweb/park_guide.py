@@ -178,13 +178,14 @@ class ParkGuide:
   MOVES = 3
   FAR = 60.0  # m: what the wheels and the yaw sensor tell drifts, then the kept place is not good enough any more
 
-  def __init__(self):
+  def __init__(self, log=None):
     self.id, self.heard, self.asked, self.off_until = 0, -math.inf, None, -math.inf
     self.stage, self.why, self.space, self.side = None, "", None, 1
     self.origin, self.angle, self.ahead, self.from_way, self.rolling, self.moves, self.result = (0.0, 0.0, 0.0), 0.0, 0.0, 0.0, False, 0, None
     self.checked, self.least, self.path, self.began = -math.inf, 9.0, [], 0.0
     self.now, self.stopping = 0.0, False
     self.better, self.silent, self.lost = None, None, 0
+    self.log, self.noted = log, None
     # the angle it holds, whether the steering let go, how often, the number for card, when card said so
     self.last, self.loose, self.let, self.session, self.read = None, False, 0, 0, None
     self.by_hand = self.halt = False
@@ -323,6 +324,21 @@ class ParkGuide:
       return None
 
   def update(self, now, here, gear, wheel_now, speed, free) -> tuple[dict | None, dict | None]:
+    shown, order = self.lead(now, here, gear, wheel_now, speed, free)
+    self.note(shown, gear, wheel_now, speed)
+    return shown, order
+
+  def note(self, shown, gear, wheel_now, speed):
+    """Every new order for the log, without the numbers in it, so that it can be seen later what made the driver stop"""
+    told = shown and (shown["stage"], shown["say"].split(" ")[0], shown["hint"] if shown["stage"] in ("end", "done") else "")
+    if told == self.noted:
+      return
+    self.noted = told
+    if shown is not None and self.log is not None:
+      self.log(f"park guide: {shown['stage']} {shown['say']} / {shown['hint']} ({gear or '-'} {speed * 3.6:.1f} km/h, wheel {wheel_now:.0f}, "
+               f"{'by hand' if self.by_hand else 'steers' if self.last is not None else 'free'}, phone {self.now - self.heard:.1f} s)")
+
+  def lead(self, now, here, gear, wheel_now, speed, free) -> tuple[dict | None, dict | None]:
     """here: Spaces, gear: "D", "R" or another, speed in m/s without a sign, free: openpilot is not engaged. Returns (for the page, for card)"""
     self.now = now
     asked, self.asked = self.asked, None
