@@ -1,7 +1,9 @@
 """The report on why the steering let go, out of a made-up log"""
+import io
 import os
 import tempfile
 import unittest
+import zipfile
 
 import zstandard
 
@@ -83,6 +85,21 @@ class TestSteerLog(unittest.TestCase):
       with open(path, "wb") as f:
         f.write(packed[:len(packed) * 2 // 3])
       steer_log.read(steer_log.raw(path))
+
+  def test_the_file_for_the_phone(self):
+    with tempfile.TemporaryDirectory() as root:
+      paths = []
+      for name, data in (("a", made(0.3)), ("b", b"")):
+        paths.append(os.path.join(root, name))
+        with open(paths[-1], "wb") as f:
+          f.write(zstandard.compress(data))
+      content, runs = steer_log.pack(paths)
+    self.assertEqual(runs, 1)
+    with zipfile.ZipFile(io.BytesIO(content)) as z:
+      self.assertEqual(z.namelist(), ["00.txt"])
+      lines = z.read("00.txt").decode().splitlines()
+    for kind in (" c 0 ea ", " c 0 125 ", " c 0 165 ", " c 128 165 ", " s 0 165 ", " car reverse ", " end "):
+      self.assertTrue(any(kind in line for line in lines), kind)
 
 
 if __name__ == "__main__":

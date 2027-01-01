@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Why the steering let go in the last parkings, out of the logs on the device and short enough for a screenshot. Reads only.
 
-Run with the car standing:  cd /data/openpilot && PYTHONPATH=. python3 tools/ev6/steer_log.py [how many]"""
+Run with the car standing:  cd /data/openpilot && PYTHONPATH=. python3 tools/ev6/steer_log.py [how many]
+With --file the frames of the steering go into a small file, that the phone gets at http://<device ip>:8098 (no position, no camera, no sound)"""
 import glob
+import http.server
+import io
 import json
 import os
 import sys
+import zipfile
 
 import zstandard
 
@@ -14,6 +18,7 @@ from openpilot.cereal import log
 ROOT = "/data/media/0/realdata"
 MARK = b"steer test:"
 WHEEL, STEERING, SPAS1, LIMIT = 0x125, 0xEA, 0x165, 600
+PORT, LOGS, RUNS = 8098, 90, 12
 
 
 def raw(path):
@@ -131,7 +136,72 @@ def report(seen, end):
   return lines
 
 
+def frames(data):
+  """One line for each frame of the steering around the parkings of one log: ms, where (c seen, s from the C4), bus, address, content"""
+  lines, ends = [], []
+  for event in events(data):
+    try:
+      kind = event.which()
+    except Exception:
+      continue
+    t = event.logMonoTime * 1e-9
+    if kind in ("can", "sendcan"):
+      lines += [(t, f"{kind[0]} {f.src} {f.address:x} {bytes(f.dat).hex()}") for f in getattr(event, kind) if f.address in (WHEEL, STEERING, SPAS1)]
+    elif kind == "carState":
+      c = event.carState
+      lines.append((t, f"car {c.gearShifter} {c.vEgo:.2f} {int(c.brakePressed)} {int(c.standstill)}"))
+    elif kind == "logMessage" and MARK.decode() in event.logMessage:
+      text = event.logMessage.split(MARK.decode(), 1)[1].split('"')[0]
+      took = float(text.split("'time': ")[1].split(",")[0]) if "'time': " in text else 20.0
+      ends.append((t - took - 3.0, t + 1.0))
+      lines.append((t, f"end {text}"))
+  return [f"{t * 1000:.1f} {text}" for t, text in lines if any(a <= t <= b for a, b in ends)], len(ends)
+
+
+def pack(paths):
+  out, runs = io.BytesIO(), 0
+  with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    for i, path in enumerate(paths):
+      print(f"\r{i + 1}/{len(paths)} logs, {runs} parkings", end="", flush=True)
+      data = raw(path)
+      if MARK not in data:
+        continue
+      lines, count = frames(data)
+      if count:
+        z.writestr(f"{i:02d}.txt", "\n".join(lines))
+      runs += count
+      if runs >= RUNS:
+        break
+  print()
+  return out.getvalue(), runs
+
+
+def serve(content):
+  class Handler(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+      self.send_response(200)
+      self.send_header("Content-Type", "application/zip")
+      self.send_header("Content-Disposition", 'attachment; filename="steer-log.zip"')
+      self.send_header("Content-Length", str(len(content)))
+      self.end_headers()
+      self.wfile.write(content)
+
+    def log_message(self, *args):
+      print("sent to the phone")
+
+  http.server.HTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+
+
 def main():
+  if "--file" in sys.argv:
+    paths = sorted(glob.glob(os.path.join(ROOT, "*", "rlog*")), key=os.path.getmtime, reverse=True)
+    content, runs = pack(paths[:LOGS])
+    print(f"{runs} parkings, {len(content) // 1024} KB. Open http://<C4>:{PORT} on the phone, Ctrl+C when it is done")
+    try:
+      serve(content)
+    except KeyboardInterrupt:
+      print()
+    return
   many = int(sys.argv[1]) if len(sys.argv) > 1 else 2
   paths = sorted(glob.glob(os.path.join(ROOT, "*", "rlog*")), key=os.path.getmtime, reverse=True)
   found = 0
