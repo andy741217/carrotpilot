@@ -526,9 +526,33 @@ function showGuide(g){
   const box=$("park"),now=JSON.stringify(g);if(box.dataset.now===now)return;box.dataset.now=now;box.hidden=false;box.classList.add("lead");box.classList.toggle("stop",g.say.startsWith("停！"));
   const at=([l,a])=>(-l).toFixed(2)+" "+(-a).toFixed(2),p=g.picture,far=Math.min(20,Math.max(9,...p.space.flat().map(v=>Math.abs(v)+.5))),{half,front,rear}=BODY;
   const way=p.way.length>1?`<path class="way" stroke="#2f7bf6" d="M${p.way.map(at).join("L")}"/>`:"";
-  box.innerHTML=`<svg viewBox="${-far} ${-far} ${2*far} ${2*far}"><path class="bay" d="M${p.space.map(at).join("L")}"/>${way}<rect class="body" x="${-half}" y="${-front}" width="${2*half}" height="${front-rear}" rx=".5"/><path class="glass" d="M-.68-2.35Q0-2.75.68-2.35L.6-1.75H-.6Z"/></svg><div><span>${{kept:"開出來",ahead:"第 1 步：往前擺",back:"第 2 步：倒進去",done:"完成",end:"結束"}[g.stage]||""}</span><b class="say">${g.say}</b><span>${g.hint}</span></div>`;
+  box.innerHTML=`<svg viewBox="${-far} ${-far} ${2*far} ${2*far}"><path class="bay" d="M${p.space.map(at).join("L")}"/>${way}<rect class="body" x="${-half}" y="${-front}" width="${2*half}" height="${front-rear}" rx=".5"/><path class="glass" d="M-.68-2.35Q0-2.75.68-2.35L.6-1.75H-.6Z"/></svg><div><span>${{kept:"開出來",ahead:"第 1 步：往前擺",back:"第 2 步：倒進去",done:"完成",end:"結束"}[g.stage]||""}</span><b class="say">${g.say}</b><span>${g.hint}</span>${voice.on&&voice.works===false?"<span>這支手機沒有語音，請看螢幕</span>":""}</div>`;
 }
+// The same aloud, since the driver has to look behind. Only the phone where the button was pressed speaks. A stop cuts in and is said again until it is done
+const voice={on:false,began:0,key:"",left:9,at:0,fed:0,times:0,works:null};
+function speak(text,now=false){
+  const t=window.speechSynthesis;if(!t){voice.works=false;return}
+  if(now)t.cancel();
+  const u=new SpeechSynthesisUtterance(text.replace(/(\d+(?:\.\d)?) m/g,"$1 米"));u.lang="zh-TW";u.rate=1.15;
+  const v=t.getVoices().filter(v=>/^(zh|cmn)/i.test(v.lang));u.voice=v.find(v=>/TW|Hant/i.test(v.lang))||v[0]||null;u.onstart=()=>{voice.works=true};
+  if(voice.works===null)setTimeout(()=>{if(voice.works===null)voice.works=false},3000);
+  t.speak(u);voice.at=performance.now();
+}
+function tell(g){
+  voice.fed=performance.now();if(!voice.on)return;
+  if(!g){if(voice.fed-voice.began>3000)voice.on=false;voice.key="";return}
+  const key=g.stage+g.say.replace(/[\d.]+ m/,"")+(g.stage==="kept"?g.hint:""),stop=/^(停[！，]|踩煞車)/.test(g.say),left=parseFloat((/([\d.]+) m/.exec(g.stage==="back"?g.hint:g.say)||[])[1]);
+  if(key!==voice.key){
+    const slower=voice.key.includes("太快了")&&g.say==="慢慢倒車";voice.key=key;voice.times=0;
+    if(slower)return;
+    voice.left=Math.ceil(left)||9;
+    speak(stop&&g.stage!=="end"&&g.stage!=="kept"?"停，踩煞車":g.stage==="back"?g.say+(g.say==="慢慢倒車"?"，看後面":""):g.stage==="ahead"?g.say:g.say+"。"+g.hint,true);
+  }else if(stop&&g.stage!=="kept"&&performance.now()-voice.at>1600&&voice.times<(g.stage==="end"?2:99)){voice.times++;speak(g.stage==="end"?"踩煞車":"停，踩煞車",true)}
+  else if(g.say.startsWith("慢慢")&&left<=3&&Math.ceil(left)<voice.left){voice.left=Math.ceil(left);speak(`剩 ${voice.left} m`)}
+}
+setInterval(()=>{const now=performance.now();if(voice.on&&lead&&now-voice.fed>1500&&now-voice.at>2000){voice.key="";speak("手機斷線，踩煞車",true)}},300);
 function showLead(m){
+  tell(m.guide);
   const g=m.guide,busy=g&&(g.stage==="ahead"||g.stage==="back"),more=document.documentElement.classList.contains("more");
   if(!g)$("park").classList.remove("lead");
   $("quit").hidden=!g;$("quit").textContent=busy?"停止":"關閉";
@@ -540,9 +564,10 @@ async function practise(side){
   if(lead){clearInterval(lead.timer);lead=null}
   try{const{id}=await post("/guide",{side});if(!side||!id)return;
     const mine=lead={since:performance.now(),timer:0};mine.timer=setInterval(()=>post("/guide",{repeat:id}).catch(()=>{}),800);
-  }catch(e){}
+  }catch(e){if(side)speak("沒有連上，再按一次",true)}
 }
-$("keep").onclick=()=>practise("keep");$("again").onclick=()=>practise("again");$("quit").onclick=()=>practise("");
+$("keep").onclick=()=>{voice.on=true;voice.key="";voice.began=performance.now();speak("語音開了");practise("keep")};
+$("again").onclick=()=>{voice.on=true;speak("好");practise("again")};$("quit").onclick=()=>practise("");
 // One press and the car, with openpilot engaged, creeps ahead to a free space and stops there. Another press stops it. The phone says once a second that
 // it is there: without it the car stops too
 let seek=null;
