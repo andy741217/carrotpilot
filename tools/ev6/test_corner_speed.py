@@ -44,7 +44,7 @@ class TestRule(unittest.TestCase):
       entry = corners(crossing(own, other)).route(BASE, INTO, OUT, 90.0, "right", 50.0)
       speed = entry["distance"]
       if wide is not None:
-        self.assertAlmostEqual(speed * 3.6, 14.0, delta=0.1)
+        self.assertAlmostEqual(speed * 3.6, 15.0, delta=0.1)
       else:
         self.assertEqual(speed, BASE)
     middle = corners(crossing((3, 9), (3, 9))).route(BASE, INTO, OUT, 90.0, "right", 50.0)["distance"]
@@ -66,8 +66,8 @@ class TestRule(unittest.TestCase):
   def test_google(self):
     c = corners(crossing((6, 5), (2, 11)))
     here = degrees((0, -40))[0]
-    self.assertAlmostEqual(c.ahead(BASE, here, 0.0, "right", 40.0)["distance"] * 3.6, 14.0, delta=0.1)
-    self.assertAlmostEqual(c.ahead(BASE, here, 0.0, "left", 46.0)["distance"] * 3.6, 14.0, delta=0.1)  # its distance is rough
+    self.assertAlmostEqual(c.ahead(BASE, here, 0.0, "right", 40.0)["distance"] * 3.6, 15.0, delta=0.1)
+    self.assertAlmostEqual(c.ahead(BASE, here, 0.0, "left", 46.0)["distance"] * 3.6, 15.0, delta=0.1)  # its distance is rough
     for course, distance in ((None, 40.0), (0.0, 90.0), (0.0, 10.0)):  # no course, too far, no road leaves there
       self.assertEqual(c.ahead(BASE, here, course, "right", distance)["distance"], BASE)
 
@@ -81,7 +81,7 @@ class TestRule(unittest.TestCase):
                                    allManeuvers=[Obj(type="slow", modifier="90"), *more]), carState=Obj(vEgo=8.0, steeringAngleDeg=0.0))
     known, before = Obj(**entry), route.TurnSpeed().update(sm(10.0), 100.0)
     self.assertEqual(before, BASE)
-    self.assertAlmostEqual(route.TurnSpeed().update(sm(10.0, known), 100.0) * 3.6, 14.0, delta=0.1)
+    self.assertAlmostEqual(route.TurnSpeed().update(sm(10.0, known), 100.0) * 3.6, 15.0, delta=0.1)
     speeds = [route.TurnSpeed().update(sm(d, known), 100.0) for d in (150.0, 60.0, 30.0, 12.0)]
     self.assertEqual(speeds, sorted(speeds, reverse=True))
     self.assertGreater(speeds[0], 13.9)  # nothing to brake for yet at 50 km/h

@@ -23,7 +23,9 @@ EASED_TIME, BRAKE_TIME = 0.5, 6.0  # s
 # Turns in town, below 11 m/s. There the wheel has to go far and fast, and at full torque it cannot go faster: one measured turn was at
 # full torque for 1.9 s from 17 km/h on, with the wheel up to 80 degrees behind. A slower car gives the wheel more time for the same metres.
 # The model's steering request stays untouched: holding it until the wheel arrives made every simulated turn the same or worse.
-TURN_LEAST = 8 / 3.6       # m/s, not slower for this. Parking is below it too
+TURN_LEAST = 15 / 3.6      # m/s, not slower for this. Parking is below it too
+TURN_SOFT = 0.8            # 1/s: near that speed it brakes less and less, and from there on down it is no limit at all. Until 2027-01-01 the speed could
+                           # not rise while the wheel was behind, and the slower the car the longer that lasts: it crept to a stop in a turn
 TURN_LIMIT, TURN_ROOM = 0.95, 0.80  # share of the torque that there is
 TURN_BEND = 60.0           # degrees that the model asks for. Less is no turn
 TURN_BEHIND, TURN_ARRIVED = 25.0, 15.0  # degrees that the wheel is behind the model
@@ -112,6 +114,9 @@ class TurnSlowdown:
         self.hint, self.since_hint = True, 0.0
       self.most, self.braked, self.eased, self.easing = None, 0.0, 0.0, False
       return None
+    if speed <= TURN_LEAST:
+      self.most, self.braked, self.eased, self.easing = None, 0.0, 0.0, False
+      return None
     if self.most is None:
       if not sure:
         return None
@@ -128,8 +133,9 @@ class TurnSlowdown:
         self.reset()
         return None
       return self.most
-    brake = tight and not driver and speed > TURN_LEAST and self.braked < BRAKE_TIME
+    brake = tight and not driver and self.braked < BRAKE_TIME
     self.braked += self.dt if brake else 0.0
     step = BRAKE_JERK * self.dt
     self.most += min(max((TURN_BRAKE if brake else 0.0) - self.most, -step), step)
+    self.most = max(self.most, TURN_SOFT * (TURN_LEAST - speed))
     return self.most

@@ -15,8 +15,8 @@ import numpy as np
 
 FILE = "/data/ev6_corner_speed.json"
 NARROW, WIDE = 8.5, 14.0        # m of road as map_tiles.half_width gives it: 8.4 is a street with one lane each way
-NARROW_SPEED = 14 / 3.6         # m/s, for 90 degrees. In 600 simulated right turns on 6 m of road no wheel left it from here on
-LEAST = 10 / 3.6                # m/s
+NARROW_SPEED = 15 / 3.6         # m/s, for 90 degrees. In 600 simulated turns on 6 m of road a right one is fine at 14, a left one often is not
+LEAST = 15 / 3.6                # m/s, whatever was learned. The driver finds less too slow
 ROOM = 15.0                     # m before and behind the corner where the roads are measured
 NEAR, ALIGNED = 8.0, 30.0       # m, degrees: the road of the map that a stretch of the route is on
 SETTLE, SETTLE_ROUGH = 12.0, 20.0  # m before the turn where its speed is reached. The distance of Google is rough

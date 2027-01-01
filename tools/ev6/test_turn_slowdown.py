@@ -20,13 +20,13 @@ def replay(side=1, can_brake=True):
   rows = np.array(TURN, dtype=float)
   old, new = np.arange(len(rows)) * 0.25, np.arange(0, (len(rows) - 1) * 0.25, DT)
   for model, wheel, share, speed in zip(*(np.interp(new, old, column) for column in rows.T), strict=True):
-    speed /= 3.6
+    speed = (speed + 5) / 3.6  # it was driven at 14, where nothing brakes any more
     out.append((slowdown.update(side * share * turn_torque(speed), side * wheel, side * (model - wheel), speed, True, False, can_brake, 0.3), slowdown.hint))
   return new, out
 
 
 class TestTurnSlowdown(unittest.TestCase):
-  def step(self, slowdown, seconds, sent=384, angle=120.0, behind=50.0, speed=4.5, steering=True, driver=False, can_brake=True, accel=0.4):
+  def step(self, slowdown, seconds, sent=384, angle=120.0, behind=50.0, speed=7.0, steering=True, driver=False, can_brake=True, accel=0.4):
     return [slowdown.update(sent, angle, behind, speed, steering, driver, can_brake, accel) for _ in range(round(seconds / DT))]
 
   def test_brakes_gently(self):
@@ -49,6 +49,19 @@ class TestTurnSlowdown(unittest.TestCase):
       speed += (slowdown.update(384, 120, 50, speed, True, False, True, 0.0) or 0.0) * DT
     self.assertGreater(speed, TURN_LEAST - 0.3)
 
+  def test_never_to_a_stop(self):
+    """The slower the car, the farther the wheel is behind: with nothing but this limit, a car that loses speed by itself and one that answers late"""
+    for start in (8.0, 5.0, 3.0, 2.0, 0.0):
+      for late in (0, 6, 12):
+        slowdown, speed, asked, low = TurnSlowdown(DT), start, [0.0] * (late + 1), 99.0
+        for i in range(600):
+          most = slowdown.update(384, 120, 80, speed, True, False, True, asked[-1])
+          asked.append(0.6 if most is None else min(most, 0.6))
+          speed = max(0.0, speed + (asked[-1 - late] - 0.15) * DT)
+          if i > 250:
+            low = min(low, speed)
+        self.assertGreater(low, 13 / 3.6, (start, late))
+
   def test_goes_on_slowly_when_the_wheel_is_there(self):
     slowdown = TurnSlowdown(DT)
     self.step(slowdown, 1)
@@ -68,7 +81,7 @@ class TestTurnSlowdown(unittest.TestCase):
   def test_hint_while_the_driver_has_the_pedals(self):
     slowdown, hints = TurnSlowdown(DT), 0
     for _ in range(round(TURN_HINT_REST / DT) - 5):
-      self.assertIsNone(slowdown.update(384, 120, 50, 4.5, True, False, False, 0.4))
+      self.assertIsNone(slowdown.update(384, 120, 50, 7.0, True, False, False, 0.4))
       hints += slowdown.hint
     self.assertEqual(hints, 1)
     self.step(slowdown, 0.3)
