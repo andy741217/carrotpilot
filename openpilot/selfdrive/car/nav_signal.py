@@ -38,6 +38,8 @@ STRAIGHT, UNWIND_TIME = 15.0, 8.0  # steering wheel deg, s: the signal stays on 
 HOLD_TIME = 300.0          # s, a long wait at a light
 STOCK_FRAMES, STOCK_AGE = 10, 0.1  # good frames in a row of the parking ECU, s
 STANDBY = 3                # of SPAS1, in all frames of 27 drives without automatic parking
+PARKS = (4, 5)             # asks for the steering wheel, turns it. Other states are no parking: 2 is "off at speed". On 2027-01-01 every signal went
+                           # off after 1.1 s because anything but standby was taken for parking
 STALK_AGE = 0.35           # s
 NO_LAMP_TIME, NO_LAMP_LIMIT = 2.5, 2  # s without light, and how often until it gives up for this drive
 NEW_ERRORS = 20            # CAN errors while signalling, more than this and it gives up for this drive
@@ -90,6 +92,7 @@ class Bus:
   def __init__(self):
     self.stock = {SPAS1: [-math.inf, -1, 0], SPAS2: [-math.inf, -1, 0]}  # last seen, counter, good frames in a row
     self.stock_signal = 0
+    self.states = (None, None)  # what SPAS1 and SPAS2 say about the parking, for the log
     self.parking = False  # the car parks by itself: its steering goes out in SPAS1, where ours is all zeros
     self.stalk, self.stalk_seen = None, -math.inf  # None: unknown, "": neutral, else the side
     self.presses = 0
@@ -121,8 +124,10 @@ class Bus:
     self.stock[address] = [now, data[2], min(good + 1, STOCK_FRAMES) if follows else 1]
     if address == SPAS2:
       self.stock_signal = data[16] >> 5
+      self.states = self.states[0], data[15] & 7
     else:
-      self.parking = data[11] >> 2 & 7 != STANDBY
+      self.states = data[11] >> 2 & 7, self.states[1]
+    self.parking = any(state in PARKS for state in self.states)
 
   def _stalk(self, data, now):
     if data[0] != stalk_checksum(data[1:]):
@@ -340,9 +345,9 @@ class NavSignal:
         self.given_up |= self.failures >= NO_LAMP_LIMIT
         self.wish.finish()
         self.stop("no light" if unlit else "no parking ECU messages" if not self.bus.alive(now) else "CAN not valid" if not CS.canValid else "too long", now)
-      elif self.bus.parking or self.bus.stock_signal:
+      elif self.bus.parking or self.bus.stock_signal not in (0, SIGNAL[self.sending]):  # the same side is no reason to stop, and can be our own again
         self.wish.finish()
-        self.stop("the car parks", now)
+        self.stop(f"the car parks {(*self.bus.states, self.bus.stock_signal)}", now)
       elif side != self.sending:
         wanted = self.pushed
         self.stop(reason, now)

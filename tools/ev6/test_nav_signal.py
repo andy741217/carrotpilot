@@ -38,7 +38,7 @@ class Drive:
     self.maneuver = None  # [distance, type, modifier]
     self.stalk, self.latched, self.works, self.spas, self.stalk_works = None, None, True, True, True
     self.errors, self.bus_off, self.lit_until, self.sent, self.hazard = 0, 0, {"left": 0.0, "right": 0.0}, None, False
-    self.parks, self.parks_signal = False, 0  # the car parks by itself
+    self.parks, self.parks_signal = 0, 0  # state of SPAS1 while the car parks by itself, and its turn signal
     self.seen = []  # carState's blinkers
     self.run(0.5)
 
@@ -53,7 +53,7 @@ class Drive:
       for address in (SPAS1, SPAS2):
         data = bytearray(spas_frame(address).dat)
         data[2] = self.count // 2 % 256
-        data[11 if address == SPAS1 else 16] = (0 if self.parks else 3) << 2 if address == SPAS1 else self.parks_signal << 5
+        data[11 if address == SPAS1 else 16] = (self.parks or 3) << 2 if address == SPAS1 else self.parks_signal << 5
         data[:2] = nav_signal.hkg_can_fd_checksum(address, None, data).to_bytes(2, "little")
         frames.append((address, bytes(data), 0))
     if self.count % 5 == 0 and self.stalk_works:
@@ -330,7 +330,7 @@ class TestNavSignal(unittest.TestCase):
 
   def test_nothing_while_the_car_parks_by_itself(self):
     """Its steering and its turn signals go out in the same messages as ours"""
-    for parks, lamp in ((True, 0), (True, 3), (False, 4)):
+    for parks, lamp in ((5, 0), (4, 0), (5, 3), (0, 4)):
       drive = Drive()
       drive.active = False
       drive.parks, drive.parks_signal = parks, lamp
@@ -343,6 +343,20 @@ class TestNavSignal(unittest.TestCase):
       drive.parks, drive.parks_signal = parks, lamp
       self.assertEqual(set(drive.run(1)[3:]), {None})
       self.assertIn("the car parks", drive.log[-1])
+
+  def test_other_states_of_the_parking_ecu_are_no_parking(self):
+    """It says 2 at speed, and its turn signal can repeat ours"""
+    for parks, lamp in ((2, 0), (1, 0), (7, 0), (0, 4)):
+      drive = Drive()
+      drive.maneuver = [110.0, "turn", "right"]
+      self.assertIn("right", drive.run(3))
+      drive.parks, drive.parks_signal = parks, lamp
+      self.assertEqual(set(drive.run(4)), {"right"}, (parks, lamp))
+      self.assertNotIn("the car parks", " ".join(drive.log))
+    drive = Drive()
+    drive.parks = 2
+    drive.maneuver = [110.0, "turn", "right"]
+    self.assertIn("right", drive.run(3))  # also starts
 
   def test_no_turn_with_the_phone_at_a_junction(self):
     drive = Drive()
