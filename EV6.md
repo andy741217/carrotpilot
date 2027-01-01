@@ -130,6 +130,7 @@ cd /data/openpilot && git fetch origin KSDV1 && git reset --hard origin/KSDV1 &&
 |---|---|
 | `openpilot/selfdrive/car/all_around.py` | 融合：配對、編號、相機距離校正 |
 | `openpilot/selfdrive/car/all_aroundd.py` | 每秒 20 次送出 `allAround`（`custom.capnp`） |
+| `openpilot/sunnypilot/selfdrive/controls/lib/narrow.py` | 兩側還剩多少空間、該用多快通過。**目前只寫進記錄，不動車也不顯示** |
 | `tools/ev6/test_film.py` | 考題：用影片核對過的雷達資料，改融合前後都要跑 |
 | `openpilot/selfdrive/car/around.py` | 其他功能讀清單用的程式 |
 | `openpilot/selfdrive/controls/lib/radar_merge.py` | 前車選擇用的合併規則 |

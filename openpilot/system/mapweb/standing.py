@@ -57,6 +57,16 @@ class Standing:
     self.shown, self.made, self.id, self.out = False, -math.inf, 0, ([], [])
     self.rails = []  # the same lines as places (x, y) of the grid, for seen_road.py
 
+  def move(self, v, turn, now):
+    """We drive on. After a gap everything begins anew"""
+    dt = 0.0 if self.t is None else now - self.t
+    if not 0.0 <= dt < 0.5:
+      self.reset()
+      dt = 0.0
+    self.t = now
+    middle = self.heading + turn * dt / 2
+    self.x, self.y, self.heading = self.x + v * dt * math.cos(middle), self.y + v * dt * math.sin(middle), self.heading + turn * dt
+
   def place(self, x, y):
     """From m ahead of our front bumper and to the left"""
     x, c, s = x + FROM_AXLE, math.cos(self.heading), math.sin(self.heading)
@@ -73,13 +83,7 @@ class Standing:
   def update(self, around, stamp, v, turn, now, beyond=None):
     """around: allAround, or None. stamp: its time. turn: rad/s. beyond: moves points out of the roads that are drawn, see OwnRoad.beyond().
     Returns what the page gets, or None"""
-    dt = 0.0 if self.t is None else now - self.t
-    if not 0.0 <= dt < 0.5:
-      self.reset()
-      dt = 0.0
-    self.t = now
-    middle = self.heading + turn * dt / 2
-    self.x, self.y, self.heading = self.x + v * dt * math.cos(middle), self.y + v * dt * math.sin(middle), self.heading + turn * dt
+    self.move(v, turn, now)
     self.shown = v > (HIDDEN if self.shown else SHOWN)
     if around is not None and stamp != self.stamp:
       self.stamp = stamp

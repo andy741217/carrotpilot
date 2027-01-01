@@ -10,6 +10,7 @@ from openpilot.common.realtime import config_realtime_process
 from openpilot.common.swaglog import cloudlog
 from openpilot.selfdrive.car.all_around import CAMERA, CORNER, FRONT, SIZES, AllAround
 from openpilot.sunnypilot.selfdrive.controls.lib.merge_gap import MergeGap
+from openpilot.sunnypilot.selfdrive.controls.lib.narrow import Narrow
 
 EVERY = 0.05
 
@@ -20,9 +21,9 @@ def frames(event):
 
 
 class Fusion:
-  """The vehicles, and out of them the lane to our left"""
+  """The vehicles, and out of them the lane to our left and the room beside us"""
   def __init__(self):
-    self.around, self.merge = AllAround(), MergeGap()
+    self.around, self.merge, self.narrow = AllAround(), MergeGap(), Narrow()
 
   def frame(self, t, address, data):
     self.around.frame(t, address, data)
@@ -36,7 +37,21 @@ class Fusion:
       except Exception:
         cloudlog.exception("merge gap failed, off for this drive")
         self.merge = None
+    if self.narrow is not None:
+      try:  # only for the log
+        self.room(msg.allAround, now, CS)
+      except Exception:
+        cloudlog.exception("narrow failed, off for this drive")
+        self.narrow = None
     return msg
+
+  def room(self, out, now, CS):
+    self.narrow.update(self.around.standing, out.vehicles, CS.vEgo, CS.steeringAngleDeg, now)
+    out.narrow.on = True
+    out.narrow.left, out.narrow.right = self.narrow.sides
+    if self.narrow.show is not None:
+      out.narrow.place = True
+      out.narrow.distance, out.narrow.roomLeft, out.narrow.roomRight, out.narrow.speed, out.narrow.accel = self.narrow.show
 
   def left_lane(self, out, now, CS):
     self.merge.update(out.vehicles, CS.vEgo, CS.steeringAngleDeg, CS.leftBlinker and not CS.rightBlinker, self.around.alive(CORNER, now), now)

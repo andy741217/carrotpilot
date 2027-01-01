@@ -540,6 +540,21 @@ struct AllAround @0xcd96dafb67a082d0 {
   # what stands, as the radars report it in this cycle: 0.1 m ahead of our front bumper, 0.1 m to the left, and so on. See mapweb/standing.py
   still @5 :List(Int16);
 
+  # the room on both sides of our way and how fast one would drive through, see narrow.py. Only written down: nothing may drive by it yet
+  narrow @6 :Narrow;
+
+  struct Narrow {
+    on @0 :Bool;          # it is at work
+    left @1 :Float32;     # m of room beside our mirrors within 20 m, nan: nothing seen there, which does not mean free
+    right @2 :Float32;
+    place @3 :Bool;       # a place that is narrow on both sides, and then
+    distance @4 :Float32; # m ahead
+    roomLeft @5 :Float32; # m
+    roomRight @6 :Float32;
+    speed @7 :Float32;    # m/s for that room
+    accel @8 :Float32;    # m/s^2 that it would ask for, 0: nothing
+  }
+
   struct Merge {
     on @0 :Bool;
     state @1 :UInt8;    # 0 nobody seen, 1 seen, 2 beside us, 3 wait
