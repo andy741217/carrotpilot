@@ -32,6 +32,13 @@ int stock(uint32_t addr, uint8_t bus, uint8_t dlc, const uint8_t *data, uint8_t 
   return 0;
 }
 void relay_fault(void) { safety_a.state.relay_malfunction = true; safety_b.state.relay_malfunction = true; }
+void car(bool brake, bool moving, int torque, bool engaged, bool gas) {
+  SafetyCopy *c[2] = {&safety_a, &safety_b};
+  for (int i = 0; i < 2; i++) {
+    c[i]->state.brake_pressed = brake; c[i]->state.vehicle_moving = moving; c[i]->state.controls_allowed = engaged; c[i]->state.gas_pressed = gas;
+    c[i]->state.torque_driver.min = torque; c[i]->state.torque_driver.max = torque;
+  }
+}
 uint32_t blocked(void) { return safety_tx_blocked; }
 """
 
@@ -62,7 +69,7 @@ class TestSpasFirmware(unittest.TestCase):
     cls.folder.cleanup()
 
   def setUp(self):
-    copy = Path(self.folder.name) / f"{self.id()}.so"  # fresh globals for every test
+    copy = Path(self.folder.name) / f"{self.id()}{len(list(Path(self.folder.name).iterdir()))}.so"  # fresh globals for every test
     shutil.copy(self.library, copy)
     self.lib = ctypes.CDLL(str(copy))
     self.assertEqual(self.lib.set_safety_hooks(HYUNDAI_CANFD, EV6 | KICK), 0)
@@ -87,6 +94,82 @@ class TestSpasFirmware(unittest.TestCase):
       self.assertIsNone(self.stock(SPAS2, frame(SPAS2, 8)))  # once
     self.host(SPAS1, frame(SPAS1, 5))
     self.assertEqual(self.stock(SPAS1, frame(SPAS1, 9)), (SPAS1, frame(SPAS1, 5)))
+
+  # The steering wheel, for a test while the car stands
+  def wheel(self, angle, bus=0):
+    self.lib.stock(0x125, bus, 10, bytes(3) + round(angle * 10).to_bytes(2, "little", signed=True) + bytes(11), ctypes.create_string_buffer(64))
+
+  def steer(self, state, angle, stock_state=3, ms=20, counter=7, own=0x4B):
+    """What goes out behind the ECU's next frame"""
+    self.time = getattr(self, "time", 1_000_000) + ms * 1000
+    self.lib.set_time(self.time)
+    low, high = round(angle * 10).to_bytes(2, "little", signed=True)
+    self.host(SPAS1, frame(SPAS1, 0, b11=state << 2, b12=low, b13=high))
+    return self.stock(SPAS1, frame(SPAS1, counter, b3=own, b11=stock_state << 2, b14=2))
+
+  def ready(self, angle=0.0, **car):
+    self.setUp()
+    self.time = 1_000_000
+    self.lib.car(*[car.get(k, d) for k, d in (("brake", True), ("moving", False), ("torque", 0), ("engaged", False), ("gas", False))])
+    self.wheel(angle)
+
+  def test_steers_slowly_while_the_car_stands(self):
+    for sign in (1, -1):
+      self.ready(30.0 * sign)
+      self.assertEqual(self.steer(4, 30.0 * sign)[1],  # the ECU's own frame otherwise, and the next counter
+                       frame(SPAS1, 8, b3=0x4B, b11=0x10, b14=2, **dict(zip(("b12", "b13"), (300 * sign).to_bytes(2, "little", signed=True), strict=True))))
+      for i in range(1, 11):
+        self.wheel((30.0 + i - 1) * sign)
+        self.assertIsNotNone(self.steer(5, (30.0 + i) * sign))
+
+  def test_does_not_steer(self):
+    for why in ({"brake": False}, {"moving": True}, {"torque": 450}, {"torque": -450}, {"engaged": True}, {"gas": True}):
+      self.ready(**why)
+      self.assertIsNone(self.steer(4, 0.0), why)
+      self.ready()
+      self.assertIsNotNone(self.steer(4, 0.0))
+      self.lib.car(*[why.get(k, d) for k, d in (("brake", True), ("moving", False), ("torque", 0), ("engaged", False), ("gas", False))])
+      self.assertIsNone(self.steer(5, 0.0), why)
+      self.lib.car(True, False, 0, False, False)
+      self.assertIsNone(self.steer(5, 0.0), why)  # it has to ask again
+      self.assertIsNotNone(self.steer(4, 0.0))
+
+  def test_angle_limits(self):
+    for state, angle, wheel in ((5, 0.0, 0.0), (4, 2.5, 0.0), (4, 451.0, 451.0)):  # no asking, too far, too much
+      self.ready(wheel)
+      self.assertIsNone(self.steer(state, angle))
+    self.ready()
+    self.steer(4, 0.0)
+    self.assertIsNone(self.steer(5, 1.1))  # too fast
+    self.ready()
+    self.steer(4, 0.0)
+    for i in range(1, 13):
+      self.assertIsNotNone(self.steer(5, float(i), ms=6))
+    self.wheel(0.0)
+    self.assertIsNone(self.steer(5, 12.5))  # the wheel does not follow: somebody holds it
+
+  def test_not_next_to_the_cars_own_parking_or_without_an_angle(self):
+    for state in (4, 5, 0):
+      self.ready()
+      self.assertIsNone(self.steer(4, 0.0, stock_state=state))
+    self.setUp()
+    self.lib.car(True, False, 0, False, False)
+    self.time = 1_000_000
+    self.assertIsNone(self.steer(4, 0.0))
+    self.wheel(0.0, bus=1)
+    self.assertIsNone(self.steer(4, 0.0))
+    self.ready()
+    self.assertIsNone(self.steer(4, 0.0, ms=120))  # an old angle
+    self.ready()
+    self.steer(4, 0.0)
+    self.wheel(0.0)
+    self.assertIsNone(self.steer(5, 0.0, ms=80))  # a gap
+
+  def test_only_the_two_states(self):
+    for bad in ({"b11": 0x0C}, {"b11": 0x18}, {"b11": 0x15}, {"b12": 5}, {"b11": 0x10, "b14": 1}, {"b11": 0x10, "b3": 1}):
+      self.ready()
+      self.host(SPAS1, frame(SPAS1, 0, **bad))
+      self.assertIsNone(self.stock(SPAS1, frame(SPAS1, 1, b11=0x0C)), bad)
 
   def test_the_counter_wraps(self):
     self.host(SPAS2, frame(SPAS2, 1, 3))
