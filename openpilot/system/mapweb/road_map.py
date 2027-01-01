@@ -34,6 +34,7 @@ HOLD_TIME = 0.25     # s until we are back in our lanes
 LANE_TIME, ROAD_TIME, EDGE_TIME = 0.6, 1.5, 2.0  # s
 FARTHEST = 14.0      # m that GPS may be beside the road
 LOOK, TIGHTEST = 6.0, 6.0  # m: how far ahead the wheel looks on the drawn way, and the smallest bend that a car can drive
+RAIL, RAIL_MOVES = 0.4, 4.5  # m beside the edge of the road that a guard rail stands at the least, and m that it may be moved there
 KERB = 1.0           # m from the middle of a vehicle to the edge of the road
 VEHICLE = 2.3        # m from the end of a vehicle that the radar sees to its middle
 WIDE = 7.4           # m to each side on the plain road that is drawn without a map
@@ -629,6 +630,27 @@ class OwnRoad:
         out.append((float(x) - VEHICLE - self.bumper, float(y)))
       else:
         out.append((d, lat))
+    return out
+
+  def beyond(self, line) -> list[tuple[float, float]]:
+    """Points (d, lat) of what stands beside the road. One that would stand on the road as it is drawn goes to its edge, and is left out far inside"""
+    if self.roads is None or not len(self.center):
+      return line
+    p, w, out = self.start, self.along_, []
+    alike = np.abs(w[:, 0]) > 0.8 * self.long  # no road that crosses ours
+    for d, lat in line:
+      at = np.array([d + self.bumper, lat])
+      t = ((at - p) * w).sum(axis=1) / self.long2
+      off = at - p
+      side = (w[:, 0] * off[:, 1] - w[:, 1] * off[:, 0]) / self.long
+      edge = self.room + KERB + RAIL
+      inside = np.where(alike & (t >= 0.0) & (t <= 1.0), edge - np.abs(side), -1.0)
+      k = int(np.argmax(inside)) if len(inside) else 0
+      if not len(inside) or inside[k] <= 0:
+        out.append((d, lat))
+      elif inside[k] < RAIL_MOVES:
+        x, y = at + np.array([-w[k, 1], w[k, 0]]) / self.long[k] * (inside[k] if side[k] > 0 else -inside[k])
+        out.append((float(x) - self.bumper, float(y)))
     return out
 
   @staticmethod

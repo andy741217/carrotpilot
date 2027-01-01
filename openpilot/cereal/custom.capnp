@@ -537,6 +537,9 @@ struct AllAround @0xcd96dafb67a082d0 {
   # the lane to our left while we signal, see merge_gap.py
   merge @4 :Merge;
 
+  # what stands, as the radars report it in this cycle: 0.1 m ahead of our front bumper, 0.1 m to the left, and so on. See mapweb/standing.py
+  still @5 :List(Int16);
+
   struct Merge {
     on @0 :Bool;
     state @1 :UInt8;    # 0 nobody seen, 1 seen, 2 beside us, 3 wait

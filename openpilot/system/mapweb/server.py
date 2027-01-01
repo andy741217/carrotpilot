@@ -40,6 +40,7 @@ from openpilot.system.mapweb.park_screen import ParkScreen
 from openpilot.system.mapweb.road_map import LaneCount, OwnRoad, keep_dashes, markings, repaint, street_lamps, surfaces
 from openpilot.system.mapweb.stock_camera import StockCamera
 from openpilot.sunnypilot.selfdrive.controls.lib.merge_gap import words as gap_words
+from openpilot.system.mapweb.standing import Standing
 from openpilot.system.mapweb.traffic import Traffic
 from openpilot.system.mapweb.vehicle_types import Recogniser
 from openpilot.system.mapweb.spaces import SpacesFeed
@@ -622,6 +623,7 @@ class Snapshot:
     self.headings = scene.Headings()
     self.brakes = Brakes()
     self.traffic = Traffic()
+    self.standing, self.standing_failed = Standing(), False
     self.params, self.asked = None, -math.inf
     self.gap_on = True
     self.lane_log = None  # keeps what the car sees of the lanes, by place
@@ -831,7 +833,25 @@ class Snapshot:
       if still[i] and math.hypot(d - vehicle[0], lat - vehicle[1]) > OFF_ROAD:
         still[i] = 2  # the page leaves it out
       vehicle[:2] = round(d, 1), round(lat, 2)
+    self.beside_road(out, around if around is not None and 0.0 <= age("allAround") < 0.5 else None, sm, fresh, age, cs, turn, now)
     return dumps(out)
+
+  def beside_road(self, out, around, sm, fresh, age, cs, turn, now):
+    """Guard rails and what else stands beside the road. Only for the eyes: the page goes on without"""
+    if self.standing_failed:
+      return
+    try:
+      if str(getattr(cs, "gearShifter", "")) == "reverse":
+        self.standing.reset()
+        return
+      motion = fresh("deviceMotion") if 0.0 <= age("deviceMotion") < 0.2 else None
+      yaw = -float(motion.angularVelocityDevice.z) if motion is not None and motion.angularVelocityDevice.valid else turn
+      seen = self.standing.update(around, sm.logMonoTime["allAround"] / 1e9 if around is not None else None, float(cs.vEgo), yaw, now, self.own.beyond)
+      if seen is not None:
+        out["beside"] = seen
+    except Exception as e:
+      self.standing_failed = True
+      self.log(f"mapweb standing: {e!r}")
 
   def left_gap(self, out, around, now):
     """The gap in the left lane while we signal"""

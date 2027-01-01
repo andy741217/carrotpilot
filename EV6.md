@@ -98,6 +98,8 @@ cd /data/openpilot && git fetch origin KSDV1 && git reset --hard origin/KSDV1 &&
 
 - 主畫面的車來自融合清單，路邊停車也會畫出來，可在「選單」關掉「路邊停車」。
 - 道路和車道線來自離線地圖和相機，**不是雷達畫的**。
+- 時速 50 公里以上會畫出雷達看到的**護欄和路邊物**，可在「選單」關掉。雷達只看得到前方的護欄柱，經過後靠記憶留在旁邊和後面（約 12 秒）。
+  只供顯示，不參與控制。雷達分不出高度，所以本車道上的單一物體不畫：**畫面上沒東西，不代表前方沒東西**。
 - 沒有離線地圖的地方只畫一條簡單的路，並顯示「這裡沒有離線地圖」。
 
 ## 看不到什麼
@@ -127,7 +129,7 @@ cd /data/openpilot && git fetch origin KSDV1 && git reset --hard origin/KSDV1 &&
 | `openpilot/selfdrive/car/around.py` | 其他功能讀清單用的程式 |
 | `openpilot/selfdrive/controls/lib/radar_merge.py` | 前車選擇用的合併規則 |
 | `openpilot/sunnypilot/selfdrive/controls/lib/` | `lane_gap`、`merge_gap`、`auto_overtake`、`rear_guard`、`cut_in`、`cross_traffic` |
-| `openpilot/system/mapweb/` | 手機網頁。`traffic.py` 把清單變成畫面上的車 |
+| `openpilot/system/mapweb/` | 手機網頁。`traffic.py` 把清單變成畫面上的車，`standing.py` 把靜止回報連成護欄 |
 
 | 參數 | 值 |
 |---|---|

@@ -53,6 +53,7 @@ def message(around, now):
   for v, k in zip(vehicles, around.vehicles, strict=True):
     v.number, v.x, v.y, v.ahead, v.left, v.length, v.kind = k.number, k.x, k.y, k.ahead, k.left, k.length, k.kind
     v.accel, v.sources, v.sure = k.accel(), k.sources(now), k.sure()
+  out.still = [round(10 * q) for point in around.standing for q in point]
   return msg
 
 

@@ -155,6 +155,12 @@ class TestAllAround(unittest.TestCase):
     road.go(0.35)
     self.assertEqual(road.around.vehicles, [])
 
+  def test_what_stands_is_told(self):
+    road = Road([40.0, 5.0, 0.0, 0.0, aa.FRONT], [30.0, -6.0, 0.0, 0.0, aa.CORNER], [25.0, 0.0, 15.0, 0.0, aa.CORNER], [20.0, -4.0, 0.0, 0.0, aa.CAMERA])
+    road.cycle()
+    self.assertEqual(sorted({(round(x), round(y)) for x, y in road.around.standing}), [(29, -6), (37, 5)])
+    self.assertEqual(list(message(road.around, road.t).as_reader().allAround.still), [round(10 * q) for p in road.around.standing for q in p])
+
   def test_speeding_up(self):
     road = Road([-40.0, 3.4, 15.0, 0.0, aa.CORNER])
     for _ in range(40):

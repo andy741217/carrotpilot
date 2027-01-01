@@ -44,6 +44,7 @@ SHARE = 0.1              # the same for how far off the camera is
 RADAR_HOLD = 0.3         # s after the last radar report that the camera does not say where
 SURE, DROVE = 3, 5.0     # reports until it counts, and m that one has to drive that only the front radar sees: a rail can look like a car
 LOST, LOST_NEAR, LOST_CAMERA = 0.8, 1.2, 0.5  # s without a report. Near us the radars lose one for a moment
+STILL = 100.0, 25.0, 120  # m ahead and to the side, and how many: what stands, for the picture on the phone
 LOST_UNSURE = 0.25       # s, the same until it counts: one or two reports are no vehicle that we lost
 TREND = 1.0, 0.6         # s of speeds for the acceleration, and the least
 
@@ -92,6 +93,7 @@ class Vehicle:
 class AllAround:
   def __init__(self):
     self.vehicles, self.next = [], 1
+    self.standing = []  # (x, y) of what stands, as it was reported in this cycle
     self.reports = {}  # (address, place) -> (time, source, bytes as a number)
     self.heard = {FRONT: -math.inf, CORNER: -math.inf, CAMERA: -math.inf}
     self.t = None
@@ -190,7 +192,7 @@ class AllAround:
       k.ahead, k.left = k.ahead + self.turn * k.left * dt, k.left - self.turn * k.ahead * dt
       k.way += k.speed * dt
 
-    reports, self.reports = self.reports, {}
+    reports, self.reports, self.standing = self.reports, {}, []
     for bank in (LISTS[1], LISTS[0], FRONT_RADAR, OBJECTS):  # the first one that has a vehicle begins it
       self.take(now, [(t, source, raw) for (address, _), (t, source, raw) in reports.items() if address in bank and now - t < 0.2])
 
@@ -209,6 +211,10 @@ class AllAround:
       one = self.read(source, raw, now - t)
       if one is not None:
         seen.append((source, one))
+        x, y, ahead, left = one[:4]
+        if source != CAMERA and x < STILL[0] and abs(y) < STILL[1] and len(self.standing) < STILL[2] and \
+           math.hypot(ahead, left or 0.0) < max(MOVING, ROADSIDE * self.v):
+          self.standing.append((x, y))
     pairs = []
     for i, (source, (x, y, ahead, left, *_)) in enumerate(seen):
       for k in self.vehicles:

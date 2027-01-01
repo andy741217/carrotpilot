@@ -95,9 +95,9 @@ const AREA=400,GRID=1024;  // m around the middle of the map data, and the cells
 const LEN=4.6,MIDDLE=-2.34,BUMPER=1.52,EARTH=6378137,RAD=PI/180,N=40;
 const DAY={sky:0x8fc3ee,horizon:0xdde9f1,land:0xdfe4e4,kerb:0xf7f9fa,beam:0,road:0xaab3ba,line:0xffffff,car:0xaab1b8,lead:0x59636d,glass:0x3b434b,idle:0x8f99a3};
 const NIGHT={sky:0x000000,horizon:0x040506,land:0x040506,kerb:0x15181b,beam:.35,road:0x0c0e10,line:0xaab1b8,car:0xb9bfc5,lead:0xe6eaed,glass:0x0d1013,idle:0x4d565e};
-const opt={mode:"auto",night:true,top:false,split:true,span:400,quick:false,parked:true};
-try{const o=JSON.parse(localStorage.getItem("vision"));if(o){opt.top=!!o.top;opt.split=o.split!==false;opt.parked=o.parked!==false;if(["day","night"].includes(o.mode))opt.mode=o.mode;opt.span=clamp(+o.span||500,120,3000)}}catch(e){}
-const keep=()=>{try{localStorage.setItem("vision",JSON.stringify({top:opt.top,split:opt.split,span:opt.span,mode:opt.mode,parked:opt.parked}))}catch(e){}};
+const opt={mode:"auto",night:true,top:false,split:true,span:400,quick:false,parked:true,rails:true};
+try{const o=JSON.parse(localStorage.getItem("vision"));if(o){opt.top=!!o.top;opt.split=o.split!==false;opt.parked=o.parked!==false;opt.rails=o.rails!==false;if(["day","night"].includes(o.mode))opt.mode=o.mode;opt.span=clamp(+o.span||500,120,3000)}}catch(e){}
+const keep=()=>{try{localStorage.setItem("vision",JSON.stringify({top:opt.top,split:opt.split,span:opt.span,mode:opt.mode,parked:opt.parked,rails:opt.rails}))}catch(e){}};
 let state=null,received=0,token=null,trip=null,map=null,ready=false,note="",source;
 
 let gl=null;
@@ -294,6 +294,35 @@ function follow(now,to,k){if(!now)return to.map(v=>[...v]);return to.map((v,j)=>
 // ---- The roads of the offline map ----
 const roads=new T.Mesh(new T.PlaneGeometry(700,700),network);roads.frustumCulled=false;roads.renderOrder=-10;scene.add(roads);
 let roadsId=0,pose=null,townId=0;
+// ---- Guard rails and what else stands beside the road, as the radars saw it (standing.py), on the ground of their own grid ----
+const railing=new T.Group();railing.matrixAutoUpdate=false;railing.visible=false;scene.add(railing);
+const steel=new T.ShaderMaterial({side:T.DoubleSide,blending:T.CustomBlending,uniforms:{c:{value:new T.Color()},haze:common.horizon,reach:common.reach},
+  vertexShader:"attribute float shade,a;varying float l,f;varying vec3 w;void main(){l=shade;f=a;w=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}",
+  fragmentShader:"varying float l,f;varying vec3 w;uniform vec3 c,haze;uniform vec2 reach;void main(){float d=length(w.xy);if(f<.01)discard;gl_FragColor=vec4(mix(c*l,haze,smoothstep(reach.x*.8,reach.y*1.1,d)),f);}"});
+const rails=new T.Mesh(new T.BufferGeometry(),steel);rails.frustumCulled=false;rails.renderOrder=-2;railing.add(rails);
+let railsId=0,railAt=null;
+// The band of a rail: [height, m towards us, light], from its top down. Posts every 4 m, which stay where they are while we pass
+const BEAM=[[.78,0,1.12],[.7,.05,1.2],[.6,0,.82],[.5,.05,1.05],[.42,0,.7]];
+function fence({rails:lines,things}){
+  const p=[],l=[],a=[],ix=[],put=(x,y,z,s,f)=>{p.push(x,y,z);l.push(s);a.push(f);return l.length-1};
+  const bar=(x,y,r,h,f)=>{const o=l.length;for(const z of[0,h])for(const[i,j]of[[1,1],[-1,1],[-1,-1],[1,-1]])put(x+i*r,y+j*r,z,z?.95:.55,f);for(let i=0;i<4;i++){const j=(i+1)%4;ix.push(o+i,o+j,o+4+i,o+j,o+4+j,o+4+i)}ix.push(o+4,o+5,o+6,o+4,o+6,o+7)};
+  for(const v of lines){const n=v.length/2,q=abs(v[n*2-2]-v[0])>=abs(v[n*2-1]-v[1])?0:1;let before=null;  // q: along which axis of the ground the posts are counted
+    for(let i=0;i<n;i++){
+      const u=max(i-1,0),b=min(i+1,n-1),x=v[b*2]-v[u*2],y=v[b*2+1]-v[u*2+1],s=hypot(x,y)||1,f=i&&i<n-1?1:.05,row=BEAM.map(([z,o,k])=>put(v[i*2]-y/s*o,v[i*2+1]+x/s*o,z,k,f));
+      if(before)for(let j=1;j<row.length;j++)ix.push(before[j-1],before[j],row[j-1],before[j],row[j],row[j-1]);before=row;
+      if(i){const g=v[i*2-2+q],h=v[i*2+q],lo=min(g,h),hi=max(g,h);if(hi-lo>.01)for(let m=Math.ceil(lo/4)*4;m<hi;m+=4){const t=(m-g)/(h-g);bar(mix(v[i*2-2],v[i*2],t),mix(v[i*2-1],v[i*2+1],t),.05,.6,1)}}
+    }}
+  for(const[x,y]of things)bar(x,y,.16,.9,1);
+  const g=new T.BufferGeometry();for(const[n,d,s]of[["position",p,3],["shade",l,1],["a",a,1]])g.setAttribute(n,new T.Float32BufferAttribute(d,s));g.setIndex(ix);rails.geometry.dispose();rails.geometry=g;
+}
+// Where we are on that ground now: on with our speed, and gently to what the last message said
+function stand(m,v,dt,k){
+  const b=opt.rails&&m.beside;railing.visible=!!b;if(!b){railAt=null;railsId=0;return}
+  if(b.id!==railsId){railsId=b.id;fence(b)}
+  const on=([x,y,h],s)=>[x+cos(h)*v*s,y+sin(h)*v*s,h],to=on(b.at,min((performance.now()-received)/1000,.5));
+  railAt=railAt?on(railAt,dt):to;if(hypot(railAt[0]-to[0],railAt[1]-to[1])>6)railAt=to;railAt=railAt.map((q,i)=>q+(to[i]-q)*k);
+  const[x,y,h]=railAt,c=cos(h),s=sin(h);railing.matrix.set(c,s,0,-(x*c+y*s)-3.75, -s,c,0,x*s-y*c, 0,0,1,0, 0,0,0,1);railing.matrixWorldNeedsUpdate=true;
+}
 // The lines on the roads, in the frame of the map. k: 0 white dashes, 1 the line at the side, 2 double yellow, 3 yellow dashes, 4 one yellow line, 5 double white, 9 hidden. seen: two
 // of them by their place in the list, and how the car sees them
 const paintwork=new T.ShaderMaterial({blending:T.CustomBlending,depthTest:false,depthWrite:false,side:T.DoubleSide,extensions:{derivatives:true},uniforms:{white:{value:new T.Color()},yellow:{value:new T.Color()},reach:common.reach,seen:{value:new T.Vector4(-1,0,-1,0)}},
@@ -711,13 +740,13 @@ const QUICK=[["LongitudinalPersonality","跟車",[[0,"積極"],[1,"標準"],[2,"
 let quick=null,sure=0,busy=0;
 function settings(q){
   const box=$("quick");if(q&&!busy)quick=q;box.hidden=!quick||!opt.quick;if(box.hidden)return;
-  const now=JSON.stringify([quick,opt.parked,sure>performance.now()]);if(box.dataset.now===now)return;box.dataset.now=now;
+  const now=JSON.stringify([quick,opt.parked,opt.rails,sure>performance.now()]);if(box.dataset.now===now)return;box.dataset.now=now;
   const make=(tag,cls,text="")=>Object.assign(document.createElement(tag),{className:cls,textContent:text});
   box.replaceChildren(...QUICK.filter(([key])=>key in quick).map(([key,name,picks])=>{
     const row=make("div",picks?"row":"");
     if(picks){const line=make("div","pick");line.append(...picks.map(([value,word])=>Object.assign(make("button",quick[key]===value?"on":"",word),{onclick:()=>choose(key,value)})));row.append(make("span","",name),line);return row}
     const risky=key==="Ev6AutoOvertake",ask=risky&&sure>performance.now(),b=make("button","flip"+(quick[key]?" on":""));b.append(make("b",ask?"sure":"",ask?"再按一次開啟，左後方要自己看":name),make("i",""));b.querySelector("b").style.fontWeight=ask?700:500;
-    b.disabled=risky&&!quick[key]&&!quick.Ev6OvertakeHint;b.onclick=()=>{if(risky&&!quick[key]&&!ask){sure=performance.now()+4000;settings();setTimeout(settings,4100);return}sure=0;choose(key,!quick[key])};row.append(b);return row}),(()=>{const row=make("div",""),b=make("button","flip"+(opt.parked?" on":""));b.append(make("b","","路邊停車"),make("i",""));b.querySelector("b").style.fontWeight=500;b.onclick=()=>{opt.parked=!opt.parked;keep();settings()};row.append(b);return row})(),Object.assign(make("div",""),{innerHTML:'<a class="flip" href="/around" style="text-decoration:none"><b>環車雷達圖</b><span>›</span></a>'}));
+    b.disabled=risky&&!quick[key]&&!quick.Ev6OvertakeHint;b.onclick=()=>{if(risky&&!quick[key]&&!ask){sure=performance.now()+4000;settings();setTimeout(settings,4100);return}sure=0;choose(key,!quick[key])};row.append(b);return row}),...[["parked","路邊停車"],["rails","護欄與路邊物"]].map(([key,name])=>{const row=make("div",""),b=make("button","flip"+(opt[key]?" on":""));b.append(make("b","",name),make("i",""));b.querySelector("b").style.fontWeight=500;b.onclick=()=>{opt[key]=!opt[key];keep();settings()};row.append(b);return row}),Object.assign(make("div",""),{innerHTML:'<a class="flip" href="/around" style="text-decoration:none"><b>環車雷達圖</b><span>›</span></a>'}));
 }
 async function choose(key,value){
   const before=quick;quick={...quick,[key]:value};busy++;settings();let after=before;
@@ -752,7 +781,7 @@ function draw(now){
   {const a=cos(turned),b=sin(turned),x=gone===null?ox:-gone,y=gone===null?oy:0;common.world.value.set(a,-b,-(a*x-b*y),b,a,-(b*x+a*y),0,0,1)}
   common.brake.value=mix(common.brake.value,m.lamps[0]?1:0,k);
   marks.visible=roads.visible;paintwork.uniforms.seen.value.set(...(m.paint||[-1,0,-1,0]));ground.visible=false;if(!roads.visible)bed();
-  if(marks.visible){const a=cos(turned),b=sin(turned),{x:u,y:w}=common.shift.value;marks.matrix.set(a,b,0,a*u+b*w+ox, -b,a,0,-b*u+a*w+oy, 0,0,1,0, 0,0,0,1);marks.matrixWorldNeedsUpdate=true;street.matrix.copy(marks.matrix);street.matrixWorldNeedsUpdate=true}street.visible=marks.visible;
+  if(marks.visible){const a=cos(turned),b=sin(turned),{x:u,y:w}=common.shift.value;marks.matrix.set(a,b,0,a*u+b*w+ox, -b,a,0,-b*u+a*w+oy, 0,0,1,0, 0,0,0,1);marks.matrixWorldNeedsUpdate=true;street.matrix.copy(marks.matrix);street.matrixWorldNeedsUpdate=true}street.visible=marks.visible;stand(m,v,dt,k);
   // The way ahead, as the map has it
   if(m.path&&m.path[0].length>1&&roads.visible){
     pathNow=follow(pathNow,m.path,k);const end=(pathNow[0].length-1)*PACE,u=way.material.uniforms;ends=ends?mix(ends,end,k*.5):end;
@@ -792,7 +821,7 @@ function tags(){
 const out=new T.Vector3();let gone=0,turned=0;
 function paint(){
   const c=opt.night?NIGHT:DAY;document.documentElement.classList.toggle("night",opt.night);
-  red.uniforms.a.value=opt.night?.75:.28;common.glare.value=opt.night?0:1;shade.visible=!opt.night;glow.visible=pools.visible=opt.night&&posts.length>0;pole.uniforms.c.value.set(opt.night?0x2a2d31:0x8d969e);bulb.uniforms.tall.value=innerHeight*ratio;if(opt.night)common.sun.value.set(-.35,.45,.85).normalize();
+  red.uniforms.a.value=opt.night?.75:.28;common.glare.value=opt.night?0:1;shade.visible=!opt.night;glow.visible=pools.visible=opt.night&&posts.length>0;pole.uniforms.c.value.set(opt.night?0x2a2d31:0x8d969e);steel.uniforms.c.value.set(opt.night?0x6a737c:0xaab4bc);bulb.uniforms.tall.value=innerHeight*ratio;if(opt.night)common.sun.value.set(-.35,.45,.85).normalize();
   for(const n in mats)mats[n].color.set(c[n]);paintwork.uniforms.white.value.set(c.line);paintwork.uniforms.yellow.value.set(opt.night?0xe8b33a:0xf0b429);common.horizon.value.set(c.horizon);common.land.value.set(c.land);common.kerb.value.set(c.kerb);heaven.uniforms.high.value.set(c.sky);common.beam.value=c.beam;
   common.reach.value.set(...(opt.top?[80,150]:[45,105]));
   for(const{uniforms:u,userData:d}of skins){u.dim.value=opt.night?.86:1;u.paint.value.set(d.fixed?d.paint:c[d.paint]);u.haze.value.set(c.horizon);u.reach.value.set(55,150)}
