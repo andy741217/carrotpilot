@@ -205,6 +205,76 @@ class TestParkGuide(unittest.TestCase):
       self.assertEqual(guide.hand("慢慢倒車", "", 65.0, 60.0, False), ("慢慢倒車", "方向盤保持這樣"))
       self.assertEqual(guide.hand("停，踩煞車", "", 0.0, 300.0, False), ("停，踩煞車", ""))
 
+  def test_waits_for_the_speed(self):
+    for seconds, still, stage, lost in ((2.0, True, "kept", 0), (30.0, True, None, 0), (2.0, False, None, 1)):
+      here, guide = Spaces(), ParkGuide()
+      now = 100.0
+      def go(speed, heard=True):
+        nonlocal now
+        now += 0.05
+        if heard:
+          here.move(now, speed, 0.0)  # noqa: B023
+        return guide.update(now, here, "D", 0.0, speed, True)[0]  # noqa: B023
+      guide.press({"side": "keep"})
+      self.assertEqual(go(0.0, False)["say"], "等一下")  # just started
+      self.assertEqual(go(0.0)["say"], "方框記住了")
+      for _ in range(10):
+        go(0.5)
+      if still:
+        go(0.0)
+      said = {go(0.0 if still else 0.5, False)["say"] for _ in range(round(min(seconds, 9.0) / 0.05))}
+      self.assertIn("等一下", said)
+      if seconds > 9:
+        for _ in range(60):
+          last = go(0.0, False)
+        self.assertEqual(last["hint"], "收不到車速")
+        continue
+      last = go(0.0 if still else 0.5)
+      self.assertEqual((here.lost, last["stage"] if stage else None), (lost, stage))
+      if not stage:
+        self.assertIn("漏了車速", last["hint"])
+
+
+  def test_waits_for_the_speed_on_the_way(self):
+    drive = Drive()
+    while drive.guide.stage != "back" or drive.speed < 0.3:
+      drive.step()
+    for _ in range(20):
+      drive.now += 0.05
+      drive.guide.heard = drive.now
+      shown, order = drive.guide.update(drive.now, drive.here, "R", drive.wheel, drive.speed, True)
+    self.assertEqual(shown["say"], "停，踩煞車")
+    self.assertTrue(order["steer"])
+    for _ in range(60):
+      drive.now += 0.05
+      drive.guide.heard = drive.now
+      shown, order = drive.guide.update(drive.now, drive.here, "R", drive.wheel, drive.speed, True)
+    self.assertEqual((shown["stage"], shown["hint"]), ("end", "收不到車速"))
+
+
+  def test_waits_until_the_steering_holds(self):
+    with tempfile.TemporaryDirectory() as root, mock.patch.object(ParkGuide, "STATE", os.path.join(root, "state")):
+      for side in ("left", "right"):
+        drive = Drive(side=side)
+        drive.state_file, drive.bad = ParkGuide.STATE, 125.0
+        shown = drive.run()
+        self.assertEqual(shown["stage"], "done", drive.says)
+        self.assertEqual(drive.rolled, 0)  # it waits with the brake
+        self.assertIn("踩住煞車", drive.says)
+        self.assertLess(abs(drive.off()[0]), 0.2)
+
+  def test_the_log_says_why_it_stopped(self):
+    drive, lines = Drive(), []
+    drive.guide.log = lines.append
+    while drive.guide.stage != "back" or drive.speed < 0.3:
+      drive.step()
+    self.assertLess(len(lines), 12)  # only what is new
+    for _ in range(80):
+      drive.now += 0.05
+      drive.here.move(drive.now, 0.0, drive.wheel)
+      drive.guide.update(drive.now, drive.here, "R", drive.wheel, 0.0, True)  # the phone went dark
+    self.assertIn("end 踩煞車 / 手機沒有回應 (R", lines[-1])
+
   def test_holds_the_wheel_while_the_gear_changes(self):
     drive = Drive()
     shown = drive.run()
