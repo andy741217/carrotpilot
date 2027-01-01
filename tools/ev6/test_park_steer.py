@@ -1,7 +1,11 @@
 """The steering test: what it sends, and everything that ends it"""
+import json
 import math
+import os
+import tempfile
 import unittest
 from types import SimpleNamespace as Obj
+from unittest import mock
 
 from opendbc.car import structs
 from openpilot.selfdrive.car import park_steer as module
@@ -112,16 +116,51 @@ class TestParkSteer(unittest.TestCase):
     car.angle = 5.0  # the driver brought it back, the guide goes on
     self.park(car, 200.0, 300, session=8)
     self.assertGreater(len(car.sent), count + 200)
+
+  def test_turns_only_once_it_holds(self):
+    """As on 2027-01-01: for some 20 s it lets go again and again, later it holds for 40 s"""
     car = Car(angle=3.0)
-    car.lets_go = [101.0 + 0.45 * i for i in range(20)]
-    self.park(car, 5.0, 1200)
-    self.assertTrue(car.test.result["loose"])  # too often
+    car.lets_go = [100.5 + 0.4 * i for i in range(40)]
+    self.park(car, 300.0, 1600)
+    self.assertIsNone(car.test.result)
+    self.assertLess(max(abs(a - 3.0) for _, a in car.sent), 0.2)
+    self.assertFalse(car.test.steady)
+    self.park(car, 300.0, 1000)
+    self.assertTrue(car.test.steady)
+    self.assertAlmostEqual(car.angle, 300.0, delta=2.0)
     car = Car(angle=3.0)
-    self.park(car, 5.0, 100)
     car.answers = False
-    car.lets_go = [car.now + 0.5]
-    self.park(car, 5.0, 400)
-    self.assertEqual(car.test.result["why"], "方向機沒有答應")
+    self.park(car, 5.0, 2200)
+    self.assertIn("不肯握住", car.test.result["why"])
+    self.assertTrue(car.test.result["loose"])  # then the driver turns it
+
+  def test_waits_until_the_driver_has_stopped_turning(self):
+    car = Car(angle=-60.0)
+    for _ in range(60):  # 100 degrees a second through straight
+      car.angle += 1.0
+      if abs(car.angle) < 14:
+        self.park(car, 0.0, 1)
+      else:
+        car.step()
+    self.assertEqual([s for s, _ in car.sent if s == 5], [])
+    car = Car(angle=5.0)
+    self.park(car, 0.0, 400)
+    self.assertTrue(car.test.steady)
+
+  def test_says_whether_it_holds(self):
+    with tempfile.TemporaryDirectory() as root, mock.patch.object(module, "STATE_FILE", os.path.join(root, "state")), \
+         mock.patch.object(module, "RESULT_FILE", os.path.join(root, "result")), mock.patch.object(module, "ASK_FILE", os.path.join(root, "ask")):
+      car = Car()
+      def told():
+        car.test.files()
+        with open(module.STATE_FILE) as f:
+          return json.load(f)
+      self.park(car, 300.0, 100)
+      self.assertEqual(told(), {"session": 7, "steady": False})
+      self.park(car, 300.0, 200)
+      self.assertEqual(told(), {"session": 7, "steady": True})
+      car.step(100)
+      self.assertEqual(told(), {"session": 7, "steady": False})
 
   def test_never_takes_hold_of_a_turned_wheel(self):
     for angle in (380.0, 20.0, -16.0, -193.0):
@@ -169,7 +208,7 @@ class TestParkSteer(unittest.TestCase):
     way = []
     for torque in (0, 300, -340):
       car = Car(angle=0.0)
-      self.park(car, 300.0, 50)
+      self.park(car, 300.0, 210)
       car.torque = torque
       self.park(car, 300.0, 100)
       way.append(car.angle)
@@ -268,7 +307,7 @@ class TestParkSteer(unittest.TestCase):
                          "hands": lambda c: setattr(c, "torque", -400), "stock": lambda c: setattr(c, "stock", 4),
                          "fault": lambda c: setattr(c, "fault", True), "held": lambda c: setattr(c, "follows", False)}.items():
       car = Car()
-      self.park(car, 300.0, 100)
+      self.park(car, 300.0, 250)
       change(car)
       self.park(car, 300.0, 200)
       self.assertEqual(car.test.result["mode"], "park", name)

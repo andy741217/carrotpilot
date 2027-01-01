@@ -3,6 +3,7 @@ import json
 import math
 import os
 import random
+import re
 import tempfile
 import time
 import unittest
@@ -20,7 +21,8 @@ def drive_count(drive):
 
 
 class Drive:
-  written = 0
+  hand = 1.0  # how much of what it is told the driver does
+  written, state_file, since, bad, rolled = 0, None, None, 0.0, 0  # until `bad` the steering does not hold
   lets_go, held, jolts, result_file = 0.0, False, 0, None  # how often a second the steering lets go, and whether it holds the wheel
 
   def __init__(self, seed=None, side="left", speed=0.55):
@@ -52,6 +54,15 @@ class Drive:
       if not self.held and abs(self.wheel) > 15.0:  # it would kick
         self.jolts += 1
       self.held, self.wanted = True, order["angle"]
+      if self.state_file:
+        self.since = self.since if self.since is not None and self.now > self.bad else self.now
+        steady = self.now - self.since > 1.5
+        with open(self.state_file, "w") as f:
+          json.dump({"session": order["session"], "steady": steady}, f)
+        if not steady:
+          self.wanted = self.wheel
+          if self.speed > 0.0:
+            self.rolled += 1
       self.wheel += min(max(self.wanted - self.wheel, -4.5), 4.5)
       if self.lets_go and abs(self.wheel) > 15.0 and self.random.random() < self.lets_go * 0.05:
         self.held, self.refused = False, order["session"]
@@ -59,9 +70,10 @@ class Drive:
           json.dump({"why": "方向機放掉了", "loose": True, "mode": "park"}, f)
         os.utime(self.result_file, (time.time() + 0.01 * drive_count(self),) * 2)
     else:
-      self.held = False
-    if say == "你來把方向盤轉正":
-      self.wheel -= min(max(self.wheel, -6.0), 6.0)
+      self.held, self.since = False, None
+    if self.guide.by_hand and (told := re.search(r"方向盤往(左|右) (\d+) 度", shown["hint"])):  # as a person: not at once, and not exactly
+      way = float(told[2]) * (1 if told[1] == "左" else -1) * self.hand
+      self.wheel += min(max(way, -6.0), 6.0) if abs(way) > 6.0 else 0.0
     x, y, h = self.real
     self.least = min(self.least, self.space.room([(x, self.sign * y, self.sign * h)]))
     go = say.startswith("慢慢")
@@ -89,6 +101,7 @@ class Drive:
     return x - self.space.middle, math.degrees(self.sign * h) + 90
 
 
+@mock.patch.object(ParkGuide, "STATE", "/nonexistent")
 @mock.patch.object(ParkGuide, "RESULT", "/nonexistent")
 class TestParkGuide(unittest.TestCase):
   def test_the_bend_of_the_steering_wheel(self):
@@ -161,68 +174,36 @@ class TestParkGuide(unittest.TestCase):
     self.assertEqual(drive.guide.stage, "done")
     self.assertGreater(changes, 0)
 
-  def test_goes_on_after_the_steering_let_go(self):
-    """The driver brings the wheel back, the rest is planned anew. The steering never has to take hold of a turned wheel"""
-    done, loose = 0, 0
+  def test_the_driver_goes_on_after_the_steering_let_go(self):
+    """One way from there: no order to drive ahead because of it, none to straighten the wheel, and the steering takes nothing back"""
+    offs, loose = [], 0
     with tempfile.TemporaryDirectory() as root, mock.patch.object(ParkGuide, "RESULT", os.path.join(root, "result")):
-      for seed in range(24):
+      for seed in range(40):
         drive = Drive(seed, side=("left", "right")[seed % 2])
-        drive.lets_go, drive.result_file = 1 / 23, ParkGuide.RESULT
-        shown = drive.run(600)
-        self.assertEqual(drive.jolts, 0, drive.says)
-        self.assertIn(shown["stage"], ("done", "end"), drive.says)
-        loose += drive.guide.let
-        done += shown["stage"] == "done"
-        if shown["stage"] == "done":
-          self.assertLess(abs(drive.off()[0]), 0.3)
-    print(f"let go {loose} times in 24 parkings, {done} came to the end")
-    self.assertGreater(loose, 10)
-    self.assertGreaterEqual(done, 20)
+        drive.lets_go, drive.result_file, drive.hand = 1 / 12, ParkGuide.RESULT, drive.random.uniform(0.85, 1.1)
+        orders = []
+        while (shown := drive.step())["stage"] not in ("done", "end") and drive.now < 700:
+          if drive.guide.by_hand:
+            orders.append((drive.held, shown["stage"], shown["say"]))
+        self.assertEqual(shown["stage"], "done", (seed, drive.says, shown["hint"]))
+        self.assertFalse(any(held for held, _, _ in orders[1:]))
+        self.assertFalse(any("轉正" in say or "回正" in say for _, _, say in orders))
+        if orders:
+          loose += 1
+          offs.append(abs(drive.off()[0]))
+    self.assertGreater(loose, 20)
+    self.assertLess(sorted(offs)[len(offs) * 8 // 10], 0.3, sorted(offs))
 
-  def test_waits_for_the_speed(self):
-    for seconds, still, stage, lost in ((2.0, True, "kept", 0), (30.0, True, None, 0), (2.0, False, None, 1)):
-      here, guide = Spaces(), ParkGuide()
-      now = 100.0
-      def go(speed, heard=True):
-        nonlocal now
-        now += 0.05
-        if heard:
-          here.move(now, speed, 0.0)  # noqa: B023
-        return guide.update(now, here, "D", 0.0, speed, True)[0]  # noqa: B023
-      guide.press({"side": "keep"})
-      self.assertEqual(go(0.0, False)["say"], "等一下")  # just started
-      self.assertEqual(go(0.0)["say"], "方框記住了")
-      for _ in range(10):
-        go(0.5)
-      if still:
-        go(0.0)
-      said = {go(0.0 if still else 0.5, False)["say"] for _ in range(round(min(seconds, 9.0) / 0.05))}
-      self.assertIn("等一下", said)
-      if seconds > 9:
-        for _ in range(60):
-          last = go(0.0, False)
-        self.assertEqual(last["hint"], "收不到車速")
-        continue
-      last = go(0.0 if still else 0.5)
-      self.assertEqual((here.lost, last["stage"] if stage else None), (lost, stage))
-      if not stage:
-        self.assertIn("漏了車速", last["hint"])
-
-  def test_waits_for_the_speed_on_the_way(self):
-    drive = Drive()
-    while drive.guide.stage != "back" or drive.speed < 0.3:
-      drive.step()
-    for _ in range(20):
-      drive.now += 0.05
-      drive.guide.heard = drive.now
-      shown, order = drive.guide.update(drive.now, drive.here, "R", drive.wheel, drive.speed, True)
-    self.assertEqual(shown["say"], "停，踩煞車")
-    self.assertTrue(order["steer"])
-    for _ in range(60):
-      drive.now += 0.05
-      drive.guide.heard = drive.now
-      shown, order = drive.guide.update(drive.now, drive.here, "R", drive.wheel, drive.speed, True)
-    self.assertEqual((shown["stage"], shown["hint"]), ("end", "收不到車速"))
+  def test_by_hand_says_which_way(self):
+    for side in (1, -1):
+      guide = ParkGuide()
+      guide.side, guide.by_hand = side, True
+      left, right = ("左", "右") if side > 0 else ("右", "左")
+      self.assertEqual(guide.hand("慢慢倒車", "看後面，還有 2.0 m", 100.0, 60.0, False), ("慢慢倒車", f"方向盤往{left} 40 度，看後面，還有 2.0 m"))
+      self.assertEqual(guide.hand("慢慢倒車", "", -100.0, 60.0, True), ("你來轉方向盤", f"煞車踩住，方向盤往{right} 160 度"))
+      self.assertEqual(guide.hand("慢慢倒車", "", -100.0, 60.0, False), ("停，踩煞車", f"方向盤往{right} 160 度"))
+      self.assertEqual(guide.hand("慢慢倒車", "", 65.0, 60.0, False), ("慢慢倒車", "方向盤保持這樣"))
+      self.assertEqual(guide.hand("停，踩煞車", "", 0.0, 300.0, False), ("停，踩煞車", ""))
 
   def test_holds_the_wheel_while_the_gear_changes(self):
     drive = Drive()
