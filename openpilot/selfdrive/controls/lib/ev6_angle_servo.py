@@ -98,49 +98,6 @@ def city_follow(delay_frames, speed):
   return min(delay_frames, max(CITY_LEAST, delay_frames - round(interp(speed, CITY_SPEEDS, [1.0, 0.0]) * CITY_SOONER)))
 
 
-# Out of a turn in town the model's steering request can come back to the middle before the path that the same model plans does: in one right turn
-# 30 to 40 degrees less than its path needs, with 35 degrees of the turn still to go, which both the path and the drive agreed on. Then the request
-# goes part of the way to the path. It follows the path back to the middle, so it never holds the wheel, and it never steers the other way
-EXIT_SPEEDS = [2.5, 3.5, 9.5, 11.0]   # m/s: fades in, fades out before 40 km/h
-EXIT_BEND = 60.0                      # degrees that the path needs. Less is no turn
-EXIT_SHARE, EXIT_MOST = 0.7, 30.0     # of the difference, and degrees at most
-EXIT_BACK = 8.0                       # degrees that the request is below its largest in this turn: it is on the way back
-EXIT_ON, EXIT_OFF = 100.0, 200.0      # degrees/s
-EXIT_SMOOTH = 0.1                     # s
-
-
-class TurnExit:
-  """Everything in degrees at the wheel, to either side. Runs with each new model output, 20 times a second."""
-  def __init__(self, dt=0.05):
-    self.dt = dt
-    self.reset()
-
-  def reset(self):
-    self.path, self.largest, self.extra = None, 0.0, 0.0
-
-  def update(self, request, path, speed, active) -> float:
-    """request: what the model asks. path: what its planned path needs. active: the driver does not steer out of the turn. Returns what to add"""
-    if not (math.isfinite(request) and math.isfinite(path)):
-      self.reset()
-      return 0.0
-    self.path = path if self.path is None else self.path + (path - self.path) * self.dt / (self.dt + EXIT_SMOOTH)
-    side = math.copysign(1.0, self.path)
-    asked = side * request
-    # the smoothed and the newest path both have to ask for it, so that smoothing never keeps the wheel in the turn
-    needed = min(side * self.path, side * path)
-    if request * self.largest <= 0.0 or needed < EXIT_BEND / 2:
-      self.largest = request
-    elif abs(request) > abs(self.largest):
-      self.largest = request
-    goal = 0.0
-    if active and needed > EXIT_BEND and 0.0 < asked < abs(self.largest) - EXIT_BACK:
-      fade = interp(speed, EXIT_SPEEDS, [0.0, 1.0, 1.0, 0.0])
-      goal = side * fade * clip(EXIT_SHARE * (needed - asked), 0.0, EXIT_MOST)
-    step = (EXIT_ON if abs(goal) > abs(self.extra) else EXIT_OFF) * self.dt
-    self.extra += clip(goal - self.extra, -step, step)
-    return self.extra
-
-
 def blend_speeds(mode):
   return BLEND_SPEEDS_85 if mode == TO_85 else BLEND_SPEEDS
 
