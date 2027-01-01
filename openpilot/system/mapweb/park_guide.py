@@ -171,6 +171,7 @@ class ParkGuide:
   RESULT = "/dev/shm/ev6_steer_result"  # car/park_steer.py says there why it let go
   BACK_OF_US, FACE, WIDTH = 1.15, 4.0, 2.7  # m: the driver sits level with the middle of the next space then
   TURNED = 8.0  # deg, near enough to roll
+  STRAIGHT = 90.0  # deg: from farther than this the standing tyre sticks, and the steering let go
   MOVES = 3
   FAR = 60.0  # m: what the wheels and the yaw sensor tell drifts, then the kept place is not good enough any more
 
@@ -236,7 +237,7 @@ class ParkGuide:
     c, s = math.cos(self.origin[2]), math.sin(self.origin[2])
     self.space = Space(dx * c + dy * s, self.side * (dy * c - dx * s) - FRONT, self.WIDTH)
 
-  def wait(self, here, gear, standing):
+  def wait(self, here, gear, standing, wheel_now):
     """Shows where the kept space is, while the driver drives out"""
     self.stage = "kept"
     far = here.way - self.kept[3]
@@ -253,8 +254,10 @@ class ParkGuide:
         self.ready = straight_back(pose, self.space) is not None or plan(pose, self.space) is not None
         self.better = None if self.ready else next((d for d in (1, -1, 2, -2, 3, -3, 4, 5, 6)
                                                     if straight_back(move(pose, 0.0, d), self.space, 1.0) is not None), None)
-    self.ready = self.ready and now_ready
-    if self.ready:
+    self.ready = self.ready and now_ready and abs(wheel_now) < self.STRAIGHT
+    if now_ready and abs(wheel_now) >= self.STRAIGHT:
+      say, hint = "方向盤先回正", "讓車子慢慢滾一點再轉，比較輕"
+    elif self.ready:
       say, hint = "可以了，踩住煞車", "按「倒回方框」"
     elif far < 3.0:
       say, hint = "方框記住了", "直直往前開出去約 3 m，再轉進走道"
@@ -316,7 +319,7 @@ class ParkGuide:
     if self.stage is None:
       return None, None
     if self.stage == "kept":
-      return self.wait(here, gear, standing)
+      return self.wait(here, gear, standing, wheel_now)
     running = self.stage not in ("end", "done")
     if running:
       why = None if now - self.heard < self.HEARD else "手機沒有回應"

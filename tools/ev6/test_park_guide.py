@@ -128,6 +128,19 @@ class TestParkGuide(unittest.TestCase):
       if drive.step()["stage"] == "done":
         break
 
+  def test_the_wheel_has_to_be_straight_first(self):
+    guide = ParkGuide()
+    guide.kept, guide.stage = (0.0, 0.0, 0.0, 0.0), "kept"
+    for angle, straight in ((334.0, False), (-120.0, False), (60.0, True)):
+      guide.ready, guide.checked, guide.now = True, math.inf, 100.0
+      here = type("Here", (), {"x": 4.0, "y": 0.0, "heading": 0.0, "way": 4.0, "t": 100.0})()
+      guide.face_it, guide.pose = lambda here: None, lambda here: (4.0, 0.0, 0.0)
+      guide.space = type("S", (), {"face": 5.0})()
+      guide.show = lambda say, hint, pose: {"say": say}
+      shown, _ = guide.wait(here, "D", True, angle)
+      self.assertEqual(guide.ready, straight)
+      self.assertEqual(shown["say"] == "方向盤先回正", not straight)
+
   def drive_out(self, drive, side, full=400.0, straight=3.5):
     """Out of the space and along the lane, as a driver does without us. Then to where the phone says"""
     drive.guide.asked = None

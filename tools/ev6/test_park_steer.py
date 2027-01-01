@@ -206,7 +206,7 @@ class TestParkSteer(unittest.TestCase):
   def test_follows_the_phone(self):
     car = Car(angle=380.0)  # a parking goes on with the wheel far turned
     car.CS.brakePressed, car.CS.leftBlinker = False, True
-    self.park(car, -430.0, 1200)
+    self.park(car, -430.0, 2100)  # slowly, the tyre stands
     self.assertIsNone(car.test.result)
     self.assertAlmostEqual(car.angle, -430.0, delta=2.0)
     car.CS.vEgo, car.CS.standstill = 0.6, False
@@ -227,6 +227,25 @@ class TestParkSteer(unittest.TestCase):
     count = len(car.sent)
     car.step(100)
     self.assertEqual(len(car.sent), count)
+
+  def test_the_log_has_the_torque(self):
+    car = Car()
+    self.park(car, 300.0, 200)
+    car.torque = 900
+    self.park(car, 300.0, 5)
+    car.torque = 0
+    self.park(car, 300.0, 50)
+    self.assertEqual([p[1] for p in car.test.seen["pulses"]], [900])
+    self.assertAlmostEqual(car.test.seen["pulses"][0][0], 50, delta=15)
+
+  def test_slower_on_a_standing_tyre(self):
+    far = []
+    for speed in (0.0, 0.6):
+      car = Car()
+      car.CS.vEgo, car.CS.standstill = speed, speed == 0.0
+      self.park(car, 400.0, 400)
+      far.append(car.angle)
+    self.assertLess(far[0], 0.65 * far[1])
 
   def test_what_ends_a_parking(self):
     for name, change in {"engaged": lambda c: setattr(c.CC, "enabled", True), "fast": lambda c: setattr(c.CS, "vEgo", 1.5),

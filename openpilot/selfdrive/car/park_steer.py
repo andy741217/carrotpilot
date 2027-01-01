@@ -20,6 +20,7 @@ import json
 import math
 import os
 import time
+from collections import deque
 
 from opendbc.car import structs
 from opendbc.car.can_definitions import CanData
@@ -34,10 +35,12 @@ MAX_START = 300.0  # deg
 HANDS, HANDS_TIME = 350, 0.2  # of the torque at the wheel, s. In two parkings of the car's own it was above for 0.3 s at most, with hands at the wheel
 LEAD = 25.0  # deg that the angle we ask for may be ahead of the wheel. It follows about 0.1 s late, and the panda stops it at 40
 RAMP = 250.0  # deg/s^2
+STANDING_RATE = 45.0  # deg/s on a standing tyre, which sticks and then breaks loose: torques of 2001 on 2027-01-01, nobody at the wheel
 EASE, HARD, SLOWEST = 250, 450, 0.25  # torque at the wheel: from the first on it goes slower, at the second only this share is left
 NEAR, STUCK, STUCK_TIME = 8.0, 2.0, 1.2  # deg, deg, s: farther behind than the first, the wheel has to get on by the second in this time
 PAUSE, REST, AGAIN, AGAIN_TIME = 0.2, 10.0, 3, 8.0  # s without a frame and deg/s of the wheel before asking again. How often it may let go in how many s
 PANDA_OFF, PANDA_TORQUE = 38.0, 580  # close to what the panda stops (hyundai_spas.h), to say why
+TRACE, TRACE_STEP, PULSES = 20, 0.02, 8  # what went before the first time that it let go, for the log: how many, s. And how many peaks of the torque
 FRESH = 0.1
 MAX_SPEED = 5.0 / 3.6
 ROLL, ROLL_TIME = 4.0, 60.0  # m, s
@@ -65,6 +68,7 @@ class ParkSteer:
     self.result = None  # for the same thread
     self.wheel, self.answer, self.fault, self.torque, self.state = (0.0, -math.inf), (0, -math.inf), False, 0, (None, -math.inf)
     self.sent, self.drops = -math.inf, []
+    self.trace, self.traced, self.pulse, self.rolls = deque(maxlen=TRACE), -math.inf, None, False
     self.speed, self.pace, self.got_on, self.worst = 0.0, 0.0, (0.0, 0.0), (0.0, 0)  # deg/s of the wheel, of what we ask for
     self.phase, self.mode, self.since, self.last, self.hands = None, "small", 0.0, 0.0, None
     self.began = None
@@ -89,10 +93,32 @@ class ParkSteer:
           self.answer = data[5] >> 1 & 3, now
           self.fault = bool(data[6] & 0x40 or data[18] & 0x20)
           self.torque = (int.from_bytes(data[10:12], "little") & 0x1FFF) - 4095
+          self.note(now)
         elif address == SPAS1 and len(data) == 24:
           self.state = data[11] >> 2 & 7, now
 
+  def note(self, now):
+    """The torque at the wheel for the log: each time above what the panda allows [ms, peak], and the last 0.4 s before it let go first"""
+    if self.phase is None:
+      self.pulse = None
+      self.trace.clear()
+      return
+    if abs(self.torque) > PANDA_TORQUE:
+      since, peak = self.pulse or (now, 0)
+      self.pulse = since, max(peak, self.torque, key=abs)
+    elif self.pulse is not None:
+      self.add_pulse(now)
+    if now - self.traced >= TRACE_STEP - 0.002 and not self.drops:
+      self.traced = now
+      self.trace.append((round(self.wheel[0]), round(self.wanted), self.torque))
+
+  def add_pulse(self, now):
+    if self.pulse is not None and len(self.seen.get("pulses", ())) < PULSES:
+      self.seen.setdefault("pulses", []).append((round((now - self.pulse[0]) * 1000), self.pulse[1]))
+    self.pulse = None
+
   def end(self, why, now):
+    self.add_pulse(now)
     self.result = {"why": why, "phase": self.phase, "time": round(now - (self.began or self.since), 2)} | self.seen
     self.log(f"steer test: {self.result}")
     if self.mode == "park":
@@ -137,6 +163,7 @@ class ParkSteer:
       self.drops = []
     why = self.trouble(CS, CC, signalling, now) or ("" if self.phase != "ask" or self.mode == "park" or abs(angle) < MAX_START else "方向盤先回正一點")
     self.way += CS.vEgo * dt
+    self.rolls = CS.vEgo > 0.05
     self.seen |= {"most_left": max(self.seen["most_left"], angle), "most_right": min(self.seen["most_right"], angle), "fault": self.fault,
                   "way": round(self.way, 1), "fastest": max(self.seen["fastest"], round(CS.vEgo * 3.6, 1))}
     if why:
@@ -157,6 +184,8 @@ class ParkSteer:
       else:
         return [frame(ASK, angle)]
     if self.answer[0] != 2:
+      if not self.seen["drops"]:
+        self.seen["before"] = list(self.trace)
       self.drops = [t for t in self.drops if now - t < AGAIN_TIME] + [now]
       self.seen["drops"] += 1
       if len(self.drops) >= AGAIN:
@@ -173,6 +202,8 @@ class ParkSteer:
 
   def turn(self, angle, dt, now):
     rate, steps, relative = MODES[self.mode] if self.mode != "park" else (PARK_RATE, [(self.order[1], math.inf)], False)
+    if self.mode == "park" and not self.rolls:
+      rate = STANDING_RATE
     target, stay = steps[self.step]
     target += self.start if relative else 0.0
     # not faster than it can stop at the target, and slower while the steering works hard or somebody holds the wheel a little
