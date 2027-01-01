@@ -19,7 +19,7 @@ class Car:
       module.supported = original
     self.angle, self.answers, self.follows, self.now = angle, answers, follows, 100.0
     self.asking, self.answer, self.torque, self.stock, self.fault, self.sent = 0, 1, 0, 3, False, []
-    self.CS = Obj(canValid=True, standstill=True, vEgo=0.0, brakePressed=True, gasPressed=False, gearShifter=Gear.park, leftBlinker=False, rightBlinker=False)
+    self.CS = Obj(canValid=True, standstill=True, vEgo=0.0, brakePressed=True, gasPressed=False, gearShifter=Gear.drive, leftBlinker=False, rightBlinker=False)
     self.CC, self.signalling = Obj(enabled=False, latActive=False), False
 
   def step(self, frames=1):
@@ -39,64 +39,98 @@ class Car:
         state, angle = data[11] >> 2, int.from_bytes(data[12:14], "little", signed=True) / 10
         self.sent.append((state, angle))
         if state == 5 and self.follows:
-          self.angle += max(-1.0, min(1.0, angle - self.angle))
+          self.angle += max(-4.0, min(4.0, 0.1 * (angle - self.angle)))  # late by 0.1 s
     return self.test.result
 
 
 class TestParkSteer(unittest.TestCase):
+  def start(self, mode="small", frames=0, **kwargs):
+    car = Car(**kwargs)
+    car.test.asked = mode
+    if frames:
+      car.step(frames)
+      self.assertIsNone(car.test.result)
+    return car
+
+  def check(self, car, rate):
+    states, angles = [s for s, _ in car.sent], [a for s, a in car.sent if s == 5]
+    self.assertEqual(states, sorted(states))  # first 4, then 5
+    self.assertGreaterEqual(states.count(4), 6)
+    self.assertLess(max(abs(a - b) for a, b in zip(angles, angles[2:], strict=False)), min(3.0, rate * 0.02 + 0.15))  # the panda's limit in 20 ms
+    count = len(car.sent)
+    car.step(100)
+    self.assertEqual(len(car.sent), count)
+
   def test_nothing_without_being_asked(self):
     car = Car()
     self.assertIsNone(car.step(200))
     self.assertEqual(car.sent, [])
 
-  def test_the_whole_test(self):
-    car = Car()
-    car.test.asked = True
+  def test_small(self):
+    car = self.start()
     result = car.step(700)
     self.assertEqual(result["why"], "完成")
-    self.assertAlmostEqual(result["most_left"], 25.0, delta=0.5)
-    self.assertAlmostEqual(result["most_right"], -15.0, delta=0.5)
-    self.assertAlmostEqual(car.angle, 5.0, delta=0.3)
-    states = [s for s, _ in car.sent]
-    self.assertEqual(states, sorted(states))  # first 4, then 5
-    self.assertGreaterEqual(states.count(4), 6)
-    angles = [a for s, a in car.sent]
-    self.assertLess(max(abs(a - b) for a, b in zip(angles, angles[1:], strict=False)), 0.45)  # in 10 ms, the panda takes 1 in 20 ms
-    count = len(car.sent)
-    car.step(100)
-    self.assertEqual(len(car.sent), count)
+    self.assertAlmostEqual(result["most_left"], 25.0, delta=1.0)
+    self.assertAlmostEqual(result["most_right"], -15.0, delta=1.0)
+    self.assertAlmostEqual(car.angle, 5.0, delta=0.5)
+    self.check(car, 20.0)
+
+  def test_full(self):
+    car = self.start("full")
+    result = car.step(2000)
+    self.assertEqual(result["why"], "完成")
+    self.assertAlmostEqual(result["most_left"], 420.0, delta=2.0)
+    self.assertAlmostEqual(result["most_right"], -420.0, delta=2.0)
+    self.assertAlmostEqual(car.angle, 0.0, delta=2.0)
+    self.assertLess(result["off"], 20.0)
+    self.check(car, 120.0)
+
+  def test_roll(self):
+    car = self.start("roll", 500)
+    self.assertAlmostEqual(car.angle, 200.0, delta=1.0)
+    car.CS.brakePressed, car.CS.standstill, car.CS.vEgo = False, False, 1.0
+    result = car.step(900)
+    self.assertEqual(result["why"], "完成")
+    self.assertAlmostEqual(car.angle, 0.0, delta=2.0)
+    self.assertGreaterEqual(result["way"], 4.0)
+    self.check(car, 90.0)
+    car = self.start("roll", 500)
+    car.CS.vEgo = 1.5
+    self.assertIn("太快", car.step(2)["why"])
+    car = self.start("roll", 500)
+    self.assertIn("沒有走", car.step(7000)["why"])
+    for standing, brake in ((False, True), (True, False)):  # it starts standing
+      car = self.start("roll")
+      car.CS.standstill, car.CS.brakePressed = standing, brake
+      self.assertNotEqual(car.step(5)["why"], "完成")
+      self.assertEqual(car.sent, [])
 
   def test_the_steering_does_not_want(self):
-    car = Car(answers=False)
-    car.test.asked = True
+    car = self.start(answers=False)
     self.assertEqual(car.step(200)["why"], "方向機沒有答應")
     self.assertEqual({s for s, _ in car.sent}, {4})
 
   def test_what_ends_it(self):
-    cases = {"brake": lambda c: setattr(c.CS, "brakePressed", False), "moves": lambda c: setattr(c.CS, "standstill", False),
-             "gas": lambda c: setattr(c.CS, "gasPressed", True), "engaged": lambda c: setattr(c.CC, "latActive", True),
-             "gear": lambda c: setattr(c.CS, "gearShifter", Gear.reverse), "blinker": lambda c: setattr(c.CS, "leftBlinker", True),
-             "can": lambda c: setattr(c.CS, "canValid", False), "stock": lambda c: setattr(c, "stock", 4), "fault": lambda c: setattr(c, "fault", True),
-             "hands": lambda c: setattr(c, "torque", -400), "held": lambda c: setattr(c, "follows", False), "signal": lambda c: setattr(c, "signalling", True)}
-    for name, change in cases.items():
-      for before in (0, 60):
-        car = Car()
-        if before:
-          car.test.asked = True
-          car.step(before)
-          self.assertIsNone(car.test.result)
-        change(car)
-        car.test.asked = not before
-        car.step(100)
-        self.assertNotIn(car.test.result["why"], ("完成", ""), name)
-        count = len(car.sent)
-        car.step(50)
-        self.assertEqual(len(car.sent), count, name)  # and it stays off
+    always = {"engaged": lambda c: setattr(c.CC, "latActive", True), "gear": lambda c: setattr(c.CS, "gearShifter", Gear.park),
+              "blinker": lambda c: setattr(c.CS, "leftBlinker", True), "can": lambda c: setattr(c.CS, "canValid", False),
+              "stock": lambda c: setattr(c, "stock", 4), "fault": lambda c: setattr(c, "fault", True), "hands": lambda c: setattr(c, "torque", -400),
+              "held": lambda c: setattr(c, "follows", False), "signal": lambda c: setattr(c, "signalling", True)}
+    standing = {"brake": lambda c: setattr(c.CS, "brakePressed", False), "moves": lambda c: setattr(c.CS, "standstill", False),
+                "gas": lambda c: setattr(c.CS, "gasPressed", True)}
+    for mode in module.MODES:
+      for name, change in (always | (standing if mode != "roll" else {})).items():
+        for before in (0, 60):
+          car = self.start(mode, before)
+          change(car)
+          car.step(400)
+          self.assertIsNotNone(car.test.result, (mode, name))
+          self.assertNotIn(car.test.result["why"], ("完成", ""), (mode, name))
+          count = len(car.sent)
+          car.step(50)
+          self.assertEqual(len(car.sent), count, name)  # and it stays off
 
   def test_not_with_the_wheel_far_turned(self):
-    car = Car(angle=320.0)
-    car.test.asked = True
-    self.assertEqual(car.step()["why"], "方向盤先回正一點")
+    self.assertEqual(self.start(angle=320.0).step()["why"], "方向盤先回正一點")
 
 
 if __name__ == "__main__":

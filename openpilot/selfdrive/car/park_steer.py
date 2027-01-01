@@ -1,8 +1,12 @@
-"""A test: does the steering of the EV6 take an angle that is not from the parking computer? While the car stands with the brake pressed the wheel turns
-20 degrees to one side, 20 to the other, and back. tools/ev6/steer_test.py asks for it and shows the result.
+"""The steering wheel of the EV6 by the messages of its parking computer: the driver does the pedals and the gear, this turns the wheel. So far as
+tests, asked for by tools/ev6/steer_test.py:
+  small  20 degrees to both sides, while the car stands
+  full   to both ends, while the car stands
+  roll   200 degrees to the left and hold, while the driver rolls 4 m at walking pace, then back to straight
 
 The parking computer sends 0x165 all the time. Ours goes out right behind each of its frames (panda/board/drivers/hyundai_spas.h, which also has the
 hard limits). Its own parking does the same dance: state 4, 60 ms later the steering answers with 2 in 0x0EA, state 5 with the angle, and state 3 ends it.
+On 2027-01-01 the steering followed this in D, 18 of 20 degrees at 20 a second. In P it let go after 0.24 s.
 """
 import json
 import math
@@ -17,12 +21,18 @@ from openpilot.selfdrive.car.nav_signal import BUS, SPAS1, STANDBY, supported
 ASK_FILE, RESULT_FILE = "/dev/shm/ev6_steer_test", "/dev/shm/ev6_steer_result"
 WHEEL, STEERING = 0x125, 0xEA
 ASK, STEER = 4, 5
-TURN, RATE = 20.0, 20.0  # deg, deg/s
 ASK_TIME, MIN_ASK = 0.6, 0.06  # s
 MAX_START = 300.0  # deg
-HANDS, HANDS_TIME = 300, 0.1  # of the torque at the wheel, s. It was below 200 in most of the car's own, much faster turning
-MAX_OFF = 8.0  # deg, the wheel does not follow
+HANDS, HANDS_TIME = 350, 0.2  # of the torque at the wheel, s. In two parkings of the car's own it was above for 0.3 s at most, with hands at the wheel
+LAG, LAG_TIME = 0.25, 0.3  # s: the wheel follows about 0.1 s late
 FRESH = 0.1
+MAX_SPEED = 5.0 / 3.6
+ROLL, ROLL_TIME = 4.0, 60.0  # m, s
+
+# mode: (deg/s, [(deg, s to stay there)], degrees are from the start)
+MODES = {"small": (20.0, [(20.0, 0.5), (-20.0, 0.5), (0.0, 0.3)], True),
+         "full": (120.0, [(420.0, 0.8), (-420.0, 0.8), (0.0, 0.5)], False),
+         "roll": (90.0, [(200.0, math.inf), (0.0, 0.5)], False)}
 
 
 def frame(state, angle) -> CanData:
@@ -34,24 +44,14 @@ def frame(state, angle) -> CanData:
   return CanData(SPAS1, bytes(data), BUS)
 
 
-def plan(t) -> float | None:
-  """Degrees from the start, None when it is over"""
-  for length, a, b in ((TURN / RATE, 0.0, TURN), (0.5, TURN, TURN), (2 * TURN / RATE, TURN, -TURN), (0.5, -TURN, -TURN), (TURN / RATE, -TURN, 0.0),
-                       (0.3, 0.0, 0.0)):
-    if t < length:
-      return a + (b - a) * t / length
-    t -= length
-  return None
-
-
 class ParkSteer:
   def __init__(self, CP, log=lambda text: None):
     self.supported, self.log = supported(CP), log
-    self.asked = False  # from the thread that reads the file
+    self.asked = None  # a mode, from the thread that reads the file
     self.result = None  # for the same thread
     self.wheel, self.answer, self.fault, self.torque, self.state = (0.0, -math.inf), (0, -math.inf), False, 0, (None, -math.inf)
-    self.phase, self.since, self.start, self.hands = None, 0.0, 0.0, None
-    self.seen = {}
+    self.phase, self.mode, self.since, self.last, self.hands, self.behind = None, "small", 0.0, 0.0, None, None
+    self.wanted, self.step, self.stay, self.start, self.way, self.seen = 0.0, 0, None, 0.0, 0.0, {}
 
   def observe(self, can_list, now):
     if not self.supported:
@@ -74,12 +74,16 @@ class ParkSteer:
     self.log(f"steer test: {self.result}")
     self.phase = None
 
+  def pedals(self, CS) -> str:
+    if self.mode == "roll" and self.phase != "ask":
+      return "太快了，要時速 5 以下" if CS.vEgo > MAX_SPEED else ""
+    return ("" if CS.standstill and CS.vEgo < 0.05 else "車子在動") or ("" if CS.brakePressed else "沒有踩煞車") or ("踩到油門" if CS.gasPressed else "")
+
   def trouble(self, CS, CC, signalling, now) -> str:
     gear = structs.CarState.GearShifter
     self.hands = None if abs(self.torque) < HANDS else self.hands if self.hands is not None else now
-    return ("" if CS.canValid else "CAN 訊號不正常") or ("" if CS.standstill and CS.vEgo < 0.05 else "車子在動") or \
-           ("" if CS.brakePressed else "沒有踩煞車") or ("踩到油門" if CS.gasPressed else "") or \
-           ("OP 還開著" if CC.enabled or CC.latActive else "") or ("" if CS.gearShifter in (gear.drive, gear.park) else "只能在 P 或 D") or \
+    return ("" if CS.canValid else "CAN 訊號不正常") or self.pedals(CS) or \
+           ("OP 還開著" if CC.enabled or CC.latActive else "") or ("" if CS.gearShifter in (gear.drive, gear.reverse) else "只能在 D 或 R，P 檔方向機不給轉") or \
            ("方向燈開著" if signalling or CS.leftBlinker or CS.rightBlinker else "") or \
            ("" if now - min(self.wheel[1], self.answer[1], self.state[1]) < FRESH else "收不到方向盤或停車電腦的訊號") or \
            ("" if self.state[0] == STANDBY else "原廠自動停車在用") or ("方向機報故障" if self.fault else "") or \
@@ -88,41 +92,54 @@ class ParkSteer:
   def update(self, CS, CC, signalling, now) -> list[CanData]:
     if not self.supported:
       return []
-    asked, self.asked = self.asked, False
-    if self.phase is None and not asked:
+    asked, self.asked = self.asked, None
+    if self.phase is None and asked is None:
       return []
-    why = self.trouble(CS, CC, signalling, now)
+    dt, self.last = min(max(now - self.last, 0.0), 0.02), now
     angle = self.wheel[0]
     if self.phase is None:
-      self.phase, self.since, self.start, self.seen = "ask", now, angle, {"start": angle, "most_left": angle, "most_right": angle, "answer": self.answer[0]}
-      why = why or ("" if abs(angle) < MAX_START else "方向盤先回正一點")
-    self.seen |= {"most_left": max(self.seen["most_left"], angle), "most_right": min(self.seen["most_right"], angle),
-                  "answer": max(self.seen["answer"], self.answer[0]), "fault": self.fault}
+      self.phase, self.mode, self.since, self.start, self.way, self.behind, self.hands = "ask", asked, now, angle, 0.0, None, None
+      self.seen = {"mode": asked, "start": angle, "most_left": angle, "most_right": angle, "way": 0.0, "fastest": 0.0, "off": 0.0}
+    why = self.trouble(CS, CC, signalling, now) or ("" if self.phase != "ask" or abs(angle) < MAX_START else "方向盤先回正一點")
+    self.way += CS.vEgo * dt
+    self.seen |= {"most_left": max(self.seen["most_left"], angle), "most_right": min(self.seen["most_right"], angle), "fault": self.fault,
+                  "way": round(self.way, 1), "fastest": max(self.seen["fastest"], round(CS.vEgo * 3.6, 1))}
     if why:
       self.end(why, now)
       return []
-    t = now - self.since
     if self.phase == "ask":
-      if self.answer[0] == 2 and t >= MIN_ASK:
-        self.phase, self.since, self.start, t = "steer", now, angle, 0.0
+      if self.answer[0] == 2 and now - self.since >= MIN_ASK:
+        self.phase, self.since, self.wanted, self.step, self.stay = "steer", now, angle, 0, None
         self.seen["answered"] = True
-      elif t > ASK_TIME:
+      elif now - self.since > ASK_TIME:
         self.end("方向機沒有答應", now)
         return []
       else:
         return [frame(ASK, self.start)]
-    turn = plan(t)
-    if turn is None:
-      self.end("完成", now)
-      return []
     if self.answer[0] != 2:
       self.end("方向機中途放掉", now)
       return []
-    wanted = self.start + turn
-    if abs(wanted - angle) > MAX_OFF:
+    return self.turn(angle, dt, now)
+
+  def turn(self, angle, dt, now):
+    rate, steps, relative = MODES[self.mode]
+    target, stay = steps[self.step]
+    target += self.start if relative else 0.0
+    self.wanted += min(max(target - self.wanted, -rate * dt), rate * dt)
+    off = abs(self.wanted - angle)
+    self.seen["off"] = max(self.seen["off"], round(off, 1))
+    self.behind = None if off < 8.0 + rate * LAG else self.behind if self.behind is not None else now
+    if self.behind is not None and now - self.behind > LAG_TIME:
       self.end("方向盤沒有跟著轉", now)
       return []
-    return [frame(STEER, wanted)]
+    if self.wanted == target:
+      self.stay = self.stay if self.stay is not None else now
+      if now - self.stay >= stay or stay == math.inf and (self.way >= ROLL or now - self.stay > ROLL_TIME):
+        self.step, self.stay = self.step + 1, None
+        if self.step == len(steps):
+          self.end("完成" if self.mode != "roll" or self.way >= ROLL else "時間到，車子沒有走", now)
+          return []
+    return [frame(STEER, self.wanted)]
 
   def files(self):
     """Outside of the control loop"""
@@ -131,8 +148,10 @@ class ParkSteer:
     try:
       if os.path.exists(ASK_FILE):
         age = time.time() - os.path.getmtime(ASK_FILE)
+        with open(ASK_FILE) as f:
+          mode = f.read(20).strip()
         os.remove(ASK_FILE)
-        self.asked = 0 <= age < 3.0
+        self.asked = mode if 0 <= age < 3.0 and mode in MODES else None
       if self.result is not None:
         result, self.result = self.result, None
         with open(RESULT_FILE + ".new", "w") as f:

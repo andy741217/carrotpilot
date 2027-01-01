@@ -32,10 +32,10 @@ int stock(uint32_t addr, uint8_t bus, uint8_t dlc, const uint8_t *data, uint8_t 
   return 0;
 }
 void relay_fault(void) { safety_a.state.relay_malfunction = true; safety_b.state.relay_malfunction = true; }
-void car(bool brake, bool moving, int torque, bool engaged, bool gas) {
+void car(int speed, int torque, bool engaged) {
   SafetyCopy *c[2] = {&safety_a, &safety_b};
   for (int i = 0; i < 2; i++) {
-    c[i]->state.brake_pressed = brake; c[i]->state.vehicle_moving = moving; c[i]->state.controls_allowed = engaged; c[i]->state.gas_pressed = gas;
+    c[i]->state.vehicle_speed.min = speed; c[i]->state.vehicle_speed.max = speed; c[i]->state.controls_allowed = engaged;
     c[i]->state.torque_driver.min = torque; c[i]->state.torque_driver.max = torque;
   }
 }
@@ -95,7 +95,7 @@ class TestSpasFirmware(unittest.TestCase):
     self.host(SPAS1, frame(SPAS1, 5))
     self.assertEqual(self.stock(SPAS1, frame(SPAS1, 9)), (SPAS1, frame(SPAS1, 5)))
 
-  # The steering wheel, for a test while the car stands
+  # The steering wheel, to park
   def wheel(self, angle, bus=0):
     self.lib.stock(0x125, bus, 10, bytes(3) + round(angle * 10).to_bytes(2, "little", signed=True) + bytes(11), ctypes.create_string_buffer(64))
 
@@ -110,12 +110,12 @@ class TestSpasFirmware(unittest.TestCase):
   def ready(self, angle=0.0, **car):
     self.setUp()
     self.time = 1_000_000
-    self.lib.car(*[car.get(k, d) for k, d in (("brake", True), ("moving", False), ("torque", 0), ("engaged", False), ("gas", False))])
+    self.lib.car(*[car.get(k, d) for k, d in (("speed", 0), ("torque", 0), ("engaged", False))])
     self.wheel(angle)
 
-  def test_steers_slowly_while_the_car_stands(self):
-    for sign in (1, -1):
-      self.ready(30.0 * sign)
+  def test_steers_slowly(self):
+    for sign, speed in ((1, 0), (-1, 0), (1, 1600)):
+      self.ready(30.0 * sign, speed=speed)
       self.assertEqual(self.steer(4, 30.0 * sign)[1],  # the ECU's own frame otherwise, and the next counter
                        frame(SPAS1, 8, b3=0x4B, b11=0x10, b14=2, **dict(zip(("b12", "b13"), (300 * sign).to_bytes(2, "little", signed=True), strict=True))))
       for i in range(1, 11):
@@ -123,14 +123,14 @@ class TestSpasFirmware(unittest.TestCase):
         self.assertIsNotNone(self.steer(5, (30.0 + i) * sign))
 
   def test_does_not_steer(self):
-    for why in ({"brake": False}, {"moving": True}, {"torque": 450}, {"torque": -450}, {"engaged": True}, {"gas": True}):
+    for why in ({"speed": 1700}, {"torque": 600}, {"torque": -600}, {"engaged": True}):
       self.ready(**why)
       self.assertIsNone(self.steer(4, 0.0), why)
       self.ready()
       self.assertIsNotNone(self.steer(4, 0.0))
-      self.lib.car(*[why.get(k, d) for k, d in (("brake", True), ("moving", False), ("torque", 0), ("engaged", False), ("gas", False))])
+      self.lib.car(*[why.get(k, d) for k, d in (("speed", 0), ("torque", 0), ("engaged", False))])
       self.assertIsNone(self.steer(5, 0.0), why)
-      self.lib.car(True, False, 0, False, False)
+      self.lib.car(0, 0, False)
       self.assertIsNone(self.steer(5, 0.0), why)  # it has to ask again
       self.assertIsNotNone(self.steer(4, 0.0))
 
@@ -140,20 +140,21 @@ class TestSpasFirmware(unittest.TestCase):
       self.assertIsNone(self.steer(state, angle))
     self.ready()
     self.steer(4, 0.0)
-    self.assertIsNone(self.steer(5, 1.1))  # too fast
+    self.assertIsNone(self.steer(5, 3.1))  # too fast
     self.ready()
     self.steer(4, 0.0)
-    for i in range(1, 13):
-      self.assertIsNotNone(self.steer(5, float(i), ms=6))
+    for i in range(1, 15):
+      self.wheel(0.0)
+      self.assertIsNotNone(self.steer(5, min(3.0 * i, 40.0)))
     self.wheel(0.0)
-    self.assertIsNone(self.steer(5, 12.5))  # the wheel does not follow: somebody holds it
+    self.assertIsNone(self.steer(5, 40.5))  # the wheel does not follow: somebody holds it
 
   def test_not_next_to_the_cars_own_parking_or_without_an_angle(self):
     for state in (4, 5, 0):
       self.ready()
       self.assertIsNone(self.steer(4, 0.0, stock_state=state))
     self.setUp()
-    self.lib.car(True, False, 0, False, False)
+    self.lib.car(0, 0, False)
     self.time = 1_000_000
     self.assertIsNone(self.steer(4, 0.0))
     self.wheel(0.0, bus=1)
