@@ -134,6 +134,23 @@ class TestSpasFirmware(unittest.TestCase):
       self.assertIsNone(self.steer(5, 0.0), why)  # it has to ask again
       self.assertIsNotNone(self.steer(4, 0.0))
 
+  def test_a_late_host_does_not_make_a_gap(self):
+    self.ready()
+    self.steer(4, 0.0)
+    self.steer(5, 2.0)
+    for age, sent in ((20, True), (40, True), (60, False), (80, False)):
+      self.lib.set_time(self.time + age * 1000)
+      self.wheel(0.0)
+      again = self.stock(SPAS1, frame(SPAS1, 9, b11=0x0C))
+      self.assertEqual(again is not None, sent, age)
+      if sent:
+        self.assertEqual((again[1][2], again[1][11], again[1][12]), (10, 0x14, 20))
+    self.ready()
+    self.steer(4, 0.0)
+    self.host(SPAS1, frame(SPAS1, 0))  # the host ends it
+    self.stock(SPAS1, frame(SPAS1, 9, b11=0x0C))
+    self.assertIsNone(self.stock(SPAS1, frame(SPAS1, 10, b11=0x0C)))
+
   def test_angle_limits(self):
     for state, angle, wheel in ((5, 0.0, 0.0), (4, 2.5, 0.0), (4, 451.0, 451.0)):  # no asking, too far, too much
       self.ready(wheel)

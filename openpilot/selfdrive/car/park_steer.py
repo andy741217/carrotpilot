@@ -120,7 +120,7 @@ class ParkSteer:
       else:
         return [frame(ASK, self.start)]
     if self.answer[0] != 2:
-      self.end("方向機中途放掉" if now - self.sent < 0.15 else "C4 底層擋住了", now)
+      self.end("方向機中途放掉" if now - self.sent < 0.05 else "C4 底層擋住了", now)
       return []
     return self.turn(angle, dt, now)
 
