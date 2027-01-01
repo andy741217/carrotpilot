@@ -6,7 +6,8 @@ tests, asked for by tools/ev6/steer_test.py:
 
 The parking computer sends 0x165 all the time. Ours goes out right behind each of its frames (panda/board/drivers/hyundai_spas.h, which also has the
 hard limits). Its own parking does the same dance: state 4, 60 ms later the steering answers with 2 in 0x0EA, state 5 with the angle, and state 3 ends it.
-On 2027-01-01 the steering followed this in D, 18 of 20 degrees at 20 a second. In P it let go after 0.24 s.
+On 2027-01-01 the steering followed this in D, 18 of 20 degrees at 20 a second. In P it let go after 0.24 s. In D it also lets go now and then, after 4 s
+once with none of our frames missing: the parking computer goes on saying standby in between. It agrees again when asked, so we ask again.
 """
 import json
 import math
@@ -25,6 +26,7 @@ ASK_TIME, MIN_ASK = 0.6, 0.06  # s
 MAX_START = 300.0  # deg
 HANDS, HANDS_TIME = 350, 0.2  # of the torque at the wheel, s. In two parkings of the car's own it was above for 0.3 s at most, with hands at the wheel
 LAG, LAG_TIME = 0.25, 0.3  # s: the wheel follows about 0.1 s late
+PAUSE, AGAIN, AGAIN_TIME = 0.1, 6, 5.0  # s without a frame before asking again, and how often in how many s until it is given up
 FRESH = 0.1
 MAX_SPEED = 5.0 / 3.6
 ROLL, ROLL_TIME = 4.0, 60.0  # m, s
@@ -50,8 +52,9 @@ class ParkSteer:
     self.asked = None  # a mode, from the thread that reads the file
     self.result = None  # for the same thread
     self.wheel, self.answer, self.fault, self.torque, self.state = (0.0, -math.inf), (0, -math.inf), False, 0, (None, -math.inf)
-    self.sent = -math.inf
+    self.sent, self.drops = -math.inf, []
     self.phase, self.mode, self.since, self.last, self.hands, self.behind = None, "small", 0.0, 0.0, None, None
+    self.began = None
     self.wanted, self.step, self.stay, self.start, self.way, self.seen = 0.0, 0, None, 0.0, 0.0, {}
 
   def observe(self, can_list, now):
@@ -73,9 +76,9 @@ class ParkSteer:
           self.state = data[11] >> 2 & 7, now
 
   def end(self, why, now):
-    self.result = {"why": why, "phase": self.phase, "time": round(now - self.since, 2)} | self.seen
+    self.result = {"why": why, "phase": self.phase, "time": round(now - (self.began or self.since), 2)} | self.seen
     self.log(f"steer test: {self.result}")
-    self.phase = None
+    self.phase = self.began = None
 
   def pedals(self, CS) -> str:
     if self.mode == "roll" and self.phase != "ask":
@@ -102,7 +105,8 @@ class ParkSteer:
     angle = self.wheel[0]
     if self.phase is None:
       self.phase, self.mode, self.since, self.start, self.way, self.behind, self.hands = "ask", asked, now, angle, 0.0, None, None
-      self.seen = {"mode": asked, "start": angle, "most_left": angle, "most_right": angle, "way": 0.0, "fastest": 0.0, "off": 0.0}
+      self.seen = {"mode": asked, "start": angle, "most_left": angle, "most_right": angle, "way": 0.0, "fastest": 0.0, "off": 0.0, "drops": 0}
+      self.drops = []
     why = self.trouble(CS, CC, signalling, now) or ("" if self.phase != "ask" or abs(angle) < MAX_START else "方向盤先回正一點")
     self.way += CS.vEgo * dt
     self.seen |= {"most_left": max(self.seen["most_left"], angle), "most_right": min(self.seen["most_right"], angle), "fault": self.fault,
@@ -110,17 +114,27 @@ class ParkSteer:
     if why:
       self.end(why, now)
       return []
-    if self.phase == "ask":
+    if self.phase == "pause":
+      if now - self.since < PAUSE:
+        return []
+      self.phase, self.since = "again", now
+    if self.phase in ("ask", "again"):
       if self.answer[0] == 2 and now - self.since >= MIN_ASK:
-        self.phase, self.since, self.wanted, self.step, self.stay = "steer", now, angle, 0, None
-        self.seen["answered"] = True
+        if self.phase == "ask":
+          self.step, self.stay, self.seen["answered"], self.began = 0, None, True, now
+        self.phase, self.since, self.wanted, self.behind = "steer", now, angle, None
       elif now - self.since > ASK_TIME:
         self.end("方向機沒有答應", now)
         return []
       else:
-        return [frame(ASK, self.start)]
+        return [frame(ASK, angle)]
     if self.answer[0] != 2:
-      self.end("方向機中途放掉" if now - self.sent < 0.05 else "C4 底層擋住了", now)
+      self.drops = [t for t in self.drops if now - t < AGAIN_TIME] + [now]
+      self.seen["drops"] += 1
+      if len(self.drops) >= AGAIN:
+        self.end("方向機一直放掉" if now - self.sent < 0.05 else "C4 底層擋住了", now)
+      else:
+        self.phase, self.since = "pause", now
       return []
     return self.turn(angle, dt, now)
 

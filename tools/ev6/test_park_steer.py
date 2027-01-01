@@ -17,6 +17,7 @@ class Car:
       self.test.__init__(None)
     finally:
       module.supported = original
+    self.lets_go, self.agreed = [], False
     self.angle, self.answers, self.follows, self.now = angle, answers, follows, 100.0
     self.asking, self.answer, self.torque, self.stock, self.fault, self.sent = 0, 1, 0, 3, False, []
     self.CS = Obj(canValid=True, standstill=True, vEgo=0.0, brakePressed=True, gasPressed=False, gearShifter=Gear.drive, leftBlinker=False, rightBlinker=False)
@@ -33,7 +34,11 @@ class Car:
       self.test.observe([(0, [(0x125, wheel, 0), (0xEA, bytes(steering), 0), (0x165, bytes(stock), 0)])], self.now)
       out = self.test.update(self.CS, self.CC, self.signalling, self.now)
       self.asking = self.asking + 1 if out else 0
-      self.answer = 2 if self.asking > 3 and self.answers else 1
+      if out and out[0].dat[11] >> 2 == 4:
+        self.agreed = self.answers
+      elif not out or self.now in self.lets_go or any(self.now - 0.011 < t <= self.now for t in self.lets_go):
+        self.agreed = False
+      self.answer = 2 if self.agreed and (self.asking > 3 or self.answer == 2) else 1
       for address, data, bus in out:
         assert (address, bus, len(data)) == (0x165, 0, 24)
         state, angle = data[11] >> 2, int.from_bytes(data[12:14], "little", signed=True) / 10
@@ -84,6 +89,25 @@ class TestParkSteer(unittest.TestCase):
     self.assertAlmostEqual(car.angle, 0.0, delta=2.0)
     self.assertLess(result["off"], 20.0)
     self.check(car, 120.0)
+
+  def test_asks_again_when_the_steering_lets_go(self):
+    car = self.start("full")
+    car.lets_go = [102.0, 104.2, 109.0, 113.0]
+    result = car.step(2500)
+    self.assertEqual((result["why"], result["drops"]), ("完成", 4))
+    self.assertAlmostEqual(result["most_right"], -420.0, delta=2.0)
+    self.assertLess(result["off"], 20.0)
+    states = [s for s, _ in car.sent]
+    self.assertEqual(sum(a == 5 and b == 4 for a, b in zip(states, states[1:], strict=False)), 4)  # and every time it asks first
+    for a, b in zip(car.sent, car.sent[1:], strict=False):
+      self.assertLess(abs(a[1] - b[1]), 2.0 if a[0] <= b[0] else 15.0)  # from where the wheel is
+    car = self.start("full")
+    car.lets_go = [101.0 + 0.5 * i for i in range(7)]
+    self.assertEqual(car.step(2500)["why"], "C4 底層擋住了")  # too often. The echo of the panda is missing here
+    car = self.start("full", 100)
+    car.answers = False
+    car.lets_go = [car.now + 0.5]
+    self.assertEqual(car.step(300)["why"], "方向機沒有答應")
 
   def test_roll(self):
     car = self.start("roll", 500)

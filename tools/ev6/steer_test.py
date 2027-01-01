@@ -48,7 +48,7 @@ def main():
   print("\n結果：", result["why"])
   print(f"方向機有答應：{'有' if result.get('answered') else '沒有'}   最左 {result.get('most_left', 0):.0f} 度、最右 {-result.get('most_right', 0):.0f} 度   "
         f"故障：{'有' if result.get('fault') else '沒有'}")
-  print(f"最多落後 {result.get('off', 0):.0f} 度   走了 {result.get('way', 0)} 公尺，最快時速 {result.get('fastest', 0)}   花了 {result.get('time', 0)} 秒")
+  print(f"最多落後 {result.get('off', 0):.0f} 度   放掉又接回 {result.get('drops', 0)} 次   走了 {result.get('way', 0)} 公尺，最快時速 {result.get('fastest', 0)}   花了 {result.get('time', 0)} 秒")
   print("把上面這幾行拍給我，也看一下儀表有沒有亮警告燈。")
 
 
