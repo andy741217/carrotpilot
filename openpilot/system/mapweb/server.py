@@ -44,7 +44,7 @@ from openpilot.system.mapweb.spaces import SpacesFeed
 PORT = 8099
 RATE = 20.0
 MAX_CLIENTS = 8
-SERVICES = ["carState", "modelV2", "radarTracks", "radarState", "gpsLocationSP", "selfdriveState", "navInstruction", "navRoute",
+SERVICES = ["deviceMotion", "carState", "modelV2", "radarTracks", "radarState", "gpsLocationSP", "selfdriveState", "navInstruction", "navRoute",
             "customReservedRawData1", "customReservedRawData2", "liveMapDataSP"]
 WHEELBASE = 2.9
 MAX_NOSE = 0.35  # rad
@@ -403,44 +403,165 @@ class ParkButton:
     return {"id": self.id, "stop": self.why, "go": None if go is None else round(go, 1)}
 
 
-class PhonePose:
-  """Display only. Propagate with wheel speed and blend each new GNSS observation once."""
+class RoadMatch:
+  """Online beam search over directed projections in a local road tile."""
   def __init__(self):
-    self.pose = self.stamp = None
-    self.time = 0.0
+    self.roads = None
+    self.beam = []
+    self.last = 0.
+    self.offset = np.zeros(2)
 
-  def update(self, gps, stamp, now, speed):
-    age = max(0.0, now - stamp)
-    fix = scene.road_pose(gps, 0.0) if gps is not None and age <= 1.2 else None
-    dt = now - self.time
-    self.time = now
-    if fix is None or not math.isfinite(speed):
-      self.pose = self.stamp = None
+  def prepare(self, roads):
+    self.__init__()
+    self.roads = roads
+    if not roads.spans:
+      return
+    idx = np.concatenate([np.arange(a, b-1) for a, b in roads.spans])
+    self.start = roads.center[idx]
+    edge = roads.center[idx+1] - self.start
+    self.length = np.linalg.norm(edge, axis=1)
+    self.axis = edge / np.maximum(self.length[:, None], 1e-6)
+    flags = np.zeros(len(roads.center), dtype=bool)
+    for (a,b), kind in zip(roads.spans, roads.kinds):
+      flags[a:b] = kind[2]
+    self.oneway = flags[idx]
+    self.width = roads.half[idx]
+
+  def correction(self, roads, pos, heading, speed, now):
+    if roads is not self.roads:
+      self.prepare(roads)
+    if not roads.spans or speed < 0.5 or now-self.last < .18:
+      return self.offset
+    dt = now-self.last
+    self.last = now
+    if dt > 1.:
+      self.beam = []
+    forward = np.array([math.sin(heading), math.cos(heading)])
+    t = np.clip(np.sum((pos-self.start)*self.axis, axis=1), 0, self.length)
+    points = self.start + t[:, None]*self.axis
+    d2 = np.sum((points-pos)**2, axis=1)
+    dot = np.sum(self.axis*forward, axis=1)
+    align = np.where(self.oneway, dot, abs(dot))
+    ids = np.flatnonzero((self.length > .1) & (d2 < 225) & (align > .72))
+    costs = d2/32 + 12*(1-align)
+    candidates = []
+    for i in ids[np.argsort(costs[ids])[:24]]:
+      direction = self.axis[i] * (1 if dot[i] >= 0 else -1)
+      q = points[i]
+      # Compare projected displacement with distance travelled and change of course.
+      transition = min((.85*score + np.sum((q-prev-speed*dt*(axis+direction)/2)**2)/12
+                        for score, prev, axis, _ in self.beam), default=0.)
+      candidates.append((costs[i]+transition, q, direction, i))
+    candidates.sort(key=lambda item: item[0])
+    self.beam = []
+    goal = np.zeros(2)
+    if candidates:
+      best, q, axis, i = candidates[0]
+      for score, p, tangent, j in candidates:
+        if all(np.linalg.norm(p-other) > 1.5 for _,other,_,_ in self.beam):
+          self.beam.append((score-best, p, tangent, j))
+          if len(self.beam) == 6:
+            break
+      ambiguous = any(score < .8 and np.linalg.norm(p-q) > 3 for score,p,_,_ in self.beam)
+      # Preserve room for lane choice. Never pull a vehicle along a road to a dead end.
+      if not ambiguous and best < 6 and abs((q-pos) @ axis) < .5:
+        distance = math.sqrt(d2[i])
+        room = max(0., float(self.width[i])-1.7)
+        goal = (q-pos) * min(1., max(0., distance-room)/max(distance,.01), 6/max(distance,.01))
+    self.offset += .35*(goal-self.offset)
+    return self.offset
+
+
+class PhonePose:
+  """Display EKF: east, north, clockwise course, speed, gyro bias (SI units)."""
+  def __init__(self):
+    self.x = None
+    self.match = RoadMatch()
+    self.last = self.accepted = self.stamp = -math.inf
+
+  def observe(self, index, value, sigma):
+    residual = value-self.x[index]
+    if index == 2:
+      residual = math.remainder(residual, math.tau)
+    col = self.P[:, index].copy()
+    gain = col/(self.P[index,index]+sigma**2)
+    self.x += gain*residual
+    self.P -= np.outer(gain, col)
+    self.P = (self.P+self.P.T)*.5
+
+  def update(self, gps, stamp, now, speed, motion):
+    age = max(0., now-stamp)
+    fix = scene.road_pose(gps, 0.) if gps is not None and age <= 1.2 else None
+    dt = now-self.last
+    self.last = now
+    if not math.isfinite(speed) or speed < -.1:
+      self.__init__()
       return None
-    lat, lon, angle = fix
-    degree = math.radians(1) * scene.EARTH
-    east = degree * math.cos(math.radians(lat))
-    moving = speed > 0.25
-    if self.pose is None or not 0 < dt <= 0.4 or stamp < self.stamp:
-      distance = speed * age if moving else 0.0
-      self.pose = (lat + distance * math.cos(angle) / degree, lon + distance * math.sin(angle) / east, angle)
+    if fix is not None:
+      lat, lon, angle = fix
+      sigma = max(1.5, float(gps.horizontalAccuracy))
+      course_std = math.radians(max(3., float(gps.bearingAccuracyDeg)))
+    if self.x is None or not 0 < dt <= .5 or now-self.accepted > 2.:
+      self.match = RoadMatch()
+      self.x = None
+      if fix is None:
+        return None
+      self.origin = np.array([lon, lat])
+      self.scale = math.radians(1)*scene.EARTH*np.array([math.cos(math.radians(lat)), 1.])
+      if self.scale[0] < 1:
+        return None
+      d = speed*age if speed > .25 else 0.
+      self.x = np.array([d*math.sin(angle), d*math.cos(angle), angle, speed, 0.])
+      self.P = np.diag([sigma**2, sigma**2, 1. if speed < 2 else course_std**2, .25, .02**2])
+      self.stamp = self.accepted = stamp
     else:
-      y, x, heading = self.pose
-      interval = stamp - self.stamp
-      if moving:
-        if interval > 0:
-          delta = math.remainder(angle - heading, 2 * math.pi)
-          heading += delta * (1 - math.exp(-interval / (0.45 if speed < 2 else 0.08)))
-        north_step, east_step = speed * math.cos(heading) / degree, speed * math.sin(heading) / east
-        y += dt * north_step
-        x += dt * east_step
-        if interval > 0:
-          dy, dx = lat + age * north_step - y, lon + age * east_step - x
-          gain = 1 - math.exp(-interval / 0.65)
-          y, x = y + gain * dy, x + gain * dx
-      self.pose = (y, x, heading % (2 * math.pi))
-    self.stamp = stamp
-    return self.pose
+      gyro = motion.angularVelocityDevice if motion is not None and motion.sensorsOK and motion.inputsOK else None
+      valid = gyro is not None and gyro.valid and abs(gyro.z) < 2 and 0 <= gyro.zStd < .3
+      if speed <= .25:
+        self.x[3] = 0.
+        if valid and abs(gyro.z) < .05:
+          saved = self.x[:4].copy()
+          self.observe(4, gyro.z, .015)
+          self.x[:4] = saved
+      else:
+        self.P[3,3] += 4*dt
+        self.observe(3, speed, .15)
+        yaw = (gyro.z-self.x[4])*dt if valid else 0.
+        mid = self.x[2]+yaw/2
+        unit = np.array([math.sin(mid), math.cos(mid)])
+        d = dt*self.x[3]
+        F = np.eye(5)
+        F[:2,2] = d*np.array([unit[1], -unit[0]])
+        F[:2,3] = dt*unit
+        if valid:
+          F[2,4] = -dt
+          F[:2,4] = -dt/2*F[:2,2]
+        self.x[:2] += d*unit
+        self.x[2] += yaw
+        noise = max(.035, gyro.zStd) if valid else .4
+        self.P = F @ self.P @ F.T + dt*np.diag([.4,.4,noise**2,0.,.00001])
+      if fix is not None and stamp > self.stamp:
+        self.stamp = stamp
+        z = (np.array([lon,lat])-self.origin)*self.scale
+        z += age*speed*np.array([math.sin(angle),math.cos(angle)])
+        err = z-self.x[:2]
+        if err @ err < 25*(sigma**2+max(self.P[0,0],self.P[1,1])):
+          self.accepted = stamp
+          if speed > .25:
+            self.observe(0, z[0], sigma)
+            self.observe(1, z[1], sigma)
+            if speed > 1.5:
+              self.observe(2, angle, max(course_std, .35/speed))
+      self.x[4] = np.clip(self.x[4], -.08, .08)
+    lon, lat = self.origin+self.x[:2]/self.scale
+    return float(lat), float(lon), float(self.x[2] % math.tau)
+
+  def matched(self, roads, pose, speed, now):
+    lat, lon, heading = pose
+    scale = math.radians(1)*scene.EARTH*np.array([math.cos(math.radians(roads.lat)), 1.])
+    pos = np.array([lon-roads.lon, lat-roads.lat])*scale
+    dx, dy = self.match.correction(roads, pos, heading, speed, now)/scale
+    return float(lat+dy), float(lon+dx), heading
 
 
 class Snapshot:
@@ -677,7 +798,8 @@ class Snapshot:
       self.phone_pose = PhonePose()
       pose = scene.road_pose(gps, age("gpsLocationSP")) if gps is not None else None
     else:
-      pose = self.phone_pose.update(gps, sm.logMonoTime["gpsLocationSP"] / 1e9, now, float(cs.vEgo))
+      motion = fresh("deviceMotion") if 0 <= age("deviceMotion") < .2 else None
+      pose = self.phone_pose.update(gps, sm.logMonoTime["gpsLocationSP"] / 1e9, now, float(cs.vEgo), motion)
     if pose is None:
       out["notes"].append("NO GPS")
       self.own.lost()
@@ -693,6 +815,8 @@ class Snapshot:
       out["notes"].append("MAP LOADING" if self.loader.status in ("WAIT", "OK") else f"MAP {self.loader.status}")
       self.own.lost()
       return
+    if self.phone_pose.x is not None:
+      pose = self.phone_pose.matched(roads, pose, speed, now)
     paint = self.camera.paint.lines(now) if self.camera is not None else [None, None]
     lane, edge = self.lane(model, now, cs.vEgo), self.edge(model)
     roads = self.lanes.update(roads, self.own.own, self.sides(model, paint) if cs.vEgo > 3.0 else None, dt)
