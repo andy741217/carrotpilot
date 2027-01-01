@@ -36,6 +36,7 @@ START_TIME = 0.5         # s until the lane change has to begin
 ABORT_TIME = 1.5         # s after its start in which it can still be stopped while the line cannot be seen
 AT_LINE = 1.1            # m from our middle to the line: our left side with the mirror is there
 NEXT_LINE = 1.5          # m that the line jumps once the model counts the next one
+BACK, MOVES = 0.1, 0.3   # m to the right and to the left that we can move between two pictures. More is the model that counts the lines anew
 STUCK_TIME, STUCK = 4.0, 0.3  # s in which we have to come nearer to the line by this, m
 TOLD = 2.0               # s that the driver is told that it stopped
 UNSURE = 0.3             # s that the lines may be unclear
@@ -60,6 +61,7 @@ class AutoOvertake:
     self.since = self.lit = self.started = self.unsure = None
     self.line = self.line0 = None  # m from our middle to the line on the left: now, and when the lane change began
     self.line_t, self.passed = -math.inf, 0.0  # passed: m that the line has jumped
+    self.before, self.way = None, 0.0  # the line in the last picture, however sure, and m to the left since the lane change began
     self.over = False    # our left side has been at the line
 
   def forget(self):
@@ -142,7 +144,12 @@ class AutoOvertake:
     return self.gap.problem(CS.vEgo, self.lead.vLead if self.lead is not None else 0.0, begin, now)
 
   def follow_line(self, model, now):
-    """Where we are between the lines, by the line on our left"""
+    """Where we are between the lines, by the line on our left. While we cross it the model is not sure of any line for some 3 s, but it still says
+    where they are: how far we have come is added up from picture to picture, or the rail beyond the left lane seems to stand in it (2027-01-01)"""
+    now_at = -model.laneLines[1].y[0] if len(model.laneLines) == 4 and len(model.laneLines[1].y) else None
+    if self.started is not None and now_at is not None and self.before is not None and -BACK < self.before - now_at < MOVES:
+      self.way = max(self.way + self.before - now_at, 0.0)
+    self.before = now_at
     seen = len(model.laneLines) == 4 and len(model.laneLineProbs) == 4 and model.laneLineProbs[1] >= LINE[1] and len(model.laneLines[1].y)
     if seen:
       line = -model.laneLines[1].y[0]
@@ -157,7 +164,14 @@ class AutoOvertake:
 
   def moved(self) -> float:
     """m to the left since the lane change began"""
-    return 0.0 if self.line0 is None else max(self.line0 + self.passed - self.line, 0.0)
+    return self.way
+
+  def road(self, model):
+    """How the road runs ahead of us while we change lanes, when the steering wheel does not tell: (m ahead, m to the left) along the line"""
+    if self.started is None or len(model.laneLines) != 4:
+      return None
+    line = model.laneLines[1]
+    return [(x, line.y[0] - y) for x, y in zip(line.x, line.y, strict=True)] if len(line.y) > 1 else None
 
   def obstacle(self, sm, now) -> str:
     CS, seen = sm["carState"], sm["driverMonitoringState"]
@@ -181,7 +195,7 @@ class AutoOvertake:
     CS = sm["carState"]
     no = self.driver_says_no(CS)
     self.follow_line(model, now)
-    self.gap.update(self.around.vehicles, CS.vEgo, CS.steeringAngleDeg, self.moved(), self.around.t, self.points)
+    self.gap.update(self.around.vehicles, CS.vEgo, CS.steeringAngleDeg, self.moved(), self.around.t, self.points, self.road(model))
     if self.since is None:
       if self.hint and now > self.rest and state == log.LaneChangeState.off and not no and left_lane(model):
         why = self.obstacle(sm, now)

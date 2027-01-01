@@ -38,6 +38,14 @@ def slope(points) -> float:
   return sum((p[0] - mt) * (p[1] - mv) for p in points) / spread if spread > 1e-6 else 0.0
 
 
+def along(road, d) -> float:
+  """m to the left that the road is at d ahead. road: (m ahead, m to the left), the nearest first"""
+  for (x0, y0), (x1, y1) in zip(road, road[1:], strict=False):
+    if d <= x1:
+      return y0 + (y1 - y0) * (d - x0) / max(x1 - x0, 1e-3)
+  return road[-1][1]
+
+
 class Target:
   __slots__ = ("t", "first", "sure", "d", "side", "v", "speed", "accel", "sides")
 
@@ -60,8 +68,9 @@ class LaneGap:
     self.targets, self.t = {}, -math.inf
     self.stands = None  # since when something stands in that lane that is no vehicle: cones, a barrier
 
-  def update(self, vehicles, v_ego, steering_deg, moved, t, points=()):
-    """One allAround message. moved: m that we are to the left of the middle of our lane already. points: of radarTracks, for what stands there"""
+  def update(self, vehicles, v_ego, steering_deg, moved, t, points=(), road=None):
+    """One allAround message. moved: m that we are to the left of the middle of our lane already. points: of radarTracks, for what stands there. road: how it
+    runs ahead of us (along), for these: while we change lanes we do not point along it. Without it, by the steering wheel"""
     if t <= self.t:
       return
     self.t = t
@@ -76,7 +85,7 @@ class LaneGap:
     self.targets = targets
     turn = bend * max(v_ego, 1.0)
     blocked = any(p.measured and str(p.radarSource) == "frontRadar" and NEXT_TO < p.dRel < STOPPED and
-                  abs(p.yRel - bend * p.dRel ** 2 / 2 + moved - sum(LANE) / 2) < MIDDLE and
+                  abs(p.yRel - (along(road, p.dRel) if road else bend * p.dRel ** 2 / 2) + moved - sum(LANE) / 2) < MIDDLE and
                   abs(ground_speed(p.vRel, p.yRel, v_ego, turn)) < STANDING for p in points)
     self.stands = None if not blocked else t if self.stands is None else self.stands
 

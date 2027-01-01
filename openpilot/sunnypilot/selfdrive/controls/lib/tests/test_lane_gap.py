@@ -89,6 +89,15 @@ class TestLaneGap(unittest.TestCase):
       road.standing = [place]
       self.assertEqual(road.go(1).why(), want)
 
+  def test_the_rail_beyond_that_lane_while_we_point_at_it(self):
+    """2027-01-01: 1.5 m over and turned to the left, it seemed to stand in the lane 49 m ahead"""
+    line = [(0.0, 0.0), (30.0, -1.0), (60.0, -2.1)]
+    for y, want in ((3.3, ""), (0.3, "something stands there")):  # the rail, and a cone in the middle of the lane
+      gap = LaneGap()
+      for i in range(20):
+        gap.update((), 24.0, -0.6, 1.5, i * 0.05, [Obj(measured=True, radarSource="frontRadar", dRel=49.0, yRel=y, vRel=-24.0)], line)
+      self.assertEqual(gap.problem(24.0, 22.0, False, gap.t), want)
+
   def test_one_glimpse_stops_nothing_that_has_begun(self):
     road = Road(behind(20, 130))
     road.sure = False
