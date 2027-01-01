@@ -70,6 +70,29 @@ class TestParkPage(unittest.TestCase):
     self.assertTrue(page.must_stop(told("back", "停，踩煞車")) and page.must_stop(told("back", "停！踩煞車")) and page.must_stop(told("end")))
     self.assertFalse(page.must_stop(told("back", "慢慢倒車")) or page.must_stop(told("kept", "停，踩住煞車")))
 
+  def test_every_letter_is_in_the_font(self):
+    """A new word in one of these files needs the font made again: the letters that are missing are in the message"""
+    path = os.path.join(page.BASEDIR, page.FONT)
+    with open(path, "rb") as f:
+      self.assertEqual(f.read(4), b"OTTO")  # and not what git LFS leaves in its place
+    self.assertGreater(os.path.getsize(path), page.FONT_BYTES)
+    try:
+      from fontTools.ttLib import TTFont
+    except ImportError:
+      self.skipTest("no fontTools")
+    there, needed = TTFont(path).getBestCmap(), set()
+    for name in page.WORDS:
+      with open(os.path.join(page.BASEDIR, name), encoding="utf-8") as f:
+        needed.update(f.read())
+    self.assertEqual("".join(sorted(c for c in needed if c.isprintable() and ord(c) not in there)), "")
+
+  def test_stays_away_without_its_letters(self):
+    self.screen.show(told(), 100.0)
+    one = page.ParkPage.__new__(page.ParkPage)
+    one.source, one._font = self.source, None
+    with mock.patch.object(page.time, "monotonic", lambda: 100.1), mock.patch.object(page, "FONT", "nowhere.otf"):
+      self.assertFalse(one.active())
+
   def test_wrap(self):
     self.assertEqual(page.wrap("一二三，四五", 3, len), ["一二三，", "四五"])
     self.assertEqual(page.wrap("", 3, len), [""])

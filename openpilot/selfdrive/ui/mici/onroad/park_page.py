@@ -18,7 +18,9 @@ from openpilot.system.ui.widgets import Widget
 READ_EVERY, FRESH, ENDED = 0.1, 2.0, 12.0  # s
 STEPS = ("記住格子", "開出去", "方向盤轉正", "按倒回方框", "照畫面倒車", "掛 P")
 WORDS = ("openpilot/system/mapweb/park_guide.py", "openpilot/selfdrive/car/park_steer.py", "openpilot/selfdrive/ui/mici/onroad/park_page.py")
-FONT, FONT_SIZE, FONT_BYTES = "openpilot/selfdrive/assets/fonts/NotoSansCJKtc-Regular.otf", 56, 1_000_000
+# The app's own Chinese font only has the letters of its translations, without 停, 踩 or 車. This one is Noto Sans CJK TC Medium (OFL) with those of WORDS,
+# test_park_page.py says when one is missing. It is not in git LFS, so that it always comes along
+FONT, FONT_SIZE, FONT_BYTES = "openpilot/selfdrive/assets/fonts/park_page.otf", 56, 10_000
 HALF, FRONT, REAR = 0.96, 3.77, -0.95  # m of our car from the rear axle
 LEFT = 176  # pixels of the picture
 
@@ -81,10 +83,17 @@ class ParkPage(Widget):
     self._font = None
 
   def active(self) -> bool:
-    return self.source.update(time.monotonic()) is not None
+    """Without its letters the page stays away: the road view is better than an empty one"""
+    if self.source.update(time.monotonic()) is None:
+      return False
+    try:
+      self._load()
+    except Exception:
+      cloudlog.exception("park page font")
+      self._font = False
+    return bool(self._font)
 
   def _load(self):
-    """Only the letters that are needed, the font has 65 thousand"""
     if self._font is not None:
       return
     letters = set(map(chr, range(32, 127)))
@@ -97,6 +106,10 @@ class ParkPage(Widget):
       self._font = False
       return
     self._font = rl.load_font_ex(path.as_posix(), FONT_SIZE, codes, len(codes))
+    if (count := getattr(self._font, "glyphCount", len(codes))) < len(codes):  # raylib took its own one
+      cloudlog.error(f"park page: the font did not load, {count} of {len(codes)}")
+      self._font = False
+      return
     rl.set_texture_filter(self._font.texture, rl.TextureFilter.TEXTURE_FILTER_BILINEAR)
 
   # Past the texts of the app: with Chinese as its language it would take its own font, which has only its own letters
@@ -116,7 +129,6 @@ class ParkPage(Widget):
 
   def _draw(self, rect):
     guide = self.source.guide
-    self._load()
     stop = guide is not None and must_stop(guide)
     rl.draw_rectangle_rec(rect, RED if stop else rl.Color(10, 14, 18, 255))
     if guide is None or not self._font:
