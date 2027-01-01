@@ -20,8 +20,9 @@ typedef struct {
 
 static hyundai_spas_slot hyundai_spas_slots[2];
 
-// The steering wheel by SPAS1, for a test: only while the car stands with the brake pressed, slowly, and by little. The steering takes an angle from
-// the parking ECU after state 3 (standby), 4 for 60 ms, then 5. Ours is the ECU's own frame with the state and the angle changed.
+// The steering wheel by SPAS1, to park: the driver does the pedals and the gear. Only at walking pace, not faster than the car's own parking turns it,
+// never far from where the wheel is, and not against the driver's hands. The steering takes an angle after state 3 (standby), 4 for 60 ms, then 5.
+// Ours is the parking ECU's own frame with the state and the angle changed. Seen on a 2022 EV6: it follows in D, in P it lets go after 0.24 s.
 #define HYUNDAI_SPAS_WHEEL 0x125U
 #define HYUNDAI_SPAS_STATE_MASK 0x1CU
 #define HYUNDAI_SPAS_STANDBY 0x0CU
@@ -30,10 +31,11 @@ static hyundai_spas_slot hyundai_spas_slots[2];
 #define HYUNDAI_SPAS_WHEEL_US 100000U  // an older angle does not count
 #define HYUNDAI_SPAS_GAP_US 70000U     // without a frame of ours for longer it has to ask again
 #define HYUNDAI_SPAS_MAX_ANGLE 4500    // 0.1 deg
-#define HYUNDAI_SPAS_MAX_OFF 120       // from where the wheel is
+#define HYUNDAI_SPAS_MAX_OFF 400       // from where the wheel is. It follows 0.1 s late
 #define HYUNDAI_SPAS_MAX_START 20
-#define HYUNDAI_SPAS_MAX_STEP 10       // each 20 ms: 50 deg/s
-#define HYUNDAI_SPAS_MAX_TORQUE 450    // of the driver
+#define HYUNDAI_SPAS_MAX_STEP 30       // each 20 ms: 150 deg/s. The car's own parking has up to 400
+#define HYUNDAI_SPAS_MAX_TORQUE 600    // of the driver. The turning itself is felt there too
+#define HYUNDAI_SPAS_MAX_SPEED 1667    // mm/s, 6 km/h
 
 typedef struct {
   int angle;       // of the wheel
@@ -63,7 +65,7 @@ static bool hyundai_spas_steer_allowed(const CANPacket_t *stock, const CANPacket
   const bool start = (ours->data[11] == HYUNDAI_SPAS_ASK) && (off <= HYUNDAI_SPAS_MAX_START);
 
   return ((stock->data[11] & HYUNDAI_SPAS_STATE_MASK) == HYUNDAI_SPAS_STANDBY) &&  // the car does not park by itself
-         safety.brake_pressed && !safety.vehicle_moving && !safety.controls_allowed && !safety.gas_pressed &&
+         (safety.vehicle_speed.max <= HYUNDAI_SPAS_MAX_SPEED) && !safety.controls_allowed &&
          hyundai_spas_steer.angle_seen && ((now - hyundai_spas_steer.angle_ts) < HYUNDAI_SPAS_WHEEL_US) &&
          (ABS(angle) <= HYUNDAI_SPAS_MAX_ANGLE) && (off <= HYUNDAI_SPAS_MAX_OFF) &&
          (safety.torque_driver.max < HYUNDAI_SPAS_MAX_TORQUE) && (safety.torque_driver.min > -HYUNDAI_SPAS_MAX_TORQUE) &&
