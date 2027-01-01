@@ -44,7 +44,7 @@ html:not(.more) #deck>:is(#top,#split,#dark,#style){display:none}
 #deck .on{background:var(--ink);color:var(--bg);font-weight:600}
 #sig{width:25rem;flex:0 1 auto}#sig button{padding:0}#sig .arrow{width:4.6rem;flex:none}#sig svg{width:2rem;height:2rem;display:block;margin:auto;fill:var(--dim)}#sig .on{box-shadow:inset 0 0 0 2px var(--good)}#sig .lit svg{fill:var(--good)}
 #auto2{flex:1;overflow:hidden;text-align:center}#auto2 b,#auto2 small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.35}#auto2 b{font-weight:600}#auto2 small{font-size:.8rem;color:var(--dim);box-shadow:none!important}#auto2 small.on{color:var(--good)}
-#go{position:fixed;right:calc(1rem + env(safe-area-inset-right));bottom:calc(1.3rem + env(safe-area-inset-bottom));background:var(--card);font-weight:600;border-radius:1rem;padding:0 1.4rem;z-index:2;font-variant-numeric:tabular-nums}#deck #seek{font-weight:600;color:#2f7bf6}#deck #seek.on{background:#e5302a;color:#fff;border-radius:1rem}#go.new{background:#2f7bf6;color:#fff}
+#go{position:fixed;right:calc(1rem + env(safe-area-inset-right));bottom:calc(1.3rem + env(safe-area-inset-bottom));background:var(--card);font-weight:600;border-radius:1rem;padding:0 1.4rem;z-index:2;font-variant-numeric:tabular-nums}#deck #quit{background:#e5302a;color:#fff;font-weight:600;border-radius:1rem}#park.lead{width:calc(var(--col)*1.35)}#park.lead b.say{font-size:2.3rem;line-height:1.15}#park.lead span{font-size:1.25rem}#park .bay{fill:#28a55833;stroke:#28a558;stroke-width:.14}#deck #seek{font-weight:600;color:#2f7bf6}#deck #seek.on{background:#e5302a;color:#fff;border-radius:1rem}#go.new{background:#2f7bf6;color:#fff}
 #trip{position:fixed;right:calc(1rem + env(safe-area-inset-right));bottom:calc(5.2rem + env(safe-area-inset-bottom));width:min(24rem,calc(100vw - 2rem));background:var(--card);border-radius:1rem;padding:1rem;z-index:3;box-shadow:0 2px 12px #0004}
 #trip b,#trip span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#trip span{color:var(--dim)}
 #seg{display:flex;border:1px solid #8886;border-radius:.75rem;overflow:hidden;margin:.8rem 0}#seg button{flex:1 1 auto;padding:0 .4rem;border-radius:0}#seg .on{background:#2f7bf6;color:#fff;font-weight:600}
@@ -80,7 +80,7 @@ html:not(.split) #park{top:calc(1.1rem + env(safe-area-inset-top))}#park.stop{bo
 <div id="cover">連線中…</div><div id="alert" hidden></div>
 
 
-<div id="bar"><div id="sig" hidden><button class="arrow" data-side="left" aria-label="左方向燈"><svg viewBox="0 0 24 24"><path d="M11 3 2 12l9 9v-5h11V8H11z"/></svg></button><button id="auto2"><b></b><small></small></button><button class="arrow" data-side="right" aria-label="右方向燈"><svg viewBox="0 0 24 24"><path d="M13 3l9 9-9 9v-5H2V8h11z"/></svg></button></div><div id="deck"><button id="seek" hidden></button><button id="top">俯視</button><button id="split" hidden>地圖</button><button id="gear">選單</button><button id="dark">夜間</button><button id="style">車款</button><button id="full" aria-label="全螢幕"><svg viewBox="0 0 24 24"><path d="M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15"/></svg></button></div></div>
+<div id="bar"><div id="sig" hidden><button class="arrow" data-side="left" aria-label="左方向燈"><svg viewBox="0 0 24 24"><path d="M11 3 2 12l9 9v-5h11V8H11z"/></svg></button><button id="auto2"><b></b><small></small></button><button class="arrow" data-side="right" aria-label="右方向燈"><svg viewBox="0 0 24 24"><path d="M13 3l9 9-9 9v-5H2V8h11z"/></svg></button></div><div id="deck"><button id="seek" hidden></button><button id="quit" hidden>停止</button><button id="gleft" hidden>練習倒左邊</button><button id="gright" hidden>練習倒右邊</button><button id="top">俯視</button><button id="split" hidden>地圖</button><button id="gear">選單</button><button id="dark">夜間</button><button id="style">車款</button><button id="full" aria-label="全螢幕"><svg viewBox="0 0 24 24"><path d="M4 9V4H9M15 4H20V9M20 15V20H15M9 20H4V15"/></svg></button></div></div>
 <a id="diag" hidden>行程診斷</a>
 <button id="go" hidden></button><div id="trip" hidden><b></b><span></span><div id="seg"><button>只顯示</button><button>減速</button><button>減速＋轉彎</button></div><button id="stop">結束導航</button></div>
 <div id="planner" hidden></div>
@@ -470,7 +470,7 @@ function accept(m){
   $("notes").replaceChildren(...m.notes.map(n=>Object.assign(document.createElement("div"),{textContent:NOTES[n]||n})));
   showModes(m);$("where").firstChild.textContent=m.road||"";
   const a=$("alert");a.hidden=!m.alert;if(m.alert)a.replaceChildren(m.alert[0],Object.assign(document.createElement("small"),{textContent:m.alert[1]}));
-  tour(m);guide(m);showSignals(m);showNear(m.live&&!m.park&&m.near);showPark(m.park,m.near);showSeek(m);
+  tour(m);guide(m);showSignals(m);showNear(m.live&&!m.park&&m.near);if(m.guide)showGuide(m.guide);else showPark(m.park,m.near);showSeek(m);showLead(m);
 }
 // The car's six ultrasonic zones while something is near: front left, middle, right, rear left, middle, right. Three bands each, more of
 // them the nearer the obstacle, from the outside in. There are no centimetres on the CAN
@@ -520,6 +520,28 @@ function showPark(p,z){
   }
   box.innerHTML=`<svg viewBox="-2.6 ${back?-5:-6.9} 5.2 8.8">${zones}${swing}${way}${body}</svg><div>${words}</div>`;
 }
+// Backs into a space that is not there, to practise: the driver does what stands here in large, the car turns the wheel. See park_guide.py
+let lead=null;
+function showGuide(g){
+  const box=$("park"),now=JSON.stringify(g);if(box.dataset.now===now)return;box.dataset.now=now;box.hidden=false;box.classList.add("lead");box.classList.toggle("stop",g.say.startsWith("停！"));
+  const at=([l,a])=>(-l).toFixed(2)+" "+(-a).toFixed(2),p=g.picture,{half,front,rear}=BODY;
+  const way=p.way.length>1?`<path class="way" stroke="#2f7bf6" d="M${p.way.map(at).join("L")}"/>`:"";
+  box.innerHTML=`<svg viewBox="-9 -9 18 18"><path class="bay" d="M${p.space.map(at).join("L")}"/>${way}<rect class="body" x="${-half}" y="${-front}" width="${2*half}" height="${front-rear}" rx=".5"/><path class="glass" d="M-.68-2.35Q0-2.75.68-2.35L.6-1.75H-.6Z"/></svg><div><span>${{ahead:"第 1 步：往前擺",back:"第 2 步：倒進去",done:"完成",end:"結束"}[g.stage]||""}</span><b class="say">${g.say}</b><span>${g.hint}</span></div>`;
+}
+function showLead(m){
+  const g=m.guide,busy=g&&(g.stage==="ahead"||g.stage==="back"),more=document.documentElement.classList.contains("more");
+  if(!g)$("park").classList.remove("lead");
+  $("quit").hidden=!g;$("quit").textContent=busy?"停止":"關閉";
+  $("gleft").hidden=$("gright").hidden=!(more&&m.live&&token&&!g&&!m.engaged&&m.speed<1);
+  if(lead&&!busy&&performance.now()-lead.since>2500){clearInterval(lead.timer);lead=null}
+}
+async function practise(side){
+  if(lead){clearInterval(lead.timer);lead=null}
+  try{const{id}=await post("/guide",{side});if(!side||!id)return;
+    const mine=lead={since:performance.now(),timer:0};mine.timer=setInterval(()=>post("/guide",{repeat:id}).catch(()=>{}),800);
+  }catch(e){}
+}
+$("gleft").onclick=()=>practise("left");$("gright").onclick=()=>practise("right");$("quit").onclick=()=>practise("");
 // One press and the car, with openpilot engaged, creeps ahead to a free space and stops there. Another press stops it. The phone says once a second that
 // it is there: without it the car stops too
 let seek=null;

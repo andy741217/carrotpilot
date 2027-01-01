@@ -515,6 +515,8 @@ struct ParkSearch @0x9ccdc8676701b412 {
   hasMark @1 :Bool;
   mark @2 :Float32;  # m, how far to go to the place to stop
   stop @3 :Bool;  # stop here and stay
+  steer @4 :Bool;  # card turns the steering wheel to angle, the driver does the pedals
+  angle @5 :Float32;  # deg, positive to the left
 }
 
 struct CustomReserved13 @0xcd96dafb67a082d0 {

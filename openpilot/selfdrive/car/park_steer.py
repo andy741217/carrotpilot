@@ -4,6 +4,9 @@ tests, asked for by tools/ev6/steer_test.py:
   full   to both ends, while the car stands
   roll   200 degrees to the left and hold, while the driver rolls 4 m at walking pace, then back to straight
 
+And for a parking that the phone page leads (system/mapweb/park_guide.py):
+  park   the angle that parkSearch says, as long as it says one and the gear is in D or R
+
 The parking computer sends 0x165 all the time. Ours goes out right behind each of its frames (panda/board/drivers/hyundai_spas.h, which also has the
 hard limits). Its own parking does the same dance: state 4, 60 ms later the steering answers with 2 in 0x0EA, state 5 with the angle, and state 3 ends it.
 On 2027-01-01 the steering followed this in D, 18 of 20 degrees at 20 a second. In P it let go after 0.24 s. In D it also lets go now and then, after 4 s
@@ -35,6 +38,7 @@ ROLL, ROLL_TIME = 4.0, 60.0  # m, s
 MODES = {"small": (20.0, [(20.0, 0.5), (-20.0, 0.5), (0.0, 0.3)], True),
          "full": (120.0, [(420.0, 0.8), (-420.0, 0.8), (0.0, 0.5)], False),
          "roll": (90.0, [(200.0, math.inf), (0.0, 0.5)], False)}
+PARK_RATE, PARK_FRESH, PARK_ASK_TIME, MAX_ANGLE = 90.0, 0.7, 2.0, 430.0
 
 
 def frame(state, angle) -> CanData:
@@ -55,6 +59,7 @@ class ParkSteer:
     self.sent, self.drops = -math.inf, []
     self.phase, self.mode, self.since, self.last, self.hands, self.behind = None, "small", 0.0, 0.0, None, None
     self.began = None
+    self.order, self.refused = (0, None, -math.inf), None  # press on the phone, deg or None, time. And the press that came to an end
     self.wanted, self.step, self.stay, self.start, self.way, self.seen = 0.0, 0, None, 0.0, 0.0, {}
 
   def observe(self, can_list, now):
@@ -78,10 +83,15 @@ class ParkSteer:
   def end(self, why, now):
     self.result = {"why": why, "phase": self.phase, "time": round(now - (self.began or self.since), 2)} | self.seen
     self.log(f"steer test: {self.result}")
+    if self.mode == "park":
+      self.refused = self.order[0]
     self.phase = self.began = None
 
+  def follow(self, session, angle, now):
+    self.order = session, None if angle is None or not math.isfinite(angle) else min(max(angle, -MAX_ANGLE), MAX_ANGLE), now
+
   def pedals(self, CS) -> str:
-    if self.mode == "roll" and self.phase != "ask":
+    if self.mode == "park" or self.mode == "roll" and self.phase != "ask":
       return "太快了，要時速 5 以下" if CS.vEgo > MAX_SPEED else ""
     return ("" if CS.standstill and CS.vEgo < 0.05 else "車子在動") or ("" if CS.brakePressed else "沒有踩煞車") or ("踩到油門" if CS.gasPressed else "")
 
@@ -90,7 +100,7 @@ class ParkSteer:
     self.hands = None if abs(self.torque) < HANDS else self.hands if self.hands is not None else now
     return ("" if CS.canValid else "CAN 訊號不正常") or self.pedals(CS) or \
            ("OP 還開著" if CC.enabled or CC.latActive else "") or ("" if CS.gearShifter in (gear.drive, gear.reverse) else "只能在 D 或 R，P 檔方向機不給轉") or \
-           ("方向燈開著" if signalling or CS.leftBlinker or CS.rightBlinker else "") or \
+           ("方向燈開著" if signalling or self.mode != "park" and (CS.leftBlinker or CS.rightBlinker) else "") or \
            ("" if now - min(self.wheel[1], self.answer[1], self.state[1]) < FRESH else "收不到方向盤或停車電腦的訊號") or \
            ("" if self.state[0] == STANDBY else "原廠自動停車在用") or ("方向機報故障" if self.fault else "") or \
            ("方向盤有人在抓" if self.hands is not None and now - self.hands > HANDS_TIME else "")
@@ -99,6 +109,12 @@ class ParkSteer:
     if not self.supported:
       return []
     asked, self.asked = self.asked, None
+    session, order, stamp = self.order
+    parks = order is not None and now - stamp < PARK_FRESH and CS.gearShifter in (structs.CarState.GearShifter.drive, structs.CarState.GearShifter.reverse)
+    if self.phase is not None and self.mode == "park" and not parks:
+      self.phase = self.began = None  # it does not want the wheel now, or the driver shifts
+    if self.phase is None and parks and session != self.refused:
+      asked = "park"
     if self.phase is None and asked is None:
       return []
     dt, self.last = min(max(now - self.last, 0.0), 0.02), now
@@ -107,7 +123,7 @@ class ParkSteer:
       self.phase, self.mode, self.since, self.start, self.way, self.behind, self.hands = "ask", asked, now, angle, 0.0, None, None
       self.seen = {"mode": asked, "start": angle, "most_left": angle, "most_right": angle, "way": 0.0, "fastest": 0.0, "off": 0.0, "drops": 0}
       self.drops = []
-    why = self.trouble(CS, CC, signalling, now) or ("" if self.phase != "ask" or abs(angle) < MAX_START else "方向盤先回正一點")
+    why = self.trouble(CS, CC, signalling, now) or ("" if self.phase != "ask" or self.mode == "park" or abs(angle) < MAX_START else "方向盤先回正一點")
     self.way += CS.vEgo * dt
     self.seen |= {"most_left": max(self.seen["most_left"], angle), "most_right": min(self.seen["most_right"], angle), "fault": self.fault,
                   "way": round(self.way, 1), "fastest": max(self.seen["fastest"], round(CS.vEgo * 3.6, 1))}
@@ -123,7 +139,7 @@ class ParkSteer:
         if self.phase == "ask":
           self.step, self.stay, self.seen["answered"], self.began = 0, None, True, now
         self.phase, self.since, self.wanted, self.behind = "steer", now, angle, None
-      elif now - self.since > ASK_TIME:
+      elif now - self.since > (PARK_ASK_TIME if self.mode == "park" else ASK_TIME):
         self.end("方向機沒有答應", now)
         return []
       else:
@@ -139,7 +155,7 @@ class ParkSteer:
     return self.turn(angle, dt, now)
 
   def turn(self, angle, dt, now):
-    rate, steps, relative = MODES[self.mode]
+    rate, steps, relative = MODES[self.mode] if self.mode != "park" else (PARK_RATE, [(self.order[1], math.inf)], False)
     target, stay = steps[self.step]
     target += self.start if relative else 0.0
     self.wanted += min(max(target - self.wanted, -rate * dt), rate * dt)
@@ -149,7 +165,7 @@ class ParkSteer:
     if self.behind is not None and now - self.behind > LAG_TIME:
       self.end("方向盤沒有跟著轉", now)
       return []
-    if self.wanted == target:
+    if self.wanted == target and self.mode != "park":
       self.stay = self.stay if self.stay is not None else now
       if now - self.stay >= stay or stay == math.inf and (self.way >= ROLL or now - self.stay > ROLL_TIME):
         self.step, self.stay = self.step + 1, None

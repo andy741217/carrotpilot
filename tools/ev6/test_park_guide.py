@@ -1,0 +1,147 @@
+"""The guide for a parking: a driver who does what the phone says, a car with a slow steering wheel, and sensors that are a little wrong"""
+import math
+import random
+import time
+import unittest
+from unittest import mock
+
+from openpilot.system.mapweb import park_guide as module
+from openpilot.system.mapweb.park_guide import ParkGuide, Space, curvature, move, plan, way_back, wheel
+from openpilot.system.mapweb.spaces import Spaces
+
+
+class Drive:
+  def __init__(self, seed=None, side="left", speed=0.55):
+    self.random = random.Random(seed)
+    exact = seed is None
+    self.exact, self.scale = exact, 1.0 if exact else self.random.gauss(1, 0.007)
+    self.turned, self.bias = (1.0, 0.0) if exact else (self.random.gauss(1, 0.006), math.radians(self.random.gauss(0, 0.02)))
+    self.guide, self.here, self.now, self.real = ParkGuide(), Spaces(), 100.0, (0.0, 0.0, 0.0)
+    self.gear, self.wheel, self.speed, self.wanted, self.usual, self.react = "D", 0.0, 0.0, None, speed, 0.0
+    self.side, self.sign, self.least, self.says, self.free = side, 1 if side == "left" else -1, 9.0, [], True
+    self.space = Space(-self.guide.BACK_OF_US, self.guide.FACE, self.guide.WIDTH)
+    with mock.patch.object(module.time, "monotonic", lambda: self.now):
+      self.guide.press({"side": side})
+
+  def step(self):
+    self.now += 0.05
+    step = self.speed * 0.05 * (-1 if self.gear == "R" else 1)
+    before, self.real = self.real, move(self.real, self.wheel, step)
+    self.here.move(self.now, step / 0.05 * self.scale, self.wheel, (self.real[2] - before[2]) / 0.05 * self.turned + self.bias)
+    self.guide.heard = self.now
+    shown, order = self.guide.update(self.now, self.here, self.gear, self.wheel, self.speed, self.free)
+    if shown is None:
+      return None
+    say = shown["say"]
+    if not self.says or self.says[-1].split(" ")[0] != say.split(" ")[0]:
+      self.says.append(say)
+    if order is not None and order["steer"]:
+      self.wanted = order["angle"]
+      self.wheel += min(max(self.wanted - self.wheel, -4.5), 4.5)
+    x, y, h = self.real
+    self.least = min(self.least, self.space.room([(x, self.sign * y, self.sign * h)]))
+    go = say.startswith("慢慢")
+    if go:
+      target = self.usual if self.exact else self.usual + self.random.uniform(-0.2, 0.25)
+      self.speed += min(max(target - self.speed, -0.04), 0.03)
+      self.react = 0.0 if self.exact else self.random.uniform(0.1, 0.5)
+    else:
+      self.react -= 0.05
+      if self.react <= 0:
+        self.speed = max(0.0, self.speed - 0.1)
+    if self.speed == 0 and "掛" in say and "P" not in say:
+      self.gear = say[-1]
+    return shown
+
+  def run(self, seconds=240):
+    for _ in range(round(seconds * 20)):
+      shown = self.step()
+      if shown is None or shown["stage"] in ("done", "end"):
+        break
+    return shown
+
+  def off(self):
+    x, _, h = self.real
+    return x - self.space.middle, math.degrees(self.sign * h) + 90
+
+
+@mock.patch.object(ParkGuide, "RESULT", "/nonexistent")
+class TestParkGuide(unittest.TestCase):
+  def test_the_bend_of_the_steering_wheel(self):
+    self.assertAlmostEqual(curvature(441), 0.181, delta=0.003)  # measured
+    for angle in (-430, -100, 0, 30, 430):
+      self.assertAlmostEqual(wheel(curvature(angle)), angle, places=3)
+
+  def test_parks_on_both_sides(self):
+    for side in ("left", "right"):
+      drive = Drive(side=side)
+      shown = drive.run()
+      self.assertEqual(shown["stage"], "done", drive.says)
+      off, turned = drive.off()
+      self.assertLess(abs(off), 0.05)
+      self.assertLess(abs(turned), 1.5)
+      self.assertGreater(drive.least, 0.1)
+      self.assertEqual([s.split(" ")[0] for s in drive.says if "慢慢" in s or "掛" in s], ["慢慢往前", "踩住煞車，掛", "慢慢倒車", "停好了，掛"], drive.says)
+
+  def test_a_driver_and_sensors_that_are_not_exact(self):
+    offs = []
+    for seed in range(24):
+      drive = Drive(seed, ("left", "right")[seed % 2])
+      shown = drive.run()
+      self.assertEqual(shown["stage"], "done", (seed, drive.says, shown["hint"]))
+      offs.append(abs(drive.off()[0]))
+    self.assertLess(sorted(offs)[len(offs) * 8 // 10], 0.25, sorted(offs))
+    self.assertLess(max(offs), 0.6)
+
+  def test_what_ends_it(self):
+    for name, change, why in (("phone", lambda d: setattr(d, "quiet", True), "手機"), ("engaged", lambda d: setattr(d, "free", False), "OP"),
+                              ("can", lambda d: setattr(d.here, "move", lambda *a: None) or setattr(d.here, "t", d.now - 1.0), "車速"),
+                              ("button", lambda d: d.guide.press({"side": ""}), "停止"),
+                              ("card", lambda d: setattr(d.guide, "let_go", lambda: "方向盤有人在抓"), "有人在抓")):
+      drive = Drive()
+      for _ in range(100):
+        drive.step()
+      change(drive)
+      if name == "phone":
+        drive.now += 5.0
+        drive.here.move(drive.now, 0.0, 0.0)
+        shown, order = drive.guide.update(drive.now, drive.here, drive.gear, drive.wheel, 0.0, True)
+      else:
+        shown = drive.step()
+        _, order = drive.guide.update(drive.now, drive.here, drive.gear, drive.wheel, 0.0, drive.free)
+      self.assertEqual(shown["stage"], "end", name)
+      self.assertIn(why, shown["hint"])
+      self.assertFalse(order["steer"])  # once more, so that the wheel is let go at once
+
+  def test_does_not_start_while_rolling_or_engaged(self):
+    for speed, free in ((1.0, True), (0.0, False)):
+      drive = Drive()
+      drive.speed, drive.free = speed, free
+      self.assertEqual(drive.step()["stage"], "end")
+
+  def test_never_steers_out_of_gear(self):
+    drive = Drive()
+    for _ in range(3000):
+      shown, order = drive.guide.update(drive.now, drive.here, drive.gear, drive.wheel, drive.speed, True)
+      if "掛" in shown["say"]:
+        self.assertFalse(order and order["steer"])
+      if drive.step()["stage"] == "done":
+        break
+
+  def test_plan_keeps_away_from_everything(self):
+    for face, width in ((3.8, 2.7), (4.0, 2.7), (4.5, 2.8)):
+      space = Space(-1.0, face, width)
+      room, angle, ahead = plan((0.0, 0.0, 0.0), space)
+      poses = [(0.0, 0.0, 0.0)]
+      for _ in range(round(ahead / 0.1)):
+        poses.append(move(poses[-1], angle, 0.1))
+      self.assertGreater(space.room(poses + way_back(poses[-1], space)), 0.1)
+      self.assertGreaterEqual(room, 0.12)
+    self.assertIsNone(plan((0.0, 0.0, 0.0), Space(-1.0, 2.6, 2.5)))  # as close as his first parking: not in one go
+    started = time.monotonic()
+    plan((0.0, 0.0, 0.0), Space(-1.0, 4.0, 2.7))
+    self.assertLess(time.monotonic() - started, 1.0)
+
+
+if __name__ == "__main__":
+  unittest.main()

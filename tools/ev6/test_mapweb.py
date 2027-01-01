@@ -314,6 +314,54 @@ class TestSpaces(unittest.TestCase):
       self.assertIsNone(found.show())
 
 
+class TestGuide(unittest.TestCase):
+  """From the phone to the order for the steering, see test_park_guide.py for the parking itself"""
+  def test_press_to_order(self):
+    with tempfile.TemporaryDirectory() as root:
+      snapshot, trip, now = server.Snapshot(root, 1.52, True), server.Trip(Params()), time.monotonic()
+      trip.park_button, trip.guide = snapshot.park_button, snapshot.guide
+      snapshot.guide.RESULT = root + "/result"
+      car = car_state()
+      car.vEgo, car.gearShifter = 0.0, "drive"
+      def look():
+        nonlocal now
+        now += 0.05
+        snapshot.spaces.spaces.move(now, 0.0, 0.0)
+        return json.loads(snapshot.update(Sm(carState=car), now))
+      self.assertNotIn("guide", look())
+      answer = trip.handle("/guide", {"side": "left"})
+      out = look()
+      self.assertEqual((out["guide"]["stage"], out["guide"]["id"]), ("ahead", answer["id"]))
+      self.assertNotIn("park", out)
+      self.assertEqual((snapshot.park_order["steer"], snapshot.park_order["stop"]), (True, True))
+      self.assertLess(snapshot.park_order["angle"], -200)  # the front swings out to the right first
+      trip.handle("/guide", {"side": ""})
+      self.assertEqual(look()["guide"]["stage"], "end")
+      self.assertFalse(snapshot.park_order["steer"])
+      trip.handle("/guide", {"side": ""})
+      self.assertNotIn("guide", look())
+      with self.assertRaises(ValueError):
+        trip.handle("/guide", {"side": "up"})
+
+  def test_turning_from_the_yaw_sensor(self):
+    from openpilot.cereal import messaging
+    from openpilot.system.mapweb.spaces import SpacesFeed
+    feed, t = SpacesFeed(), 10.0
+    for seconds, speed, yaw in ((3.0, 0.0, 0.3), (9.0, 1.0, 10.3)):  # what it says while we stand is its error
+      for _ in range(round(seconds * 100)):
+        t += 0.01
+        event = messaging.new_message("can", 3)
+        event.logMonoTime = round(t * 1e9)
+        raw = round(speed * 3.6 / 0.03125)
+        wheels = (sum(raw << b for b in (64, 80, 96, 112))).to_bytes(24, "little")
+        for frame, address, data in zip(event.can, (0xA0, 0x4A, 0x270), (wheels, (round((yaw + 163.84) / 0.005) << 64).to_bytes(32, "little"), bytes(32)), strict=True):
+          frame.address, frame.src, frame.dat = address, 0, data
+        feed.message(event.to_bytes())
+    self.assertAlmostEqual(math.degrees(feed.spaces.heading), 90.0, delta=1.0)
+    self.assertAlmostEqual(feed.spaces.x, 5.73, delta=0.1)
+    self.assertAlmostEqual(feed.spaces.y, 5.73, delta=0.1)
+
+
 class TestParkButton(unittest.TestCase):
   def setUp(self):
     self.button = server.ParkButton()

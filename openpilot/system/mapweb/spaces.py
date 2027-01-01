@@ -36,13 +36,15 @@ class Spaces:
     self.parts = {1: {}, -1: {}}
     self.mark, self.mark_seen = None, 0.0  # the way at which to stop
 
-  def move(self, t, speed, angle):
-    """speed in m/s, negative in reverse, and the steering wheel in degrees, positive to the left"""
+  def move(self, t, speed, angle, yaw=None):
+    """speed in m/s, negative in reverse, the steering wheel in degrees and the turning in rad/s where it is known, positive to the left"""
     if self.t is not None and 0 <= t - self.t < 0.5:
       step = speed * (t - self.t)
-      self.heading += math.tan(math.radians(angle / STEER_RATIO)) / WHEELBASE * UNDERSTEER * step
+      turned = math.tan(math.radians(angle / STEER_RATIO)) / WHEELBASE * UNDERSTEER * step if yaw is None else yaw * (t - self.t) if step else 0.0
+      self.heading += turned / 2
       self.x += math.cos(self.heading) * step
       self.y += math.sin(self.heading) * step
+      self.heading += turned / 2
       self.way += abs(step)
     elif self.t is not None:
       self.scans.clear()  # nobody knows where we are now
@@ -159,8 +161,9 @@ class Spaces:
 
 class SpacesFeed:
   """The same out of the serialized `can` events. The body's CAN and the radars are on bus 0 and 1, or on 1 and 0 with openpilot switched off"""
-  SPEED, WHEEL, GEAR = 0xA0, 0x125, 0x35
-  SIZES = {SPEED: 24, WHEEL: 16, GEAR: 32}
+  SPEED, WHEEL, GEAR, YAW = 0xA0, 0x125, 0x35, 0x4A
+  SIZES = {SPEED: 24, WHEEL: 16, GEAR: 32, YAW: 32}
+  CREEPING = 0.03  # m/s, less is standing
   RADARS = {base + i: (side, i) for base, side in ((0x270, 1), (0x288, -1)) for i in range(8)}
   RAW = [a.to_bytes(4, "little") for a in RADARS]
 
@@ -168,6 +171,7 @@ class SpacesFeed:
     self.spaces = Spaces()
     self.speed = self.wheel = 0.0
     self.back = False
+    self.yaw, self.still, self.stood = None, None, 0  # rad/s, what the sensor says while we stand, and for how many events
     self.wait = 0
 
   def message(self, raw):
@@ -186,7 +190,14 @@ class SpacesFeed:
           radar.append((*self.RADARS[address], bytes(frame.dat)))
       elif address in self.SIZES and len(frame.dat) == self.SIZES[address]:
         self.body(address, bytes(frame.dat))
-    self.spaces.move(event.logMonoTime / 1e9, -self.speed if self.back else self.speed, self.wheel)
+    if self.speed < self.CREEPING:
+      self.speed, self.stood = 0.0, self.stood + 1
+      if self.yaw is not None and self.stood > 20:  # the car has settled
+        self.still = self.yaw if self.still is None else self.still + 0.03 * (self.yaw - self.still)
+    else:
+      self.stood = 0
+    yaw = self.yaw - self.still if self.yaw is not None and self.still is not None else None
+    self.spaces.move(event.logMonoTime / 1e9, -self.speed if self.back else self.speed, self.wheel, yaw)
     if self.speed > MAX_SPEED:
       self.wait = 20  # nothing to look for, look at the speed again soon
       return
@@ -198,6 +209,8 @@ class SpacesFeed:
       self.back = data[24] & 7 == 7
     elif address == self.WHEEL:
       self.wheel = int.from_bytes(data[3:5], "little", signed=True) / 10
+    elif address == self.YAW:
+      self.yaw = math.radians(int.from_bytes(data[8:10], "little") * 0.005 - 163.84)
     else:
       value = int.from_bytes(data, "little")
       self.speed = sum(value >> bit & 0x3FFF for bit in (64, 80, 96, 112)) / 4 * 0.03125 / 3.6

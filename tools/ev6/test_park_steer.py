@@ -1,4 +1,5 @@
 """The steering test: what it sends, and everything that ends it"""
+import math
 import unittest
 from types import SimpleNamespace as Obj
 
@@ -152,6 +153,59 @@ class TestParkSteer(unittest.TestCase):
           count = len(car.sent)
           car.step(50)
           self.assertEqual(len(car.sent), count, name)  # and it stays off
+
+  def park(self, car, angle, frames, session=7):
+    for i in range(frames):
+      if i % 10 == 0:
+        car.test.follow(session, angle, car.now)
+      car.step()
+
+  def test_follows_the_phone(self):
+    car = Car(angle=380.0)  # a parking goes on with the wheel far turned
+    car.CS.brakePressed, car.CS.leftBlinker = False, True
+    self.park(car, -430.0, 1200)
+    self.assertIsNone(car.test.result)
+    self.assertAlmostEqual(car.angle, -430.0, delta=2.0)
+    car.CS.vEgo, car.CS.standstill = 0.6, False
+    self.park(car, -100.0, 600)
+    self.assertAlmostEqual(car.angle, -100.0, delta=2.0)
+    count = len(car.sent)
+    self.park(car, None, 100)  # it has enough
+    self.assertEqual(len(car.sent), count)
+    car.CS.gearShifter = Gear.neutral  # on the way from D to R
+    self.park(car, 50.0, 100)
+    self.assertEqual(len(car.sent), count)
+    car.CS.gearShifter = Gear.reverse
+    self.park(car, 50.0, 500)
+    self.assertIsNone(car.test.result)
+    self.assertAlmostEqual(car.angle, 50.0, delta=2.0)
+    self.assertEqual(car.sent[count][0], 4)
+    car.step(100)  # mapweb is gone
+    count = len(car.sent)
+    car.step(100)
+    self.assertEqual(len(car.sent), count)
+
+  def test_what_ends_a_parking(self):
+    for name, change in {"engaged": lambda c: setattr(c.CC, "enabled", True), "fast": lambda c: setattr(c.CS, "vEgo", 1.5),
+                         "hands": lambda c: setattr(c, "torque", -400), "stock": lambda c: setattr(c, "stock", 4),
+                         "fault": lambda c: setattr(c, "fault", True), "held": lambda c: setattr(c, "follows", False)}.items():
+      car = Car()
+      self.park(car, 300.0, 100)
+      change(car)
+      self.park(car, 300.0, 200)
+      self.assertEqual(car.test.result["mode"], "park", name)
+      count = len(car.sent)
+      car.CC.enabled, car.CS.vEgo, car.torque, car.stock, car.fault, car.follows = False, 0.0, 0, 3, False, True
+      self.park(car, 300.0, 200)
+      self.assertEqual(len(car.sent), count, name)  # not again by itself
+      self.park(car, 300.0, 50, session=8)
+      self.assertGreater(len(car.sent), count, name)
+
+  def test_never_a_wild_angle(self):
+    for angle in (9000.0, math.inf, math.nan):
+      car = Car(angle=400.0)
+      self.park(car, angle, 300)
+      self.assertLessEqual(max((abs(a) for _, a in car.sent), default=0.0), 430.0)
 
   def test_not_with_the_wheel_far_turned(self):
     self.assertEqual(self.start(angle=320.0).step()["why"], "方向盤先回正一點")

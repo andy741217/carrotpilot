@@ -35,6 +35,7 @@ import numpy as np
 from openpilot.selfdrive.car.moving import STEER_TO_CURVE, ground_speed, turn_rate
 from openpilot.selfdrive.navigation import google_guide, offline_route
 from openpilot.system.mapweb.lane_log import LaneLog
+from openpilot.system.mapweb.park_guide import ParkGuide
 from openpilot.system.mapweb.road_map import LaneCount, OwnRoad, keep_dashes, markings, repaint, street_lamps, surfaces
 from openpilot.system.mapweb.stock_camera import StockCamera
 from openpilot.system.mapweb.vehicle_types import Recogniser
@@ -454,6 +455,7 @@ class Snapshot:
     self.spaces = SpacesFeed()
     self.space_t, self.space = -math.inf, None
     self.park_button, self.park_order, self.park_press = ParkButton(), None, 0
+    self.guide = ParkGuide()
     self.park_way = 0.0
     self.recogniser = None  # what the picture of the C4 shows, see vehicle_types.py
     self.loader = tiles.RoadLoader(Path(map_root) / "offline", log)
@@ -578,7 +580,12 @@ class Snapshot:
     if search is None:
       self.spaces.spaces.mark = None
     self.park_order = search and {"session": search["id"], "stop": search["stop"] is not None, "hasMark": go is not None, "mark": go or 0.0}
-    park = self.park(cs, now, search)
+    gear = {"drive": "D", "reverse": "R"}.get(str(getattr(cs, "gearShifter", "")), "")
+    guide, order = self.guide.update(now, self.spaces.spaces, gear, self.spaces.wheel, self.spaces.speed, cs is not None and not engaged)
+    self.park_order = order or self.park_order
+    if guide is not None:
+      out["guide"] = guide
+    park = self.park(cs, now, search) if guide is None else None
     if park is not None:
       out["park"] = park
     if cs is None:  # also with openpilot switched off, as for a parking by the car itself: the small picture is all that there is then
@@ -953,7 +960,7 @@ class Trip:
     self.params = params
     self.places = Places()
     self.signal = PhoneSignal(params)
-    self.park_button = None
+    self.park_button = self.guide = None
     self.quick = Quick(params)
     self.router = offline_route.OfflineRouter()
 
@@ -994,6 +1001,8 @@ class Trip:
       return self.signal.press(data)
     elif path == "/seek" and self.park_button is not None:
       return self.park_button.press(data)
+    elif path == "/guide" and self.park_button is not None:
+      return self.guide.press(data)
     elif path == "/autosignal":
       if not isinstance(data["on"], bool):
         raise ValueError("on")
@@ -1261,7 +1270,7 @@ def main():
     snapshot.lane_log = LaneLog(log=cloudlog.warning)
 
     snapshot.recogniser = recogniser
-    snapshot.park_button = park_button
+    snapshot.park_button, snapshot.guide = park_button, guide
     pm = messaging.PubMaster(["parkSearch"])
     camera, can = StockCamera(1.52), []
 
@@ -1302,6 +1311,7 @@ def main():
   params = Params()
   trip = Trip(params)
   trip.park_button = park_button = ParkButton()
+  trip.guide = guide = ParkGuide()
   recogniser = Recogniser(lambda: feed.watching > 0, lambda: not params.get_bool("IsOffroad"), lambda: not params.get_bool("NetworkMetered"),
                           cloudlog.warning)
   while True:
