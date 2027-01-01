@@ -265,6 +265,14 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.LOW, VisualAlert.none, AudibleAlertSP.promptSingleHigh, 4.),
   },
 
+  EventNameSP.turnEaseOff: {
+    ET.PERMANENT: Alert(
+      "Ease Off the Accelerator",
+      "Steering is at its limit in this turn",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.LOW, VisualAlert.none, AudibleAlertSP.promptSingleHigh, 2.),
+  },
+
   EventNameSP.overtaking: {
     ET.WARNING: Alert(
       "Overtaking on the Left",

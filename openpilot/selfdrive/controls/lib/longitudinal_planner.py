@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
+import math
 import time
 
 import numpy as np
 
 import openpilot.cereal.messaging as messaging
+from openpilot.cereal import custom
 from opendbc.car.interfaces import ACCEL_MIN, ACCEL_MAX
 from openpilot.common.constants import CV
 from openpilot.common.filter_simple import FirstOrderFilter
@@ -11,7 +13,7 @@ from openpilot.common.realtime import DT_MDL
 from openpilot.selfdrive.modeld.constants import ModelConstants
 from openpilot.selfdrive.controls.lib.accel_boost import AccelBoost
 from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
-from openpilot.selfdrive.controls.lib.ev6_curve_limit import CurveSlowdown, read_enabled as slow_in_curves
+from openpilot.selfdrive.controls.lib.ev6_curve_limit import TURN_PARAM, CurveSlowdown, TurnSlowdown, read_enabled as slow_in_curves
 from openpilot.selfdrive.controls.lib.longcontrol import LongCtrlState
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import LongitudinalMpc, LongitudinalPlanSource
 from openpilot.selfdrive.controls.lib.longitudinal_mpc_lib.long_mpc import T_IDXS as T_IDXS_MPC
@@ -51,6 +53,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.turn_speed = TurnSpeed()
     self.curve_slowdown = CurveSlowdown(dt) if CP.carFingerprint == "KIA_EV6" and slow_in_curves() else None
     self.slowing_in_curve = False
+    self.turn_slowdown = TurnSlowdown(dt) if CP.carFingerprint == "KIA_EV6" and slow_in_curves(key=TURN_PARAM) else None
+    self.slowing_in_turn = False
     self.cut_in = CutIn(CP)
     self.arrival = Arrival()
     self.park_search = ParkSearch(self.dt)
@@ -163,6 +167,11 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       if most is not None:
         candidates.append((most, LongitudinalPlanSource.cruise, False))
 
+    if self.turn_slowdown is not None:  # also while the driver has the pedals, for the hint
+      most = self.update_turn_slowdown(sm, v_ego, not reset_state and sm['carControl'].longActive, a_prev)
+      if most is not None:
+        candidates.append((most, LongitudinalPlanSource.cruise, False))
+
     if not reset_state:
       most = self.cut_in.update(sm, a_prev, time.monotonic())
       if most is not None:  # it can only lower the acceleration
@@ -173,6 +182,20 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
+
+  def update_turn_slowdown(self, sm, v_ego, can_brake, a_prev):
+    CS, controls = sm['carState'], sm['controlsState']
+    # curvature to degrees at the wheel, right positive to left positive. Slip is small below 40 km/h
+    behind = -math.degrees((controls.desiredCurvature - controls.curvature) * self.CP.wheelbase * max(sm['vehicleParameters'].steerRatio, 0.1))
+    sent = sm['carOutput'].actuatorsOutput.torqueOutputCan
+    most = self.turn_slowdown.update(sent, CS.steeringAngleDeg, behind, v_ego, sm['carControl'].latActive, CS.steeringPressed, can_brake, a_prev)
+    if self.turn_slowdown.hint and not CS.brakePressed:
+      self.events_sp.add(custom.OnroadEventSP.EventName.turnEaseOff)
+    if (most is not None) != self.slowing_in_turn or self.turn_slowdown.hint:
+      self.slowing_in_turn = most is not None
+      what = 'hint' if self.turn_slowdown.hint else 'on' if self.slowing_in_turn else 'off'
+      cloudlog.info(f"turn slowdown {what} at {v_ego * 3.6:.0f} km/h, {CS.steeringAngleDeg:.0f} deg, {behind:.0f} behind, torque {sent:.0f}")
+    return most
 
   def publish(self, sm, pm):
     plan_send = messaging.new_message('longitudinalPlan')
