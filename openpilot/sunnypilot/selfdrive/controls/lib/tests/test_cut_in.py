@@ -11,9 +11,14 @@ KPH = 1 / 3.6
 X = np.linspace(0, 100, 33)
 
 
+def vehicle(d, y, speed, across=0.0, accel=0.0, number=7, sure=True, sources=2, length=4.4):
+  """One of allAround. d: m from our front bumper to its rear one, negative behind us. speed, across: m/s over the ground"""
+  return Obj(number=number, x=d + 2.1, y=y, ahead=speed, left=across, accel=accel, length=length, kind=2, sources=sources, sure=sure)
+
+
 class Drive:
   def __init__(self, speed=90, bend=0.0, noise=0.0, lead=None, **car):
-    self.CS = Obj(**({"vEgo": speed * KPH, "leftBlinker": False, "rightBlinker": False} | car))
+    self.CS = Obj(**({"vEgo": speed * KPH, "leftBlinker": False, "rightBlinker": False, "steeringAngleDeg": 0.0} | car))
     curve = bend * X ** 2 / 2
     self.sm = {"carState": self.CS, "radarState": Obj(leadOne=Obj(present=lead is not None, dRel=lead or 0.0)),
                "modelV2": Obj(laneLines=[Obj(x=X, y=curve + y) for y in (-5.2, -1.75, 1.75, 5.2)], laneLineProbs=[0.8] * 4)}
@@ -23,7 +28,10 @@ class Drive:
     self.hint.receive = lambda: None
     self.random, self.noise, self.t, self.bend = np.random.default_rng(1), noise, 100.0, bend
 
-  def go(self, d=25.0, y=3.5, faster=-15, across=0.0, seconds=4.0, until=0.0, source="frontRadar", number=40):
+  def see(self, vehicles):
+    self.hint.around.take(Obj(vehicles=vehicles, front=True, corner=True), self.t)
+
+  def go(self, d=25.0, y=3.5, faster=-15, across=0.0, seconds=4.0, until=0.0, number=40):
     """A car that moves over with `across` m/s until it is `until` m from the middle. Returns the accelerations"""
     out, side = [], np.sign(y)
     for _ in range(round(seconds / 0.05)):
@@ -32,9 +40,9 @@ class Drive:
       vy = -side * across if abs(y) > until else 0.0
       y += vy * 0.05
       road = -self.bend * d ** 2 / 2
-      self.hint.points = [Obj(trackId=number, radarSource=source, measured=True, dRel=d, yRel=y + road + self.random.normal(0, self.noise),
-                              vRel=faster * KPH, yvRel=vy + self.random.normal(0, self.noise))]
-      self.hint.points_t = self.t
+      turn = ci.turn_rate(self.CS.vEgo, self.CS.steeringAngleDeg)
+      self.see([vehicle(d, y + road + self.random.normal(0, self.noise), self.CS.vEgo + faster * KPH,
+                        vy + turn * (d + 2.1 + ci.AXLE) + self.random.normal(0, self.noise), number=number)])
       out.append(self.hint.update(self.sm, 0.0, self.t))
     return out
 
@@ -46,9 +54,9 @@ def braked(out):
 class TestCutIn(unittest.TestCase):
   def test_a_slower_car_moves_over(self):
     for y in (3.5, -3.5):
-      for source in ci.SOURCES:
-        out = Drive().go(y=y, across=1.0, source=source)
-        self.assertTrue(braked(out), (y, source))
+      for d in (25.0, 8.0):  # also right beside our front, where only the corner radars look
+        out = Drive().go(d=d, y=y, across=1.0, faster=-15 if d > 10 else -4)
+        self.assertTrue(braked(out), (y, d))
         first = next(i for i, a in enumerate(out) if a is not None) * 0.05
         self.assertLess(3.5 - 1.0 * first, 2.7 + 0.5)          # it reacts while the car is still in its own lane
         self.assertGreater(3.5 - 1.0 * first, 1.75)
@@ -67,29 +75,6 @@ class TestCutIn(unittest.TestCase):
         self.assertFalse(braked(Drive(noise=noise).go(y=y, seconds=20, faster=-2)), (noise, y))
     self.assertFalse(braked(Drive().go(y=3.8, across=0.8, until=2.8)[:12]))   # a short sway in its lane
 
-  def beside(self, across, noise, d=6.0, faster=-4, double=False, seconds=4.0):
-    """Only the corner radars see it, right beside our front"""
-    drive = Drive()
-    out, y = [], 3.5
-    for _ in range(round(seconds / 0.05)):
-      drive.t += 0.05
-      d += faster * KPH * 0.05
-      y -= across * 0.05
-      wander = drive.random.normal(0, noise)
-      drive.hint.beside = [Obj(trackId=2150, radarSource="corner430", measured=True, dRel=d, yRel=y + wander, vRel=faster * KPH, yvRel=0.0)]
-      drive.hint.points = [Obj(trackId=40, radarSource="frontRadar", measured=True, dRel=d + 0.2, yRel=y, vRel=faster * KPH, yvRel=-across)] if double else []
-      drive.hint.points_t = drive.t
-      self.assertEqual(len(drive.hint.seen()), int(d > 0.0))
-      out.append(drive.hint.update(drive.sm, 0.0, drive.t))
-    return out
-
-  def test_right_beside_us_the_corner_radars_see_it(self):
-    for noise in (0.0, 0.05):
-      self.assertTrue(braked(self.beside(1.0, noise, seconds=2.5)), noise)
-    self.assertTrue(braked(self.beside(1.0, 0.0, double=True, seconds=2.5)))
-    for noise in (0.05, 0.1, 0.15):
-      self.assertFalse(braked(self.beside(0.0, noise, faster=-1, d=9.0, seconds=20)), noise)
-
   def test_a_bend_is_no_cut_in(self):
     for bend in (1 / 400, -1 / 400, 1 / 200):
       self.assertFalse(braked(Drive(bend=bend).go(d=45.0, faster=-20, seconds=5)), bend)
@@ -99,7 +84,11 @@ class TestCutIn(unittest.TestCase):
     self.assertFalse(braked(Drive(speed=25).go(faster=-5, **slow)))
     self.assertFalse(braked(Drive(leftBlinker=True).go(**slow)))
     self.assertFalse(braked(Drive(lead=15.0).go(d=40.0, faster=-3, **slow)))  # behind the car we follow
-    self.assertFalse(braked(Drive().go(source="corner430", **slow)))
+    for what in ({"sure": False}, {"sources": 0}):  # a glimpse, and one that nobody sees now
+      drive = Drive()
+      see = drive.see
+      drive.see = lambda vehicles, see=see, what=what: see([Obj(**(vars(k) | what)) for k in vehicles])
+      self.assertFalse(braked(drive.go(**slow)))
     drive = Drive()
     drive.sm["modelV2"].laneLineProbs = [0.8, 0.2, 0.8, 0.8]
     self.assertFalse(braked(drive.go(**slow)))

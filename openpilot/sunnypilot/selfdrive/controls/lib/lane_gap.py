@@ -1,8 +1,8 @@
 """EV6: is there room in the lane to our left, for the time that a lane change takes. For auto_overtake.py.
 
-The front radar and the corner radars report the same car as several points. Here they become one target each, followed over time, and that gives
-what a single report cannot: whether it speeds up or brakes, whether it comes over from the third lane, and where it is when the radars lose it for a
-moment. Three minutes in town (2027-01-01): both radars put the same car within 0.3 m of each other, in the middle.
+The vehicles come from the one list (allAround). Followed over time it says what a single report cannot: whether one speeds up or brakes, whether it
+comes over from the third lane, and where it is when the radars lose it for a moment. Three minutes in town (2027-01-01): both radars put the same car
+within 0.3 m of each other, in the middle.
 
 Behind us: the distance of UN R171 (rear_guard.needed), for the speed that the other car will have when its driver reacts.
 Ahead: how hard we would have to brake behind the car that is there. No lane change that ends in that.
@@ -12,12 +12,10 @@ What it cannot know: a car that no radar reports, above all one that is further 
 import math
 from collections import deque
 
+from openpilot.selfdrive.car.around import REAR
 from openpilot.selfdrive.car.moving import ground_speed, turn_rate
 from openpilot.sunnypilot.selfdrive.controls.lib.rear_guard import CARS, CLOSEST, LANE, STANDING, WIDER, needed
 
-GATE = 4.0, 1.5, 3.0     # m, m and m/s between a target and a report of it
-LOST = 1.2               # s that a target goes on without a report
-SURE = 0.1               # s that it is followed before it stops a lane change. It counts at once against beginning one
 TREND = 1.0, 0.6         # s of reports for the trends, and the least
 MAX_SPEED_UP, MAX_BRAKE = 2.5, 6.0  # m/s^2 that we believe
 REACTS = 1.5             # s that the car behind goes on speeding up
@@ -41,66 +39,55 @@ def slope(points) -> float:
 
 
 class Target:
-  __slots__ = ("t", "first", "d", "side", "v", "speeds", "sides")
+  __slots__ = ("t", "first", "sure", "d", "side", "v", "speed", "accel", "sides")
 
-  def __init__(self, t, d, side, v, speed):
-    self.t = self.first = t
-    self.d, self.side, self.v = d, side, v  # m from our front bumper to its rear one, m to the left of the middle of our lane, m/s faster than us
-    self.speeds, self.sides = deque([(t, speed)], maxlen=40), deque([(t, side)], maxlen=40)
+  def __init__(self, t):
+    self.first, self.sides = t, deque(maxlen=40)
 
-  def see(self, t, d, side, v, speed):
-    self.t, self.d, self.side, self.v = t, d, side, v
-    for kept, value in ((self.speeds, speed), (self.sides, side)):
-      kept.append((t, value))
-      while t - kept[0][0] > TREND[0]:
-        kept.popleft()
+  def see(self, t, k, d, side, v):
+    self.t, self.sure, self.d, self.side, self.v = t, k.sure, d, side, v  # m from our front bumper to its rear one, m to the left, m/s faster than us
+    self.speed, self.accel = k.ahead, k.accel
+    self.sides.append((t, side))
+    while t - self.sides[0][0] > TREND[0]:
+      self.sides.popleft()
 
-  def trend(self, kept) -> float:
-    return slope(kept) if kept[-1][0] - kept[0][0] >= TREND[1] else 0.0
+  def sideways(self) -> float:
+    return slope(self.sides) if self.sides[-1][0] - self.sides[0][0] >= TREND[1] else 0.0
 
 
 class LaneGap:
   def __init__(self):
-    self.targets, self.t = [], -math.inf
+    self.targets, self.t = {}, -math.inf
+    self.stands = None  # since when something stands in that lane that is no vehicle: cones, a barrier
 
-  def update(self, points, v_ego, steering_deg, moved, t):
-    """One radarTracks message. points: displayPoints. moved: m that we are to the left of the middle of our lane already"""
+  def update(self, vehicles, v_ego, steering_deg, moved, t, points=()):
+    """One allAround message. moved: m that we are to the left of the middle of our lane already. points: of radarTracks, for what stands there"""
     if t <= self.t:
       return
     self.t = t
-    turn = turn_rate(v_ego, steering_deg)
-    bend = turn / max(v_ego, 1.0)
-    seen = []
-    for p in points:
-      if p.measured and math.isfinite(p.dRel) and math.isfinite(p.yRel) and math.isfinite(p.vRel):
-        side = p.yRel - bend * p.dRel ** 2 / 2 + moved
-        if -1.0 < side < THIRD + WIDER * abs(p.dRel):
-          seen.append((p.dRel, side, p.vRel, ground_speed(p.vRel, p.yRel, v_ego, turn)))
-    pairs = []
-    for i, (d, side, v, _) in enumerate(seen):
-      for k in self.targets:
-        miss = abs(d - k.d - k.v * (t - k.t)), abs(side - k.side), abs(v - k.v)
-        if all(m < gate for m, gate in zip(miss, GATE, strict=True)):
-          pairs.append((miss[0] + 2 * miss[1] + miss[2], i, k))
-    used, taken = set(), set()
-    for _, i, k in sorted(pairs, key=lambda q: q[0]):
-      if i not in used:
-        used.add(i)  # a second report of the same car is no second car
-        if id(k) not in taken:
-          taken.add(id(k))
-          k.see(t, *seen[i])
-    for i, one in enumerate(seen):
-      if i not in used and not any(k.t == t and abs(k.d - one[0]) < GATE[0] and abs(k.side - one[1]) < GATE[1] and abs(k.v - one[2]) < GATE[2]
-                                   for k in self.targets):
-        self.targets.append(Target(t, *one))
-    self.targets = [k for k in self.targets if t - k.t < LOST]
+    bend = turn_rate(v_ego, steering_deg) / max(v_ego, 1.0)
+    targets = {}
+    for k in vehicles:
+      d = k.x - REAR
+      side = k.y - bend * d ** 2 / 2 + moved
+      if -1.0 < side < THIRD + WIDER * abs(d) and math.isfinite(k.ahead):
+        one = targets[k.number] = self.targets.get(k.number) or Target(t)
+        one.see(t, k, d, side, k.ahead - v_ego)
+    self.targets = targets
+    turn = bend * max(v_ego, 1.0)
+    blocked = any(p.measured and str(p.radarSource) == "frontRadar" and NEXT_TO < p.dRel < STOPPED and
+                  abs(p.yRel - bend * p.dRel ** 2 / 2 + moved - sum(LANE) / 2) < MIDDLE and
+                  abs(ground_speed(p.vRel, p.yRel, v_ego, turn)) < STANDING for p in points)
+    self.stands = None if not blocked else t if self.stands is None else self.stands
 
   def problem(self, v_ego, lead_speed, begin, now) -> str:
     """Why we cannot be in that lane. begin: before the lane change, where more is asked for than to go on with it"""
-    for k in self.targets:
-      if not begin and k.t - k.first < SURE - 1e-6:
+    if self.stands is not None and self.t - self.stands > STOPPED_TIME:
+      return "something stands there"
+    for k in self.targets.values():
+      if not begin and not k.sure:
         continue
-      d, speed = k.d + k.v * (now - k.t), k.speeds[-1][1]
+      d, speed = k.d + k.v * (now - k.t), k.speed
       room = WIDER * max(-d, 0.0)
       if abs(speed) < STANDING:
         if NEXT_TO < d < STOPPED and abs(k.side - sum(LANE) / 2) < MIDDLE and k.t - k.first > STOPPED_TIME:
@@ -110,18 +97,21 @@ class LaneGap:
         continue  # the other side of the road
       inside = LANE[0] - min(room, 0.8) < k.side < LANE[1] + room
       if not inside:
-        sideways = k.trend(k.sides)
+        sideways = k.sideways()
         inside = k.side > LANE[1] + room and sideways < -SIDEWAYS and k.side + sideways * COMES_OVER < LANE[1] and abs(d) < 60.0
         if not inside:
           continue
-      trend = k.trend(k.speeds)
+      trend = k.accel
       if d < 0.0:
         v = k.v + min(max(trend, 0.0), MAX_SPEED_UP) * REACTS
         want = max(needed(v, v_ego), CLOSEST)
         if begin:
           want = max(want, BEHIND * v_ego, ARRIVES * v)
         if -d - CARS < want:
-          return "car behind speeds up" if -d - CARS >= (max(needed(k.v, v_ego), BEHIND * v_ego, ARRIVES * k.v) if begin else needed(k.v, v_ego)) else "car behind"
+          steady = needed(k.v, v_ego)
+          if begin:
+            steady = max(steady, BEHIND * v_ego, ARRIVES * k.v)
+          return "car behind speeds up" if -d - CARS >= steady else "car behind"
       else:
         if d < NEXT_TO:
           return "car beside"

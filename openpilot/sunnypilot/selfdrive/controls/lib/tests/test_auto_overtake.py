@@ -13,11 +13,13 @@ STATE = log.LaneChangeState
 LEVEL, POLICY = log.DriverMonitoringState.AlertLevel, log.DriverMonitoringState.MonitoringPolicy
 
 
-def point(d, y, faster=0.0, source="corner430", number=2150):
-  return Obj(trackId=number, dRel=d, yRel=y, vRel=faster * KPH, measured=True, radarSource=source)
+def vehicle(d, y, speed, across=0.0, accel=0.0, number=7, sure=True, sources=2, length=4.4):
+  """One of allAround. d: m from our front bumper to its rear one, negative behind us. speed, across: m/s over the ground"""
+  return Obj(number=number, x=d + 2.1, y=y, ahead=speed, left=across, accel=accel, length=length, kind=2, sources=sources, sure=sure)
 
 
-RAIL = point(-20.0, 9.0, -100.0)
+def point(d, y, faster=0.0):
+  return vehicle(d, y, (100 + faster) * KPH)
 
 
 class Drive:
@@ -46,7 +48,7 @@ class Drive:
     a, self.hint, asked = self.auto, False, self.hint
     a.hint = asked
     if self.radar:
-      a.take("radarTracks", Obj(errors=Obj(canError=False, radarFault=False), displayPoints=[*self.points, RAIL]), self.t)
+      a.take("allAround", Obj(vehicles=self.points, front=True, corner=True), self.t)
     a.take("radarState", Obj(leadOne=Obj(present=True, dRel=self.gap, vLead=80 * KPH)), self.t)
     if self.map:
       a.take("liveMapDataSP", Obj(roadName=self.road, speedLimitValid=True, speedLimit=self.limit * KPH), self.t)

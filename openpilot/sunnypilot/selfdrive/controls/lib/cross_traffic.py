@@ -1,6 +1,6 @@
 """EV6: a car, motorcycle or bicycle that comes across in front of us at a junction or out of an alley. It warns, and brakes where openpilot drives.
 
-The corner radars say of everything that moves where it is, how fast it is over the ground and which way it goes. From that: when will it be where we are
+The one list of all vehicles (allAround) says where each is, how fast it is over the ground and which way it goes. From that: when will it be where we are
 going, and will we be there then? Only then it says something. What passes before us or far ahead of us does not count, nor what stands.
 
 While three drives stood at junctions (2027-01-01) the radars had the crossing traffic from 12 to 28 m to the side on, mostly for its whole way, within
@@ -11,28 +11,23 @@ lower the acceleration, and the accelerator of the driver always wins. The car's
 """
 import math
 
-import openpilot.cereal.messaging as messaging
 from opendbc.car.structs import car
 from openpilot.cereal import custom
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.car.all_around import CORNER
+from openpilot.selfdrive.car.around import Around
 from openpilot.selfdrive.car.moving import STEER_TO_CURVE
 
 PARAM = "Ev6CrossTraffic"
 OFF, WARN, BRAKE = 0, 1, 2
 EventName = custom.OnroadEventSP.EventName
 DT = 0.05
-LISTS = (*range(0x241, 0x250), *range(0x279, 0x288))  # as CORNER_OBJECT_* in the DBC
-RAW = [a.to_bytes(4, "little") for a in LISTS]
-SIZE = 24
 MAX_SPEED = 40 / 3.6     # m/s
 SLOWEST = 2.0            # m/s, a bicycle
 ACROSS = 0.7             # sine of the angle between its way and ours: from 45 degrees on
 FARTHEST, ASIDE = 30.0, 40.0  # m ahead and to the side
-FRESH = 0.25             # s without a report
-SEEN, MEASURED = 3, 0.3  # reports before it counts, and s since the last one that was no guess
-JUMP = 2.5               # m, more is another one with the same number
-SAME = 3.0, 3.0          # m and m/s between the two lists for one vehicle
+UNSEEN = 0.3             # s that it may have gone on without being seen
 HALF_WIDTH, LENGTH = 0.95, 4.68  # m, ours
 ITS_HALF_WIDTH = 1.0     # m
 ITS_LENGTH = 1.9, 6.0    # m, what we believe of its length
@@ -49,17 +44,12 @@ JERK = 8.0               # m/s^3
 HOLD = 0.4               # s that it goes on after the last sign
 
 
-def bits(raw, start, size, signed=False):
-  value = raw >> start & ((1 << size) - 1)
-  return value - (1 << size) if signed and value >> (size - 1) else value
-
-
 class Mover:
-  __slots__ = ("t", "sure", "x", "y", "ahead", "left", "length", "count")
+  __slots__ = ("x", "y", "ahead", "left", "length")
 
-  def __init__(self, t, x, y, ahead, left, length, guess):
-    self.t, self.x, self.y, self.ahead, self.left, self.length = t, x, y, ahead, left, length
-    self.sure, self.count = -math.inf if guess else t, 1
+  def __init__(self, k):
+    self.x, self.y, self.ahead, self.left = k.x, k.y, k.ahead, k.left
+    self.length = min(max(k.length, ITS_LENGTH[0]), ITS_LENGTH[1])
 
 
 def meeting(m, v, curve):
@@ -100,11 +90,12 @@ class CrossTraffic:
   def __init__(self, CP):
     self.supported = CP.carFingerprint == "KIA_EV6"
     self.long = CP.openpilotLongitudinalControl
-    self.params, self.mode, self.read, self.sock = Params(), OFF, -math.inf, None
+    self.params, self.mode, self.read = Params(), OFF, -math.inf
+    self.around = Around()
     self.reset()
 
   def reset(self):
-    self.movers = {}
+    self.seen = {}
     self.accel, self.stop, self.side = None, False, None
     self.until = -math.inf
 
@@ -119,8 +110,8 @@ class CrossTraffic:
         self.mode = mode if mode in (WARN, BRAKE) else OFF
       CS = sm["carState"]
       if self.mode == OFF or CS.vEgo > MAX_SPEED or CS.gearShifter != car.CarState.GearShifter.drive:
-        if self.sock is not None:
-          self.sock = None
+        if self.around.sock is not None:
+          self.around.forget()
           self.reset()
         return None
       self.receive()
@@ -131,45 +122,28 @@ class CrossTraffic:
       return None
 
   def receive(self):
-    if self.sock is None:
-      self.sock = messaging.sub_sock("can")
-    for raw in messaging.drain_sock_raw(self.sock):
-      if any(a in raw for a in RAW):
-        event = messaging.log_from_bytes(raw)
-        for frame in event.can:
-          if frame.src in (0, 1) and frame.address in LISTS and len(frame.dat) == SIZE:
-            self.frame(event.logMonoTime * 1e-9, frame.address, bytes(frame.dat))
+    self.around.receive()
 
-  def frame(self, t, address, data):
-    raw = int.from_bytes(data, "little")
-    number, x, speed = bits(raw, 24, 6), bits(raw, 64, 12, True) * 0.1, bits(raw, 128, 10) * 0.1
-    if not number or not -LENGTH < x < FARTHEST + 5.0 or speed < SLOWEST or bits(raw, 58, 2) != 2:
-      return
-    heading = math.radians(bits(raw, 138, 9, True))
-    y, length, guess = bits(raw, 76, 11, True) * 0.1, bits(raw, 41, 7) * 0.1, bits(raw, 61, 1)
-    if abs(math.sin(heading)) < ACROSS or abs(y) > ASIDE:
-      return
-    ahead, left = speed * math.cos(heading), speed * math.sin(heading)
-    key = address >= 0x279, number
-    m, length = self.movers.get(key), min(max(length, ITS_LENGTH[0]), ITS_LENGTH[1])
-    if m is None or t - m.t > FRESH or math.hypot(x - m.x - m.ahead * (t - m.t), y - m.y - m.left * (t - m.t)) > JUMP or m.left * left < 0.0:
-      self.movers[key] = Mover(t, x, y, ahead, left, length, guess)
-      return
-    m.t, m.x, m.y, m.length, m.count = t, x, y, length, m.count + 1
-    m.ahead += 0.4 * (ahead - m.ahead)
-    m.left += 0.4 * (left - m.left)
-    if not guess:
-      m.sure = t
+  def movers(self, now):
+    """What goes across our way, and has been seen just now"""
+    out = []
+    for k in self.around.vehicles if self.around.alive(now) else ():
+      speed = math.hypot(k.ahead, k.left)
+      if k.sources & CORNER:  # the only ones that measure which way it goes
+        self.seen[k.number] = now
+      if k.sure and now - self.seen.get(k.number, -math.inf) < UNSEEN and speed > SLOWEST and abs(k.left) > ACROSS * speed and \
+         -LENGTH < k.x < FARTHEST + 5.0 and abs(k.y) < ASIDE:
+        out.append(Mover(k))
+    self.seen = {number: t for number, t in self.seen.items() if now - t < UNSEEN}
+    return out
 
   def decide(self, CS, events, driving, a_prev, now):
-    self.movers = {key: m for key, m in self.movers.items() if now - m.t < FRESH}
     v, curve = CS.vEgo, CS.steeringAngleDeg * STEER_TO_CURVE
     worst = None
-    for m in self.movers.values():
-      if m.count >= SEEN and now - m.sure < MEASURED:
-        found = danger(m, v, curve)
-        if found is not None and (worst is None or found[1] > worst[1]):
-          worst = *found, m
+    for m in self.movers(now):
+      found = danger(m, v, curve)
+      if found is not None and (worst is None or found[1] > worst[1]):
+        worst = *found, m
     if worst is not None:
       if self.side is None:
         m = worst[2]

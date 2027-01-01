@@ -11,12 +11,9 @@ KPH = 1 / 3.6
 LEFT, RIGHT = ct.EventName.crossTrafficLeft, ct.EventName.crossTrafficRight
 
 
-def report(number, x, y, speed, heading, length=4.4, state=2, guess=0):
-  value = 0
-  for start, size, v in ((24, 6, number), (41, 7, length * 10), (58, 2, state), (61, 1, guess), (64, 12, x * 10), (76, 11, y * 10), (128, 10, speed * 10),
-                         (138, 9, heading)):
-    value |= (round(v) & ((1 << size) - 1)) << start
-  return value.to_bytes(24, "little")
+def vehicle(d, y, speed, across=0.0, accel=0.0, number=7, sure=True, sources=2, length=4.4):
+  """One of allAround. d: m from our front bumper to its rear one, negative behind us. speed, across: m/s over the ground"""
+  return Obj(number=number, x=d + 2.1, y=y, ahead=speed, left=across, accel=accel, length=length, kind=2, sources=sources, sure=sure)
 
 
 class Junction:
@@ -28,12 +25,15 @@ class Junction:
     self.cross.receive = self.receive
     self.CS = Obj(vEgo=speed * KPH, steeringAngleDeg=0.0, gasPressed=gas, gearShifter=car.CarState.GearShifter.drive)
     self.others, self.t, self.a, self.events = [list(o) for o in others], 100.0, 0.0, set()
+    self.cycles = 0
     self.driving, self.drives, self.extra, self.hardest, self.way, self.gap, self.out = driving, drives, {}, 0.0, 0.0, math.inf, None
 
   def receive(self):
-    for i, (x, y, speed, heading) in enumerate(self.others):
-      for address, number in ((0x279, 10 + i), (0x241, 30 + i)):
-        self.cross.frame(self.t, address, report(number, x, y, speed * KPH, heading, **self.extra))
+    self.cycles += 1
+    sure = self.cycles > 2
+    self.cross.around.take(Obj(front=True, corner=True, vehicles=[
+      vehicle(x - 2.1, y, speed * KPH * math.cos(math.radians(way)), speed * KPH * math.sin(math.radians(way)), number=i, **({"sure": sure} | self.extra))
+      for i, (x, y, speed, way) in enumerate(self.others)]), self.t)
 
   def go(self, seconds):
     for _ in range(round(seconds * 20)):
@@ -105,7 +105,7 @@ class TestCrossTraffic(unittest.TestCase):
 
   def test_one_report_or_only_guesses(self):
     self.assertEqual(Junction((9, 14, 25, -90)).go(0.1).events, set())
-    for extra in ({"guess": 1}, {"state": 1}):
+    for extra in ({"sure": False}, {"sources": 0}):
       j = Junction((9, 14, 25, -90))
       j.extra = extra
       self.assertEqual(j.go(2).events, set())

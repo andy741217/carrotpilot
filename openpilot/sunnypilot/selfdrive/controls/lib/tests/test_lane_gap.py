@@ -9,23 +9,27 @@ KPH = 1 / 3.6
 US = 100 * KPH
 
 
+def vehicle(d, y, speed, across=0.0, accel=0.0, number=7, sure=True, sources=2, length=4.4):
+  """One of allAround. d: m from our front bumper to its rear one, negative behind us. speed, across: m/s over the ground"""
+  return Obj(number=number, x=d + 2.1, y=y, ahead=speed, left=across, accel=accel, length=length, kind=2, sources=sources, sure=sure)
+
+
 class Road:
   """Cars: [m from our front bumper to its rear one, m to the left, m/s, m/s^2, m/s to the left]"""
   def __init__(self, *cars, lead=80):
     self.cars, self.gap, self.t, self.lead, self.lost = [list(c) for c in cars], LaneGap(), 10.0, lead * KPH, False
+    self.sure, self.standing = True, ()
 
   def go(self, seconds, steer=0.0):
     for _ in range(round(seconds * 20)):
       self.t += 0.05
-      points = []
       for c in self.cars:
         c[0] += (c[2] - US) * 0.05
         c[1] += c[4] * 0.05
         c[2] += c[3] * 0.05
-        # the front radar and the corner radars see one that is ahead
-        for off in ((0.0, 0.2) if c[0] > 0 else (0.0,)):
-          points.append(Obj(measured=True, dRel=c[0] + off, yRel=c[1] - off, vRel=c[2] - US, trackId=2100, radarSource="corner430"))
-      self.gap.update([] if self.lost else points, US, steer, 0.0, self.t)
+      seen = [] if self.lost else [vehicle(c[0], c[1], c[2], accel=c[3], number=i, sure=self.sure) for i, c in enumerate(self.cars)]
+      points = [Obj(measured=True, radarSource="frontRadar", dRel=d, yRel=y, vRel=-US) for d, y in self.standing]
+      self.gap.update(seen, US, steer, 0.0, self.t, points)
     return self
 
   def why(self, begin=True):
@@ -41,9 +45,6 @@ def ahead(gap, speed, speeds_up=0.0, side=3.5, over=0.0):
 
 
 class TestLaneGap(unittest.TestCase):
-  def test_two_reports_are_one_car(self):
-    self.assertEqual(len(Road(ahead(50, 100), behind(50, 100)).go(1).gap.targets), 2)
-
   def test_behind(self):
     for car, begin, go_on in ((behind(60, 100), "", ""), (behind(25, 100), "car behind", "car behind"), (behind(70, 130), "car behind", ""),
                               (behind(90, 120), "", ""), (behind(50, 90), "", ""), (behind(0, 100), "car behind", "car behind"),
@@ -82,15 +83,21 @@ class TestLaneGap(unittest.TestCase):
   def test_something_stands_in_that_lane(self):
     self.assertEqual(Road(ahead(100, 0)).go(1).why(), "something stands there")
 
-  def test_one_that_the_radars_lose(self):
-    road = Road(behind(40, 130)).go(1)
-    road.lost = True
-    self.assertEqual(road.go(0.8).why(False), "car behind")
-    self.assertEqual(road.go(1.0).why(False), "")
+  def test_cones_or_a_barrier_in_that_lane(self):
+    for place, want in (((40.0, 3.5), "something stands there"), ((40.0, 6.0), ""), ((40.0, 0.0), ""), ((120.0, 3.5), "")):
+      road = Road()
+      road.standing = [place]
+      self.assertEqual(road.go(1).why(), want)
 
   def test_one_glimpse_stops_nothing_that_has_begun(self):
-    road = Road(behind(20, 130)).go(0.05)
-    self.assertEqual((road.why(), road.why(False)), ("car behind", ""))
+    road = Road(behind(20, 130))
+    road.sure = False
+    self.assertEqual((road.go(0.05).why(), road.why(False)), ("car behind", ""))
+
+  def test_gone_is_gone(self):
+    road = Road(behind(20, 130)).go(1)
+    road.lost = True
+    self.assertEqual(road.go(0.1).why(), "")
 
 
 if __name__ == "__main__":

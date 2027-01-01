@@ -9,10 +9,10 @@ The distance is that of UN R171 (systems that change lanes with a driver): the c
 """
 import math
 
-import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.car.moving import ground_speed, turn_rate
+from openpilot.selfdrive.car.around import REAR, Around
+from openpilot.selfdrive.car.moving import turn_rate
 
 PARAM = "Ev6RearGuard"
 REACTS, BRAKES, STAYS = 1.4, 3.0, 1.0  # s, m/s^2, s
@@ -23,9 +23,7 @@ CARS = 8.9               # m that a point behind us (the rear bumper, from our f
 STANDING = 5.0           # m/s over ground, slower things are the roadside
 STRAIGHT, NEAR = 1 / 500, 40.0  # 1/m and m: in a sharper bend nobody knows which lane is ours further back
 SURE, HOLD = 0.1, 0.7    # s that a car is seen before it counts, and still counts when it is gone
-RADAR_AGE = 0.3          # s
-CORNER = "corner430"
-CORNER_FIRST_ID = 2100   # opendbc rear_scan.SURROUND_FIRST_ID: the object lists of the corner radars
+SPEEDS_UP = 2.5          # m/s^2 that we believe
 
 
 def needed(v_rel, v_ego) -> float:
@@ -34,20 +32,18 @@ def needed(v_rel, v_ego) -> float:
   return max(v_rel * REACTS + faster ** 2 / (2 * BRAKES) + v_ego * STAYS, CLOSEST)
 
 
-def too_close(points, v_ego, steering_deg) -> tuple[bool, bool]:
-  """points: radarTracks.displayPoints. Is there a car in the left lane, in the right lane, that is too close behind us"""
-  turn = turn_rate(v_ego, steering_deg)
-  bend = turn / max(v_ego, 1.0)
+def too_close(vehicles, v_ego, steering_deg) -> tuple[bool, bool]:
+  """vehicles: of allAround. Is there one in the left lane, in the right lane, that is too close behind us"""
+  bend = turn_rate(v_ego, steering_deg) / max(v_ego, 1.0)
   sides = [False, False]
-  for p in points:
-    if not (p.measured and p.trackId >= CORNER_FIRST_ID and str(p.radarSource) == CORNER and p.dRel < 0.0 and
-            math.isfinite(p.dRel) and math.isfinite(p.yRel) and math.isfinite(p.vRel)):
+  for k in vehicles:
+    d = k.x - REAR
+    if not k.sure or d >= 0.0 or k.ahead < STANDING or (abs(bend) > STRAIGHT and d < -NEAR):
       continue
-    if ground_speed(p.vRel, p.yRel, v_ego, turn) < STANDING or (abs(bend) > STRAIGHT and p.dRel < -NEAR):
-      continue
-    lateral = p.yRel - bend * p.dRel ** 2 / 2
-    room = WIDER * -p.dRel
-    if LANE[0] - min(room, 0.8) < abs(lateral) < LANE[1] + room and -p.dRel - CARS < needed(p.vRel, v_ego):
+    lateral = k.y - bend * d ** 2 / 2
+    room = WIDER * -d
+    v = k.ahead - v_ego + min(max(k.accel, 0.0), SPEEDS_UP) * REACTS  # as fast as it will be when its driver reacts
+    if LANE[0] - min(room, 0.8) < abs(lateral) < LANE[1] + room and -d - CARS < needed(v, v_ego):
       sides[0 if lateral > 0 else 1] = True
   return sides[0], sides[1]
 
@@ -56,12 +52,11 @@ class RearGuard:
   def __init__(self, CP):
     self.supported = CP.carFingerprint == "KIA_EV6"
     self.params, self.on, self.read = Params(), False, -math.inf
-    self.sock = None
+    self.around = Around()
     self.left = self.right = False
     self.reset()
 
   def reset(self):
-    self.points, self.points_t = (), -math.inf
     self.since, self.until = [None, None], [-math.inf, -math.inf]
     self.left = self.right = False
 
@@ -77,7 +72,7 @@ class RearGuard:
         self.receive()
         self.decide(CS, now)
       else:
-        self.sock = None
+        self.around.forget()
         self.reset()
     except Exception:
       cloudlog.exception("rear guard failed, off for this drive")
@@ -85,16 +80,10 @@ class RearGuard:
       self.reset()
 
   def receive(self):
-    if self.sock is None:
-      self.sock = messaging.sub_sock("radarTracks", conflate=True)
-    msg = messaging.recv_one_or_none(self.sock)
-    if msg is not None:
-      errors = msg.radarTracks.errors
-      if not (errors.canError or errors.radarFault):
-        self.points, self.points_t = msg.radarTracks.displayPoints, msg.logMonoTime * 1e-9
+    self.around.receive()
 
   def decide(self, CS, now):
-    seen = too_close(self.points, CS.vEgo, CS.steeringAngleDeg) if 0.0 <= now - self.points_t < RADAR_AGE else (False, False)
+    seen = too_close(self.around.vehicles, CS.vEgo, CS.steeringAngleDeg) if self.around.alive(now) else (False, False)
     for i, close in enumerate(seen):
       self.since[i] = None if not close else now if self.since[i] is None else self.since[i]
       if close and now - self.since[i] >= SURE - 1e-6:

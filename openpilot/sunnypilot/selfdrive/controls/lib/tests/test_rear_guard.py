@@ -11,13 +11,18 @@ KPH = 1 / 3.6
 STATE = log.LaneChangeState
 
 
-def point(gap, y, faster=0.0, number=2150, source="corner430", measured=True):
+def vehicle(d, y, speed, across=0.0, accel=0.0, number=7, sure=True, sources=2, length=4.4):
+  """One of allAround. d: m from our front bumper to its rear one, negative behind us. speed, across: m/s over the ground"""
+  return Obj(number=number, x=d + 2.1, y=y, ahead=speed, left=across, accel=accel, length=length, kind=2, sources=sources, sure=sure)
+
+
+def point(gap, y, faster=0.0, ours=110, **more):
   """gap: m between the two cars"""
-  return Obj(trackId=number, dRel=-gap - rg.CARS, yRel=y, vRel=faster * KPH, measured=measured, radarSource=source)
+  return vehicle(-gap - rg.CARS, y, (ours + faster) * KPH, **more)
 
 
-def close(*points, speed=110, steer=0.0):
-  return rg.too_close(points, speed * KPH, steer)
+def close(*vehicles, speed=110, steer=0.0):
+  return rg.too_close(vehicles, speed * KPH, steer)
 
 
 class TestDistance(unittest.TestCase):
@@ -35,9 +40,12 @@ class TestDistance(unittest.TestCase):
         self.assertEqual(close(point(gap, 3.5, faster))[0], want)
 
   def test_what_is_no_car_in_that_lane(self):
-    for p in (point(10, 3.5, -110), point(10, 3.5, -200), point(10, 3.5, measured=False), point(10, 3.5, number=5), point(10, 3.5, source="corner180"),
-              point(-30, 3.5)):  # a rail, oncoming, a guess, other lists, ahead
+    for p in (point(10, 3.5, -110), point(10, 3.5, -200), point(10, 3.5, sure=False), point(-30, 3.5)):  # stands, oncoming, a glimpse, ahead
       self.assertEqual(close(p), (False, False))
+
+  def test_one_that_speeds_up(self):
+    self.assertEqual(close(point(42, 3.5, 10)), (False, False))
+    self.assertEqual(close(point(42, 3.5, 10, accel=2.5)), (True, False))
 
   def test_bends(self):
     self.assertEqual(close(point(70, 3.5, 60), steer=8.0), (False, False))  # far away in a sharp bend it is not known
@@ -55,7 +63,7 @@ class TestGuard(unittest.TestCase):
 
   def receive(self):
     if self.radar:
-      self.guard.points, self.guard.points_t = self.points, self.t
+      self.guard.around.take(Obj(vehicles=self.points, front=True, corner=True), self.t)
 
   def go(self, seconds):
     for _ in range(round(seconds * 20)):

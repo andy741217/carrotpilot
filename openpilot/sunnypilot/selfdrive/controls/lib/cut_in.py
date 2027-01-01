@@ -8,27 +8,22 @@ What is done about it is our own. On top of his conditions the speed counts: onl
 not. And it is no lead: it can only lower the acceleration, gently and to MOST at the hardest. As soon as the car is in our lane, openpilot follows it
 as always, with all the braking that takes.
 
-Who sees it: the front radar, with the car's camera where the radar has lost it (radar_merge.py), and right beside our front, where neither looks, the
-corner radars.
+The vehicles come from the one list (allAround): also right beside our front, where only the corner radars look.
 """
 import math
 from collections import deque
 
 import numpy as np
 
-import openpilot.cereal.messaging as messaging
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.controls.lib.radar_merge import RadarMerge, measured
+from openpilot.selfdrive.car.all_around import AXLE
+from openpilot.selfdrive.car.around import REAR, Around
+from openpilot.selfdrive.car.moving import turn_rate
 
 PARAM = "Ev6CutIn"
 DT = 0.05
 RADAR_TO_CAMERA = 1.52
-SOURCES = ("frontRadar", "corner180")
-CORNER, CORNER_FIRST_ID = "corner430", 2100  # the object lists of the corner radars, in displayPoints
-CORNER_X = 10.0                   # m that they are followed ahead of us
-SAME = 3.0, 1.3, 2.5              # m, m, m/s between them and the front radar for one car
-RADAR_AGE = 0.3                   # s
 
 # * his values at the sensitivity 50
 HORIZON = 1.5                     # s
@@ -121,9 +116,8 @@ def ease(d, v_rel, v_ego) -> float | None:
 class CutIn:
   def __init__(self, CP):
     self.supported = CP.carFingerprint == "KIA_EV6" and CP.openpilotLongitudinalControl
-    self.params, self.on, self.read, self.sock = Params(), False, -math.inf, None
-    self.points, self.beside, self.points_t = (), (), -math.inf
-    self.merge = RadarMerge()
+    self.params, self.on, self.read = Params(), False, -math.inf
+    self.around = Around()
     self.reset()
 
   def reset(self):
@@ -137,7 +131,7 @@ class CutIn:
       if now - self.read > 3.0:
         self.read, self.on = now, self.params.get_bool(PARAM)
       if not self.on:
-        self.sock = None
+        self.around.forget()
         self.reset()
         return None
       self.receive()
@@ -148,28 +142,18 @@ class CutIn:
       return None
 
   def receive(self):
-    if self.sock is None:
-      self.sock = messaging.sub_sock("radarTracks", conflate=True)
-    msg = messaging.recv_one_or_none(self.sock)
-    if msg is not None:
-      errors = msg.radarTracks.errors
-      if not (errors.canError or errors.radarFault):
-        self.points, self.beside, self.points_t = msg.radarTracks.points, msg.radarTracks.displayPoints, msg.logMonoTime * 1e-9
+    self.around.receive()
 
-  def seen(self):
-    """[(number, m ahead, m to the left, m/s faster, m/s to the left or None)], every vehicle once"""
-    vy = {p.trackId: p.yvRel if math.isfinite(p.yvRel) else 0.0 for p in self.points if p.measured}
-    found = [(number, *p, vy.get(number)) for number, p in self.merge.update([q for q in measured([p for p in self.points if p.measured]) if q[1] in SOURCES], self.points_t).items()]
-    return found + [(p.trackId, p.dRel, p.yRel, p.vRel, None) for p in self.beside
-                    if p.measured and p.trackId >= CORNER_FIRST_ID and str(p.radarSource) == CORNER and 0.0 < p.dRel < CORNER_X and
-                    math.isfinite(p.yRel) and math.isfinite(p.vRel) and
-                    not any(abs(p.dRel - f[1]) < SAME[0] and abs(p.yRel - f[2]) < SAME[1] and abs(p.vRel - f[3]) < SAME[2] for f in found)]
+  def seen(self, v_ego, turn):
+    """[(number, m to its rear bumper, m to the left, m/s faster, m/s to the left)]. What nobody sees right now says nothing new"""
+    return [(k.number, k.x - REAR, k.y, k.ahead - v_ego, k.left - turn * (k.x + AXLE)) for k in self.around.vehicles
+            if k.sure and k.sources and math.isfinite(k.x + k.y + k.ahead + k.left)]
 
   def decide(self, sm, a_prev, now):
     CS, model, lead = sm["carState"], sm["modelV2"], sm["radarState"].leadOne
     v_ego = CS.vEgo
     lines = model.laneLines
-    ready = (0.0 <= now - self.points_t < RADAR_AGE and v_ego > MIN_SPEED and not (CS.leftBlinker or CS.rightBlinker) and len(lines) == 4 and
+    ready = (self.around.alive(now) and v_ego > MIN_SPEED and not (CS.leftBlinker or CS.rightBlinker) and len(lines) == 4 and
              len(model.laneLineProbs) == 4 and min(model.laneLineProbs[1], model.laneLineProbs[2]) > LINES and len(lines[1].y) > 1)
     if ready:
       xs, left, right = np.array(lines[1].x) - RADAR_TO_CAMERA, np.array(lines[1].y), np.array(lines[2].y)
@@ -184,7 +168,7 @@ class CutIn:
       return float(np.interp(d, xs, middle))
 
     want, who, seen = None, None, set()
-    for number, d, y, v_rel, vy in self.seen():
+    for number, d, y, v_rel, vy in self.seen(v_ego, turn_rate(v_ego, CS.steeringAngleDeg)):
       if not 0.0 < d < MAX_X + 10.0 or abs(y) > 7.0:
         continue
       seen.add(number)

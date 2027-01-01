@@ -1050,5 +1050,36 @@ class TestServer(unittest.TestCase):
     self.assertEqual(self.feed.clients, 0)
 
 
+class TestRadarPicture(unittest.TestCase):
+  def sm(self, age=0.1):
+    from openpilot.cereal import messaging
+    msg = messaging.new_message("allAround")
+    msg.allAround.front = msg.allAround.corner = True
+    cars = msg.allAround.init("vehicles", 2)
+    for v, number in zip(cars, (5, 6), strict=True):
+      v.number, v.x, v.y, v.ahead, v.kind, v.sources, v.length, v.sure = number, 20.0, 3.4, 15.0, 2, 3, 4.4, True
+    cars[1].x = math.nan
+    class SM(dict):
+      seen, logMonoTime = {"allAround": True, "carState": True}, {"allAround": int((10.0 - age) * 1e9)}
+    return SM(allAround=msg.as_reader().allAround, carState=Obj(vEgo=10.0, steeringAngleDeg=0.0))
+
+  def test_what_the_page_gets(self):
+    import numpy as np
+    from openpilot.system.mapweb.spaces import SpacesFeed
+    spaces = SpacesFeed().spaces
+    spaces.scans.append((1.0, 1, 4.0, 0.95, np.array([[8.75, 4.0]])))
+    picture = server.RadarPicture()
+    out = json.loads(picture.show(self.sm(), spaces, 10.0))
+    self.assertEqual(out["cars"], [[5, 20.0, 3.4, 15.0, 0.0, 3, 2, 4.4, 1]])
+    self.assertEqual((out["dots"], out["on"], out["v"]), ([[5.0, 4.0]], 3, 10.0))
+    self.assertEqual(json.loads(picture.show(self.sm(), spaces, 10.0))["dots"], [])  # each scan once
+    self.assertEqual(picture.show(self.sm(age=1.0), spaces, 10.0), b"")
+
+  def test_the_page_loads_nothing_from_outside(self):
+    page = server.AROUND_PAGE.read_text()
+    self.assertNotIn("https://", page)
+    self.assertIn("/around/feed", page)
+
+
 if __name__ == "__main__":
   unittest.main()

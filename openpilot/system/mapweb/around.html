@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<title>環車雷達</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#12161b);--ink:light-dark(#171c22,#eef1f4);--soft:light-dark(#56616d,#aab4bf);--line:light-dark(#d5dae0,#343c46);--front:light-dark(#c8323c,#ff7a80);--corner:light-dark(#1f6fb5,#6db4f2);--both:light-dark(#171c22,#ffffff);--near:light-dark(#b56a00,#ffb54d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;overflow-x:clip}
+h1{font-size:clamp(28px,5vw,42px);line-height:1.1;margin:0 0 6px}h2{font-size:22px;line-height:1.25;margin:0 0 8px}p{margin:0;max-width:44em}
+.pad{padding:20px max(4vw,16px);max-width:1240px;margin:auto}
+</style></head><body>
+<style>
+#stage{position:relative;height:calc(100vh - 130px);height:calc(100dvh - 130px);min-height:260px;touch-action:none;cursor:grab;border-bottom:1px solid var(--line)}
+#stage canvas{display:block;width:100%;height:100%}
+#now{position:absolute;left:max(4vw,16px);top:12px;pointer-events:none;font-weight:600}
+#now b{font-size:30px;line-height:1}
+#wait{position:absolute;inset:0;display:grid;place-items:center;color:var(--soft);pointer-events:none}#wait[hidden]{display:none}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button{font:inherit;min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--ink);cursor:pointer}
+button[aria-pressed=true]{border-color:var(--c,var(--ink));box-shadow:inset 0 0 0 1px var(--c,var(--ink));color:var(--c,var(--ink));font-weight:600}
+button:focus-visible,input:focus-visible{outline:3px solid var(--corner);outline-offset:2px}
+a.back{min-height:44px;display:grid;place-items:center;padding:0 14px;border:1px solid var(--line);border-radius:8px;color:var(--ink);text-decoration:none}
+</style>
+
+<div id="stage"><div id="now"></div><div id="wait">等車子的雷達資料…</div></div>
+<div class="pad" style="padding-block:10px">
+<div class="bar" id="views"></div>
+<div class="bar" id="layers" style="margin-top:8px"></div>
+</div>
+<style>
+.facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:28px;border-top:1px solid var(--line);margin-top:8px;padding-top:28px}
+.facts p+p{margin-top:8px}.facts p{color:var(--soft)}
+.key{display:flex;gap:10px;align-items:baseline;margin:4px 0}.key i{flex:none;width:14px;height:14px;border-radius:3px;background:var(--c)}
+</style>
+<section class="pad facts">
+<div><h2>方塊顏色是誰看到的</h2>
+<div class="key" style="--c:var(--both)"><i></i><span>前雷達和角雷達同時看到</span></div>
+<div class="key" style="--c:var(--front)"><i></i><span>只有前雷達看到</span></div>
+<div class="key" style="--c:var(--corner)"><i></i><span>只有角雷達看到</span></div>
+<div class="key" style="--c:var(--soft)"><i></i><span>暫時沒人看到，用上一刻的速度推算</span></div><div class="key" style="--c:var(--near)"><i></i><span>路邊停著的車和機車，原廠鏡頭認出來的</span></div></div>
+<div><h2>扇形是實際量到的</h2><p>2027-01-01 三段各 1 分鐘的紀錄，每 10 度一格，畫到 95% 回報所在的距離，左右取較遠的一邊。不是原廠規格。</p><p>虛線的部分是用另一側補成對稱的，還沒量到。那三段右邊只有路邊停車，沒有車開過。</p><p>橘色是左右角雷達的近距掃描，停著的東西也看得到，只用到已驗證的 9 米。</p></div>
+<div><h2>限制</h2><p>只顯示，不控制車子。看不到不代表沒有車，還是要自己看。</p><p>車子和機車的大小是大約值。超音波沒有畫。</p></div>
+</section>
+<script src="/three.js"></script>
+<script>
+{
+const $=i=>document.getElementById(i),stage=$('stage'),root=document.documentElement;
+const color=n=>{const s=document.createElement('span');s.style.color=`var(--${n})`;document.body.append(s);const c=getComputedStyle(s).color;s.remove();const k=document.createElement('canvas').getContext('2d');k.fillStyle=c;k.fillRect(0,0,1,1);const d=k.getImageData(0,0,1,1).data;return new THREE.Color(d[0]/255,d[1]/255,d[2]/255)};
+const LAYERS=[['front','前雷達範圍','front'],['corner','角雷達範圍','corner'],['near','近距掃描範圍','near'],['cars','移動車輛','both'],['still','路邊停車與靜止物','near']];
+const VIEWS=[['近',16],["中",78],['遠',230],['正上方',0]];
+const on={front:true,corner:true,near:true,cars:true,still:true};
+const COV={"front":[[-180,0,0],[-170,0,0],[-160,0,0],[-150,0,0],[-140,0,0],[-130,0,0],[-120,0,0],[-110,0,0],[-100,0,0],[-90,0,0],[-80,0,0],[-70,0,0],[-60,20.3,0],[-50,36.5,0],[-40,58.1,0],[-30,62.4,0],[-20,53.3,0],[-10,163.5,0],[0,163.5,0],[10,53.3,0],[20,62.4,0],[30,58.1,0],[40,36.5,0],[50,20.3,1],[60,0,0],[70,0,0],[80,0,0],[90,0,0],[100,0,0],[110,0,0],[120,0,0],[130,0,0],[140,0,0],[150,0,0],[160,0,0],[170,0,0]],"corner":[[-180,89.6,0],[-170,61.0,0],[-160,61.8,0],[-150,51.3,0],[-140,74.3,0],[-130,72.0,0],[-120,46.7,0],[-110,32.7,1],[-100,32.0,1],[-90,31.7,1],[-80,32.0,1],[-70,56.1,1],[-60,56.3,1],[-50,48.6,0],[-40,46.8,0],[-30,70.3,0],[-20,67.3,0],[-10,88.7,0],[0,88.7,0],[10,67.3,0],[20,70.3,0],[30,46.8,0],[40,48.6,0],[50,56.3,0],[60,56.1,0],[70,32.0,0],[80,31.7,0],[90,32.0,0],[100,32.7,0],[110,46.7,0],[120,72.0,0],[130,74.3,0],[140,51.3,0],[150,61.8,0],[160,61.0,0],[170,89.6,0]]};
+let D=null,at=0,yaw=.62,tilt=.72,dist=78,view=1;
+const scene=new THREE.Scene(),cam=new THREE.PerspectiveCamera(42,1,.3,1500),gl=new THREE.WebGLRenderer({antialias:true,alpha:true});
+gl.setPixelRatio(Math.min(devicePixelRatio,2));stage.prepend(gl.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff,0x8d98a5,.85));const sun=new THREE.DirectionalLight(0xffffff,.6);sun.position.set(-20,50,30);scene.add(sun);
+// car frame: x ahead, y left -> three: x = -left, z = -ahead
+const P=(x,y,h=0)=>new THREE.Vector3(-y,h,-x);
+const groups={near:new THREE.Group(),front:new THREE.Group(),corner:new THREE.Group(),cars:new THREE.Group(),still:new THREE.Group()};
+Object.values(groups).forEach(g=>scene.add(g));
+const mats={};
+function sector(name,rows,x0,h,y0=0){
+  const m=mats[name]=mats[name]||{fill:new THREE.MeshBasicMaterial({transparent:true,opacity:.2,side:2,depthWrite:false}),wall:new THREE.MeshBasicMaterial({transparent:true,opacity:.13,side:2,depthWrite:false}),line:new THREE.LineBasicMaterial({transparent:true,opacity:.75}),guess:new THREE.MeshBasicMaterial({transparent:true,opacity:.1,side:2,depthWrite:false}),dash:new THREE.LineDashedMaterial({transparent:true,opacity:.75,dashSize:1.6,gapSize:1.4})};
+  const a=v=>v*Math.PI/180,at=(deg,r,z)=>P(x0+r*Math.cos(a(deg)),y0+r*Math.sin(a(deg)),z);
+  // runs of neighbouring directions that have data
+  const ok=rows.map(r=>r[1]>0),n=rows.length,start=ok.every(Boolean)?0:ok.findIndex((v,i)=>v&&!ok[(i+n-1)%n]),runs=[];let run=null;
+  for(let i=0;i<n;i++){const q=(start+i)%n;if(ok[q]){if(!run)runs.push(run=[]);run.push([rows[q][0]+(start+i>=n?360:0),rows[q][1],rows[q][2]])}else run=null}
+  for(const r of runs){
+    const edge=[];r.forEach(([d,v,far],i)=>{const b=i?(r[i-1][1]+v)/2:v,c=i<r.length-1?(r[i+1][1]+v)/2:v;for(let k=0;k<=10;k++){const u=k/10;edge.push([d+k,u<.5?b+(v-b)*u*2:v+(c-v)*(u-.5)*2,far])}});
+    const f=[],w=[],f2=[],o=at(0,0,h),lines=[];
+    for(let i=1;i<edge.length;i++){const A=edge[i-1],B=edge[i],p=at(A[0],A[1],h),q=at(B[0],B[1],h),p0=at(A[0],A[1],.02),q0=at(B[0],B[1],.02);(B[2]?f2:f).push(o,p,q);if(!lines.length||lines[lines.length-1].far!==!!B[2])lines.push({far:!!B[2],pts:[p]});lines[lines.length-1].pts.push(q);w.push(p,q,p0,q,q0,p0)}
+    const closed=r.length===n&&n===36;if(!closed){const S=edge[0],Z=edge[edge.length-1],s=at(S[0],S[1],h),s0=at(S[0],S[1],.02),e=at(Z[0],Z[1],h),e0=at(Z[0],Z[1],.02),o0=at(0,0,.02);w.push(o,s,s0,o,s0,o0,o,e,e0,o,e0,o0);lines[0].pts.unshift(o);lines[lines.length-1].pts.push(o)}
+    groups[name].add(new THREE.Mesh(new THREE.BufferGeometry().setFromPoints(f),m.fill),new THREE.Mesh(new THREE.BufferGeometry().setFromPoints(w),m.wall),new THREE.Mesh(new THREE.BufferGeometry().setFromPoints(f2),m.guess),...lines.map(q=>{const l=new THREE.Line(new THREE.BufferGeometry().setFromPoints(q.pts),q.far?m.dash:m.line);if(q.far)l.computeLineDistances();return l}));
+  }
+}
+function body(mat,glass){ // simple crossover, its front bumper at 0
+  const g=new THREE.Group(),L=4.68,W=1.89,ex=(pts,w)=>{const s=new THREE.Shape(pts.map(p=>new THREE.Vector2(...p)));const q=new THREE.ExtrudeGeometry(s,{depth:w,bevelEnabled:false});q.translate(0,0,-w/2);q.rotateY(Math.PI/2);return q};
+  g.add(new THREE.Mesh(ex([[0,.3],[0,.72],[1.1,.98],[3.9,1.05],[L,.98],[L,.35]],W),mat));
+  g.add(new THREE.Mesh(ex([[1.15,.98],[2.0,1.52],[3.3,1.55],[4.45,1.04]],W*.84),glass));
+  const t=new THREE.CylinderGeometry(.36,.36,.24,20);t.rotateZ(Math.PI/2);for(const z of[.85,3.75])for(const x of[-.86,.86]){const k=new THREE.Mesh(t,glass);k.position.set(x,.36,z);g.add(k)}
+  return g}
+const shell=new THREE.MeshLambertMaterial({color:0x8ea4bb}),dark=new THREE.MeshLambertMaterial({color:0x232b35});
+const own=body(shell,dark);own.children[0].rotation.y=Math.PI;own.children[1].rotation.y=Math.PI;scene.add(own);
+// extrude runs along +x before its turn, so the two shapes point backwards after it: check with the box
+{const b=new THREE.Box3().setFromObject(own.children[0]);if(b.max.z<1)own.children.slice(0,2).forEach(c=>c.rotation.y=0)}
+const grid=new THREE.GridHelper(400,80);grid.material.transparent=true;grid.material.opacity=.35;scene.add(grid);
+const kinds={3:'both',1:'front',2:'corner',0:'soft'},boxes=[],boxGeo=new THREE.BoxGeometry(1.8,1.45,4.4),edgeGeo=new THREE.EdgesGeometry(boxGeo),boxMat={},edgeMat={};
+for(const k of Object.values(kinds)){boxMat[k]=new THREE.MeshLambertMaterial({transparent:true,opacity:k==='soft'?.35:.86});edgeMat[k]=new THREE.LineBasicMaterial()}
+const lotMat=new THREE.MeshLambertMaterial({transparent:true,opacity:.5}),lotEdge=new THREE.LineBasicMaterial();
+let dots,dotMat=new THREE.MeshLambertMaterial();const M=new THREE.Matrix4();
+function paint(){
+  for(const n of['front','corner','near'])if(mats[n])for(const m of Object.values(mats[n]))m.color.copy(color(n));
+  for(const k in boxMat){boxMat[k].color.copy(color(k));edgeMat[k].color.copy(color(k==='both'?'soft':k))}
+  dotMat.color.copy(color('near'));lotMat.color.copy(color('near'));lotEdge.color.copy(color('near'));grid.material.color.copy(color('line'));grid.material.vertexColors=false;grid.material.needsUpdate=true}
+// our own way since the page was opened: what stands stays where it was
+const way={x:0,y:0,h:0},parked=new Map(),cells=new Map(),shown=new Map();
+const world=(x,y)=>{const c=Math.cos(way.h),s=Math.sin(way.h),a=x+3.75;return[way.x+a*c-y*s,way.y+a*s+y*c]};
+const ours=(X,Y)=>{const c=Math.cos(way.h),s=Math.sin(way.h),a=X-way.x,b=Y-way.y;return[a*c+b*s-3.75,-a*s+b*c]};
+const SIZE={1:[2.4,2.8],2:[1.8,1.45],3:[.75,1.3],0:[1.8,1.45]};
+function box(){const g=new THREE.Group();g.add(new THREE.Mesh(boxGeo),new THREE.LineSegments(edgeGeo));groups.cars.add(g);return g}
+function accept(d){
+  const now=performance.now();if(!D||now-at>1500){parked.clear();cells.clear()}D=d;at=now;
+  for(const [n,x,y,a,l,src,kind,len,sure] of d.cars){
+    const speed=Math.hypot(a,l);
+    if(speed<1.5&&kind&&sure){const [X,Y]=world(x,y);parked.set(n,[X,Y,way.h,kind,now])}else parked.delete(n)}
+  for(const [x,y] of d.dots){const [X,Y]=world(x,y),key=Math.round(X/.3)+','+Math.round(Y/.3),q=cells.get(key);if(q)q[2]++;else cells.set(key,[X,Y,1])}
+}
+function show(dt){
+  const age=(performance.now()-at)/1000,old=!D||age>1.5;$('wait').hidden=!old;if(old&&D)$('wait').textContent='沒有雷達資料，車子發動後才會有';
+  Object.values(groups).forEach((g,i)=>g.visible=on[Object.keys(groups)[i]]&&!(old&&(g===groups.cars||g===groups.still)));
+  if(!D)return;
+  const go=old?0:dt;way.h+=D.turn*go;way.x+=D.v*go*Math.cos(way.h);way.y+=D.v*go*Math.sin(way.h);
+  const left=new Set(shown.keys());let moving=0;
+  for(const [n,x,y,a,l,src,kind,len,sure] of D.cars){
+    const speed=Math.hypot(a,l);if(!sure||speed<1.5&&!src)continue;
+    if(speed<1.5&&!kind)continue;
+    left.delete(n);const still=speed<1.5;if(!still)moving++;
+    const f=Math.min(age,.3),tx=x+(a-D.v+D.turn*y)*f,ty=y+(l-D.turn*(x+3.75))*f;
+    let q=shown.get(n);if(!q){q={g:box(),x:tx,y:ty,w:Math.atan2(l,a)};shown.set(n,q)}
+    const k=Math.min(1,dt*10);q.x+=(tx-q.x)*k;q.y+=(ty-q.y)*k;if(Math.abs(tx-q.x)>6){q.x=tx;q.y=ty}
+    if(!still){const w=Math.atan2(l,a);q.w+=Math.atan2(Math.sin(w-q.w),Math.cos(w-q.w))*Math.min(1,dt*5)}
+    const [w,h]=SIZE[kind]||SIZE[0],c=still?null:kinds[src&1&&src&6?3:src&4&&src&2?2:src&1?1:src?2:0];
+    q.g.children[0].material=still?lotMat:boxMat[c];q.g.children[1].material=still?lotEdge:edgeMat[c];
+    q.g.scale.set(w/1.8,h/1.45,Math.min(Math.max(len,1.9),12)/4.4);q.g.position.copy(P(q.x,q.y,h/2));q.g.rotation.y=still?0:q.w;q.g.visible=true}
+  // parked ones that we have passed
+  for(const [n,p] of parked){const [x,y]=ours(p[0],p[1]);if(Math.abs(x)>60||Math.abs(y)>30){parked.delete(n);continue}
+    if(!left.has(n)&&shown.has(n))continue;left.delete(n);let q=shown.get(n);if(!q){q={g:box(),x,y,w:0};shown.set(n,q)}q.x=x;q.y=y;
+    const [w,h]=SIZE[p[3]];q.g.children[0].material=lotMat;q.g.children[1].material=lotEdge;q.g.scale.set(w/1.8,h/1.45,p[3]===3?.43:1);q.g.position.copy(P(x,y,h/2));q.g.rotation.y=p[2]-way.h;q.g.visible=true}
+  for(const n of left){const q=shown.get(n);groups.cars.remove(q.g);shown.delete(n)}
+  let m=0;for(const [key,q] of cells){const [x,y]=ours(q[0],q[1]);if(Math.abs(x)>45||Math.abs(y)>30){cells.delete(key);continue}if(q[2]<2||m>=5000)continue;M.makeTranslation(-y,.3,-x);dots.setMatrixAt(m++,M)}
+  dots.count=m;dots.instanceMatrix.needsUpdate=true;
+  {const [x,y]=ours(5*Math.round(way.x/5),5*Math.round(way.y/5));grid.position.copy(P(x,y));grid.rotation.y=-way.h}
+  const bad=[['前雷達',D.on&1],['角雷達',D.on&2],['原廠鏡頭',D.on&4]].filter(q=>!q[1]).map(q=>q[0]);
+  const text=`<b>${Math.round(D.v*3.6)}</b> km/h<br>${moving} 台移動車輛`+(bad.length&&!old?`<br>沒有資料：${bad.join('、')}`:'');if($('now').dataset.t!==text){$('now').innerHTML=text;$('now').dataset.t=text}}
+function look(){
+  const w=stage.clientWidth,h=stage.clientHeight;if(gl.domElement.width!==Math.round(w*gl.getPixelRatio())||gl.domElement.height!==Math.round(h*gl.getPixelRatio()))gl.setSize(w,h,false);
+  cam.aspect=w/h;const r=dist*(w<h?h/w:1);cam.position.set(Math.sin(yaw+Math.PI)*Math.cos(tilt)*r,Math.sin(tilt)*r,-Math.cos(yaw+Math.PI)*Math.cos(tilt)*r);cam.up.set(0,1,0);cam.lookAt(0,0,0);cam.updateProjectionMatrix();gl.render(scene,cam)}
+function buttons(){
+  $('views').innerHTML='<a class="back" href="/">回主畫面</a>'+VIEWS.map((q,i)=>`<button id="v${i}" aria-pressed="${view===i}">${q[0]}</button>`).join('');
+  $('layers').innerHTML=LAYERS.map(q=>`<button id="l-${q[0]}" aria-pressed="${on[q[0]]}" style="--c:var(--${q[2]})">${q[1]}</button>`).join('');
+  VIEWS.forEach((q,i)=>$('v'+i).onclick=()=>{view=i;if(q[1]){dist=q[1];tilt=.72;yaw=.62}else{tilt=1.55;yaw=0;dist=90}buttons()});
+  LAYERS.forEach(q=>$('l-'+q[0]).onclick=()=>{on[q[0]]=!on[q[0]];buttons()});}
+const fingers=new Map();
+stage.onpointerdown=e=>{fingers.set(e.pointerId,[e.clientX,e.clientY]);stage.setPointerCapture(e.pointerId)};
+stage.onpointermove=e=>{const p=fingers.get(e.pointerId);if(!p)return;const q=[e.clientX,e.clientY];
+  if(fingers.size===1){yaw+=(q[0]-p[0])*.006;tilt=Math.min(1.55,Math.max(.12,tilt+(q[1]-p[1])*.005))}
+  else{const o=[...fingers].find(f=>f[0]!==e.pointerId)[1],g=a=>Math.hypot(a[0]-o[0],a[1]-o[1]);dist=Math.min(420,Math.max(8,dist*g(p)/Math.max(g(q),1)))}
+  fingers.set(e.pointerId,q)};
+stage.onpointerup=stage.onpointercancel=e=>fingers.delete(e.pointerId);
+stage.addEventListener('wheel',e=>{e.preventDefault();dist=Math.min(420,Math.max(8,dist*Math.exp(e.deltaY*.001)))},{passive:false});
+sector('front',COV.front,0,1.9);sector('corner',COV.corner,-2.3,1.1);const nine=f=>[...Array(9)].map((_,i)=>[f+i*10,9]);sector('near',nine(0),.25,.7,.95);sector('near',nine(-90),.25,.7,-.95);
+dots=new THREE.InstancedMesh(new THREE.BoxGeometry(.28,.6,.28),dotMat,5000);dots.count=0;dots.frustumCulled=false;groups.still.add(dots);
+paint();buttons();new MutationObserver(paint).observe(root,{attributes:true,attributeFilter:['data-theme']});matchMedia('(prefers-color-scheme:dark)').addEventListener('change',paint);
+function connect(){const source=new EventSource('/around/feed');source.onmessage=e=>accept(JSON.parse(e.data));source.onerror=()=>{if(source.readyState===2)setTimeout(connect,2000)}}
+connect();let before=performance.now();const tick=a=>{const dt=Math.min(Math.max(a-before,0)/1000,.2);before=a;show(dt);look();requestAnimationFrame(tick)};requestAnimationFrame(tick);
+}
+</script></body></html>

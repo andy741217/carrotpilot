@@ -46,14 +46,16 @@ PORT = 8099
 RATE = 20.0
 MAX_CLIENTS = 8
 SERVICES = ["deviceMotion", "carState", "modelV2", "radarTracks", "radarState", "gpsLocationSP", "selfdriveState", "navInstruction", "navRoute",
-            "customReservedRawData1", "customReservedRawData2", "liveMapDataSP"]
+            "customReservedRawData1", "customReservedRawData2", "liveMapDataSP", "allAround"]
 WHEELBASE = 2.9
+FROM_AXLE = 3.75  # m from our rear axle to the front bumper
 MAX_NOSE = 0.35  # rad
 CARS = 8.9  # m that a car behind us is nearer than its rear bumper from our front bumper, see overtake_hint.py
 BRAKING = -0.7  # m/s^2: our brake lamps on the page, also when openpilot slows down
 SHOW_STATIONARY = False  # radar returns that never moved: guard rails, signs, parked cars
 RADAR_ERRORS = ("canError", "radarFault", "wrongConfig", "radarUnavailableTemporary")
 PAGE = Path(__file__).with_name("tesla.html")
+AROUND_PAGE = Path(__file__).with_name("around.html")  # all radars around the car, in 3D
 PLAN_PAGE = Path(__file__).with_name("plan.html")  # choosing a destination, in a frame of the other one
 THREE_FILE = Path(__file__).with_name("three.min.js")  # three.js r128, MIT license
 TOKEN_FILE = Path("/data/ev6_mapbox_token")
@@ -565,6 +567,35 @@ class PhonePose:
     return float(lat+dy), float(lon+dx), heading
 
 
+class RadarPicture:
+  """For the page with all radars: the vehicles of allAround, and what stands right beside our front, by the scan of the corner radars"""
+  def __init__(self):
+    self.way = {}  # side -> how far we had driven at the last scan that was sent
+
+  def show(self, sm, spaces, now) -> bytes:
+    if not sm.seen["allAround"] or now - sm.logMonoTime["allAround"] / 1e9 > 0.5 or not sm.seen["carState"]:
+      return b""
+    around, cs = sm["allAround"], sm["carState"]
+    cars = [[v.number, round(v.x, 1), round(v.y, 1), round(v.ahead, 1), round(v.left, 1), v.sources, v.kind, round(v.length, 1), int(v.sure)]
+            for v in around.vehicles if math.isfinite(v.x + v.y + v.ahead + v.left + v.length)]
+    return dumps({"v": round(cs.vEgo, 2), "turn": round(turn_rate(cs.vEgo, cs.steeringAngleDeg), 4), "cars": cars, "dots": self.dots(spaces),
+                  "on": int(around.front) | int(around.corner) << 1 | int(around.camera) << 2})
+
+  def dots(self, spaces) -> list:
+    """Of the scans since the last time, from our front bumper"""
+    out = []
+    c, s = math.cos(spaces.heading), math.sin(spaces.heading)
+    for side in (1, -1):
+      scan = next((q for q in reversed(spaces.scans) if q[1] == side), None)
+      if scan is None or self.way.get(side) == scan[0]:
+        continue
+      self.way[side] = scan[0]
+      for x, y in scan[4]:
+        dx, dy = x - spaces.x, y - spaces.y
+        out.append([round(float(dx * c + dy * s) - FROM_AXLE, 1), round(float(dy * c - dx * s), 1)])
+    return out
+
+
 class Snapshot:
   """Turns the latest messages into what the page draws."""
   def __init__(self, map_root, camera_to_bumper, metric, log=lambda message: None):
@@ -575,6 +606,7 @@ class Snapshot:
     self.ultrasonic = Ultrasonic()
     self.auto_park = AutoPark()
     self.spaces = SpacesFeed()
+    self.radars = RadarPicture()
     self.space_t, self.space = -math.inf, None
     self.park_button, self.park_order, self.park_press = ParkButton(), None, 0
     self.guide, self.screen = ParkGuide(), ParkScreen()
@@ -870,6 +902,7 @@ class Feed:
     self.roads = (0, b"")
     self.geo = b""
     self.route = (0, b"")
+    self.around, self.looking = b"", 0  # the page with all radars, and how many phones show it
     threading.Thread(target=self._run, daemon=True).start()
 
   def join(self, camera=False) -> bool:
@@ -900,10 +933,11 @@ class Feed:
       try:
         if source is None:
           source = self.make_source()
-        state, roads, geo, route = source()
+        state, roads, geo, route, *around = source()
         with self.condition:
           self.sequence += 1
           self.state, self.roads, self.geo, self.route = state, roads, geo, route
+          self.around = around[0] if around else b""
           self.condition.notify_all()
       except Exception as e:  # keep serving, the page shows stale data as disconnected
         self.log(f"mapweb: {e!r}")
@@ -1253,6 +1287,10 @@ def make_handler(feed, trip, recogniser=None, guide=None):
         self._reply(200, "text/html; charset=utf-8", PAGE.read_bytes())
       elif self.path == "/plan":
         self._reply(200, "text/html; charset=utf-8", PLAN_PAGE.read_bytes())
+      elif self.path == "/around":
+        self._reply(200, "text/html; charset=utf-8", AROUND_PAGE.read_bytes())
+      elif self.path == "/around/feed":
+        self._around()
       elif self.path == "/three.js":
         self._reply(200, "text/javascript; charset=utf-8", THREE_FILE.read_bytes())
       elif self.path == "/config":
@@ -1347,6 +1385,26 @@ def make_handler(feed, trip, recogniser=None, guide=None):
       else:
         self._reply(200, "application/json", dumps(answer))
 
+    def _around(self):
+      if not feed.join():
+        self._reply(503, "text/plain", b"too many viewers")
+        return
+      with feed.condition:
+        feed.looking += 1
+      try:
+        self._reply(200, "text/event-stream")
+        sequence = -1
+        while True:
+          sequence, *_ = feed.wait(sequence, 2.0)
+          self.wfile.write(b"data: " + feed.around + b"\n\n" if feed.around else b": waiting\n\n")
+          self.wfile.flush()
+      except OSError:  # the phone left
+        pass
+      finally:
+        with feed.condition:
+          feed.looking -= 1
+        feed.leave()
+
     def _feed(self, with_geo, camera=False):
       if not feed.join(camera):
         self._reply(503, "text/plain", b"too many viewers")
@@ -1432,11 +1490,17 @@ def main():
         cloudlog.warning(f"mapweb camera: {e!r}")
         snapshot.camera = None
       state = snapshot.update(sm, time.monotonic())
+      around = b""
+      if feed.looking:
+        try:
+          around = snapshot.radars.show(sm, snapshot.spaces.spaces, time.monotonic())
+        except Exception as e:
+          cloudlog.warning(f"mapweb around: {e!r}")
       if snapshot.park_order:
         order = messaging.new_message("parkSearch", valid=True)
         order.parkSearch = snapshot.park_order
         pm.send("parkSearch", order)
-      return state, (snapshot.roads_id, snapshot.roads_json), snapshot.geo_json, (snapshot.route_id, snapshot.route_json)
+      return state, (snapshot.roads_id, snapshot.roads_json), snapshot.geo_json, (snapshot.route_id, snapshot.route_json), around
     return source
 
   feed = Feed(make_source, cloudlog.warning)

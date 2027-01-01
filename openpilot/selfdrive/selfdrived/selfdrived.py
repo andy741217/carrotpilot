@@ -155,7 +155,7 @@ class SelfdriveD:
     self.state_machine = StateMachine()
     self.rk = Ratekeeper(100, print_delay_threshold=None)
 
-    self.ignored_processes = {'mapd', 'mapweb', 'ev6_servo_learner'}  # none is needed to drive
+    self.ignored_processes = {'mapd', 'mapweb', 'ev6_servo_learner', 'all_aroundd'}  # none is needed to drive
 
     # Determine startup event
     is_remote = build_metadata.openpilot.comma_remote or build_metadata.openpilot.sunnypilot_remote

@@ -526,7 +526,25 @@ struct ParkSearch @0x9ccdc8676701b412 {
   angle @5 :Float32;  # deg, positive to the left
 }
 
-struct CustomReserved13 @0xcd96dafb67a082d0 {
+struct AllAround @0xcd96dafb67a082d0 {
+  # every vehicle around us once, see selfdrive/car/all_around.py
+  vehicles @0 :List(Vehicle);
+  front @1 :Bool;   # the front radar, the corner radars and the car's camera: do they report
+  corner @2 :Bool;
+  camera @3 :Bool;
+
+  struct Vehicle {
+    number @0 :UInt32;   # the same for as long as it is there
+    x @1 :Float32;       # m ahead of our front bumper, to its middle
+    y @2 :Float32;       # m to the left
+    ahead @3 :Float32;   # m/s over the ground, along our way
+    left @4 :Float32;    # m/s over the ground, to the left
+    accel @5 :Float32;   # m/s^2, along our way
+    length @6 :Float32;  # m
+    kind @7 :UInt8;      # 0 unknown, 1 truck or bus, 2 car, 3 scooter
+    sources @8 :UInt8;   # who sees it now: 1 front radar, 2 corner radars, 4 camera. 0: nobody, it is where it should be by now
+    sure @9 :Bool;       # seen often enough
+  }
 }
 
 struct CustomReserved14 @0xb057204d7deadf3f {

@@ -21,10 +21,10 @@ from openpilot.cereal import custom, log
 from openpilot.common.constants import CV
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
+from openpilot.selfdrive.car.around import Around
 from openpilot.selfdrive.car.moving import turn_rate
 from openpilot.sunnypilot.selfdrive.controls.lib.lane_gap import LaneGap
-from openpilot.sunnypilot.selfdrive.controls.lib.overtake_hint import CORNER_FIRST_ID, LINE, RADAR_AGE, SEEN_AGE, STRAIGHT, left_lane
-from openpilot.sunnypilot.selfdrive.controls.lib.rear_guard import CORNER
+from openpilot.sunnypilot.selfdrive.controls.lib.overtake_hint import LINE, STRAIGHT, left_lane
 
 PARAM = "Ev6AutoOvertake"
 HINT = custom.OnroadEventSP.EventName.overtakeLeft
@@ -63,7 +63,7 @@ class AutoOvertake:
     self.over = False    # our left side has been at the line
 
   def forget(self):
-    self.points, self.points_t, self.corner_t = (), -math.inf, -math.inf
+    self.around, self.points = Around(), ()
     self.lead, self.lead_t = None, -math.inf
     self.motorway, self.map_t = False, -math.inf
     self.lamp, self.lamp_t = "", -math.inf
@@ -104,7 +104,7 @@ class AutoOvertake:
   def receive(self):
     if self.socks is None:
       self.socks = {s: messaging.sub_sock(s, conflate=s != "longitudinalPlanSP") for s in
-                    ("longitudinalPlanSP", "radarTracks", "radarState", "liveMapDataSP", "customReservedRawData2")}
+                    ("longitudinalPlanSP", "allAround", "radarTracks", "radarState", "liveMapDataSP", "customReservedRawData2")}
     self.hint = False
     for name, sock in self.socks.items():
       for msg in messaging.drain_sock(sock):
@@ -113,13 +113,10 @@ class AutoOvertake:
   def take(self, name, data, t):
     if name == "longitudinalPlanSP":
       self.hint |= any(e.name == HINT for e in data.events)
+    elif name == "allAround":
+      self.around.take(data, t)
     elif name == "radarTracks":
-      if data.errors.canError or data.errors.radarFault:
-        self.points_t = -math.inf
-        return
-      self.points, self.points_t = data.displayPoints, t
-      if any(p.trackId >= CORNER_FIRST_ID and str(p.radarSource) == CORNER for p in self.points):
-        self.corner_t = t
+      self.points = data.points
     elif name == "radarState":
       self.lead, self.lead_t = data.leadOne, t
     elif name == "liveMapDataSP":
@@ -138,7 +135,7 @@ class AutoOvertake:
 
   def room(self, CS, now, begin) -> str:
     """Why nobody may move over now. begin: before the lane change"""
-    if not 0.0 <= now - self.points_t < RADAR_AGE or now - self.corner_t > SEEN_AGE:
+    if not self.around.alive(now):
       return "no radar"
     if CS.leftBlindspot:
       return "car beside"
@@ -184,7 +181,7 @@ class AutoOvertake:
     CS = sm["carState"]
     no = self.driver_says_no(CS)
     self.follow_line(model, now)
-    self.gap.update(self.points, CS.vEgo, CS.steeringAngleDeg, self.moved(), self.points_t)
+    self.gap.update(self.around.vehicles, CS.vEgo, CS.steeringAngleDeg, self.moved(), self.around.t, self.points)
     if self.since is None:
       if self.hint and now > self.rest and state == log.LaneChangeState.off and not no and left_lane(model):
         why = self.obstacle(sm, now)

@@ -10,11 +10,13 @@ KPH = 1 / 3.6
 LEFT = custom.OnroadEventSP.EventName.overtakeLeft
 
 
-def point(d, y, faster=0.0, source="corner430", number=2150):
-  return Obj(trackId=number, dRel=d, yRel=y, vRel=faster * KPH, measured=True, radarSource=source)
+def vehicle(d, y, speed, across=0.0, accel=0.0, number=7, sure=True, sources=2, length=4.4):
+  """One of allAround. d: m from our front bumper to its rear one, negative behind us. speed, across: m/s over the ground"""
+  return Obj(number=number, x=d + 2.1, y=y, ahead=speed, left=across, accel=accel, length=length, kind=2, sources=sources, sure=sure)
 
 
-RAIL = point(-20.0, 7.0, -100.0)  # the guard rail, always there
+def point(d, y, faster=0.0, ours=90):
+  return vehicle(d, y, (ours + faster) * KPH)
 
 
 class Drive:
@@ -25,13 +27,14 @@ class Drive:
     self.model = Obj(laneLines=[Obj(y=[y]) for y in (-5.2, -1.7, 1.7, 5.2)], laneLineProbs=[0.8] * 4, roadEdges=[Obj(y=[-6.5]), Obj(y=[6.5])],
                      roadEdgeStds=[0.2, 0.2])
     self.active, self.points, self.radar, self.t, self.heard = True, points, True, 0.0, []
+    self.corner = True
     with mock.patch.object(oh, "Params"):
       self.hint = oh.OvertakeHint(Obj(carFingerprint="KIA_EV6"))
     self.hint.receive = self.receive
 
   def receive(self):
     if self.radar:
-      self.hint.take(Obj(errors=Obj(canError=False, radarFault=False), displayPoints=[*self.points, RAIL]), self.t)
+      self.hint.around.take(Obj(vehicles=self.points, front=True, corner=self.corner), self.t)
 
   def go(self, seconds):
     sm = {"carState": self.CS, "radarState": Obj(leadOne=self.lead), "modelV2": self.model, "carControl": Obj(latActive=self.active)}
@@ -66,7 +69,7 @@ class TestHint(unittest.TestCase):
   def test_cars_behind(self):
     #      m behind, m left, km/h faster: hint?
     # at 90 km/h: 25 m between the cars, and 10 s until it is here
-    for d, y, faster, hint in ((-30, 3.3, -5, 0), (-30, 3.3, 0, 0), (-36, 3.3, 0, 1), (-36, 3.3, -10, 1), (-36, 3.3, 8, 1), (-36, 3.3, 12, 0),
+    for d, y, faster, hint in ((-30, 3.3, -5, 0), (-30, 3.3, 0, 0), (-36, 3.3, 0, 1), (-36, 3.3, -10, 1), (-36, 3.3, 8, 0), (-40, 3.3, 8, 1), (-36, 3.3, 12, 0),
                                (-60, 3.3, 15, 1), (-60, 3.3, 20, 0), (-80, 3.3, 20, 1), (-80, 3.3, 30, 0), (-100, 3.3, 30, 1),
                                (-100, 3.3, 40, 0), (-80, 6.5, 40, 0), (-40, 0.0, 0, 1), (-40, -3.3, 30, 1), (-5, 3.3, 0, 0), (-30, 3.3, -90, 1)):
       with self.subTest(d=d, y=y, faster=faster):
@@ -74,9 +77,9 @@ class TestHint(unittest.TestCase):
     self.assertEqual(Drive(leftBlindspot=True).go(8), 0)
 
   def test_cars_ahead(self):
-    for d, slower, hint in ((5, 0, 0), (40, 0, 0), (40, 15, 1), (90, 0, 1), (40, -90, 1)):  # beside, as slow as the one ahead, faster, far, a sign
+    for d, slower, hint in ((5, 0, 0), (40, 0, 0), (40, 15, 1), (90, 0, 1), (40, -90, 0)):  # beside, as slow as the one ahead, faster, far, it stands there
       with self.subTest(d=d, slower=slower):
-        self.assertEqual(Drive(points=[point(d, 3.3, slower, "frontRadar", 7)]).go(8), hint)
+        self.assertEqual(Drive(points=[point(d, 3.3, slower)]).go(8), hint)
 
   def test_a_bend(self):
     self.assertEqual(Drive(steeringAngleDeg=8.0).go(20), 0)
@@ -88,8 +91,8 @@ class TestHint(unittest.TestCase):
     drive.radar = False
     self.assertEqual(drive.go(20), 0)
     drive = Drive()
-    with mock.patch.object(__import__(__name__), "RAIL", point(40, 0, 0, "frontRadar", 3)):  # nothing from the corner radars
-      self.assertEqual(drive.go(20), 0)
+    drive.corner = False  # nothing from the corner radars
+    self.assertEqual(drive.go(20), 0)
 
   def test_an_error_does_not_stop_the_planner(self):
     drive = Drive()
@@ -99,13 +102,16 @@ class TestHint(unittest.TestCase):
     self.assertFalse(drive.hint.supported)
 
   def test_real_messages(self):
-    msg = messaging.new_message("radarTracks")
-    points = msg.radarTracks.init("displayPoints", 1)
-    points[0].trackId, points[0].radarSource, points[0].dRel, points[0].yRel, points[0].vRel, points[0].measured = 2100, "corner430", -80, 3.3, 10, True
+    msg = messaging.new_message("allAround")
+    msg.allAround.corner = True
+    v = msg.allAround.init("vehicles", 1)[0]
+    v.number, v.x, v.y, v.ahead, v.sure = 3, -80, 3.3, 35, True
     drive = Drive()
-    drive.hint.take(msg.as_reader().radarTracks, 5.0)
-    self.assertEqual(drive.hint.corner_t, 5.0)
-    self.assertFalse(oh.left_free(drive.hint.points, 25.0, 22.0, 0.0))
+    drive.hint.around.take(msg.as_reader().allAround, 5.0)
+    self.assertTrue(drive.hint.around.alive(5.1))
+    self.assertFalse(drive.hint.around.alive(5.5))
+    drive.hint.gap.update(drive.hint.around.vehicles, 25.0, 0.0, 0.0, 5.0)
+    self.assertEqual(drive.hint.gap.problem(25.0, 22.0, True, 5.0), "car behind")
 
   def test_the_alert(self):
     from openpilot.sunnypilot.selfdrive.selfdrived.events import EVENTS_SP
