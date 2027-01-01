@@ -47,6 +47,7 @@ class Standing:
     self.driven = {}  # cell -> when somebody else drove there. What is reported there afterwards is above the road, or has just fallen down
     self.x = self.y = self.heading = 0.0  # our rear axle
     self.t = self.stamp = None
+    self.begun = getattr(self, "begun", 0) + 1  # another ground: what was laid on the old one is gone
     self.shown, self.made, self.id, self.out = False, -math.inf, 0, ([], [])
     self.rails = []  # the same lines as places (x, y) of the grid, for seen_road.py
 
@@ -54,6 +55,10 @@ class Standing:
     """From m ahead of our front bumper and to the left"""
     x, c, s = x + FROM_AXLE, math.cos(self.heading), math.sin(self.heading)
     return self.x + x * c - y * s, self.y + x * s + y * c
+
+  def at(self) -> list[float]:
+    """Where we are on the ground, for the page"""
+    return [round(self.x, 2), round(self.y, 2), round(self.heading, 4)]
 
   def ours(self, a, b):
     dx, dy, c, s = a - self.x, b - self.y, math.cos(self.heading), math.sin(self.heading)
@@ -88,7 +93,7 @@ class Standing:
       self.out = self.shapes([(k.x, k.y) for k in around.vehicles] if around is not None else [], beyond)
     lines, things = self.out
     self.rails = [list(zip(line[::2], line[1::2], strict=True)) for line in lines]
-    return {"at": [round(self.x, 2), round(self.y, 2), round(self.heading, 4)], "id": self.id, "rails": lines, "things": things}
+    return {"id": self.id, "rails": lines, "things": things}
 
   def report(self, x, y, now):
     w = WEIGHT[0] + (WEIGHT[1] - WEIGHT[0]) * min(max(x, 0.0) / FAR, 1.0)

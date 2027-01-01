@@ -38,7 +38,7 @@ from openpilot.system.mapweb.lane_log import LaneLog
 from openpilot.system.mapweb.park_guide import ParkGuide
 from openpilot.system.mapweb.park_screen import ParkScreen
 from openpilot.system.mapweb.road_map import LaneCount, OwnRoad, keep_dashes, markings, repaint, street_lamps, surfaces
-from openpilot.system.mapweb.seen_road import SeenRoad, way as seen_way
+from openpilot.system.mapweb.seen_road import Driven, SeenRoad, way as seen_way
 from openpilot.system.mapweb.stock_camera import StockCamera
 from openpilot.sunnypilot.selfdrive.controls.lib.merge_gap import words as gap_words
 from openpilot.system.mapweb.standing import Standing
@@ -625,7 +625,7 @@ class Snapshot:
     self.brakes = Brakes()
     self.traffic = Traffic()
     self.standing, self.standing_failed = Standing(), False
-    self.seen_road, self.map_road = SeenRoad(), False
+    self.seen_road, self.driven, self.ground, self.map_road = SeenRoad(), Driven(), 0, False
     self.params, self.asked = None, -math.inf
     self.gap_on = True
     self.lane_log = None  # keeps what the car sees of the lanes, by place
@@ -851,6 +851,7 @@ class Snapshot:
       yaw = -float(motion.angularVelocityDevice.z) if motion is not None and motion.angularVelocityDevice.valid else turn
       seen = self.standing.update(around, sm.logMonoTime["allAround"] / 1e9 if around is not None else None, float(cs.vEgo), yaw, now,
                                   self.own.beyond if out["pose"] is not None else None)
+      out["ground"] = self.standing.at()
       if seen is not None:
         out["beside"] = seen
       if out["pose"] is None:  # no road of the map
@@ -860,6 +861,13 @@ class Snapshot:
         if road is not None:
           out["seen"] = road
           out["notes"] = [note for note in out["notes"] if note != "NO GPS" and not note.startswith("MAP ")]
+        if self.standing.begun != self.ground:
+          self.ground = self.standing.begun
+          self.driven.reset()
+        ids, still = out.get("ids"), out.get("still")
+        moving = [(ids[i] if ids else -100 - i, d, lat, angle + (math.pi if oncoming else 0.0))
+                  for i, (d, lat, _, oncoming, angle) in enumerate(out["vehicles"]) if not (still and still[i])]
+        out["driven"] = self.driven.update(moving, self.standing, road, rails, now)
         if model is not None:
           out["path"] = seen_way(model.position.x, model.position.y, self.camera_to_bumper)
     except Exception as e:

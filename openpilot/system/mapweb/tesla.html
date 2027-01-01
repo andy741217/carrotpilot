@@ -115,7 +115,7 @@ const mats={};
 // What lies on the ground. `world` turns a place beside the car into one on the map, so that the grain of the asphalt stays where it is.
 // At night our headlamps light the road, and our brake lamps the ground behind us
 const common={world:{value:new T.Matrix3()},horizon:{value:new T.Color()},land:{value:new T.Color()},reach:{value:new T.Vector2(45,105)},beam:{value:0},brake:{value:0},eyeAt:{value:new T.Vector3()},kerb:{value:new T.Color()},town:{value:null},shift:{value:new T.Vector2()},paved:{value:0},sun:{value:new T.Vector3(-.35,.45,.85).normalize()},glare:{value:0}};
-const flat=own=>{const m=new T.ShaderMaterial({depthTest:false,depthWrite:false,side:T.DoubleSide,uniforms:{...common,c:{value:new T.Color()}},
+const flat=own=>{const m=new T.ShaderMaterial({depthTest:false,depthWrite:false,side:T.DoubleSide,uniforms:{...common,c:{value:new T.Color()},rim:{value:0}},
   vertexShader:"varying vec2 p;void main(){vec4 w=modelMatrix*vec4(position,1.);p=w.xy;gl_Position=projectionMatrix*viewMatrix*w;}",
   fragmentShader:`precision highp float;varying vec2 p;uniform vec3 c,horizon,land,eyeAt;uniform mat3 world;uniform vec2 reach;uniform float beam,brake,glare;uniform vec3 sun;
 float hash(vec2 q){vec3 h=fract(vec3(q.xyx)*.1031);h+=dot(h,h.yzx+33.33);return fract((h.x+h.y)*h.z);}
@@ -130,11 +130,13 @@ const surface=band=>{const m=flat(`vec2 at=(w-shift)/${AREA}.+.5,to=dFdy(at)*.25
 if(paved>.5&&at.x>0.&&at.y>0.&&at.x<1.&&at.y<1.)s=(texture2D(town,at-to*1.5).r+texture2D(town,at-to*.5).r+texture2D(town,at+to*.5).r+texture2D(town,at+to*1.5).r)*2.-4.;
 ${band?`{float mine=mix(-4.,4.6-7.6*abs(side),given),h=max(3.-abs(mine-s),0.)/3.;s=max(mine,s)+h*h*.75;}`:""}
 float e=clamp(fwidth(s),.015,3.),edge=smoothstep(-.2-e,-.2+e,s);if(edge<.004)discard;
-float g=(noise(w*17.)+noise(w*31.+7.)-1.)*(1.-smoothstep(9.,24.,d)),b=noise(w*vec2(.3))+.5*noise(w*1.1)-.75;vec3 o=c*(1.+g*.07+b*.07)*(.86+.14*smoothstep(0.,1.4,s));o=mix(kerb,o,smoothstep(-e,e,s));${lit}${sunny}gl_FragColor=vec4(far(o),edge);`);
+float g=(noise(w*17.)+noise(w*31.+7.)-1.)*(1.-smoothstep(9.,24.,d)),b=noise(w*vec2(.3))+.5*noise(w*1.1)-.75;vec3 o=c*(1.+g*.07+b*.07)*(rim>1.5?1.:.86+.14*smoothstep(0.,1.4,s));if(rim<.5)o=mix(kerb,o,smoothstep(-e,e,s));else if(rim<1.5)o=kerb;else edge=smoothstep(-e,e,s);if(edge<.004)discard;${lit}${sunny}gl_FragColor=vec4(far(o),edge);`);
   m.blending=T.CustomBlending;m.extensions.derivatives=true;
   if(band){m.vertexShader="attribute float a,u;varying float given,side;"+m.vertexShader.replace("{","{given=a;side=u;");m.fragmentShader=m.fragmentShader.replace("varying vec2 p;","varying vec2 p;varying float given,side;")}
-  m.fragmentShader=m.fragmentShader.replace("uniform float beam","uniform vec3 kerb;uniform sampler2D town;uniform vec2 shift;uniform float paved,beam");return m};
+  m.fragmentShader=m.fragmentShader.replace("uniform float beam","uniform vec3 kerb;uniform float rim;uniform sampler2D town;uniform vec2 shift;uniform float paved,beam");return m};
 mats.road=surface(true);const network=surface(false);network.uniforms.c=mats.road.uniforms.c;
+// Where several roads lie over each other (the one that the car sees, and those below the other vehicles): first the rims of all, then the asphalt of all
+const layer=rim=>{const m=surface(true);m.uniforms.c=mats.road.uniforms.c;m.uniforms.rim.value=rim;return m},rims=layer(1),asphalt=layer(2);
 mats.land=flat(`vec3 o=land;${lit.replace(".17*",".06*")}${sunny}gl_FragColor=vec4(mix(o,horizon,smoothstep(reach.x*.6,reach.y*1.6,length(p-vec2(-2.,0.)))),1.);`);
 {const m=new T.Mesh(new T.PlaneGeometry(1200,1200),mats.land);m.renderOrder=-20;m.frustumCulled=false;scene.add(m)}
 // The sky above the horizon, the lightest right over it
@@ -276,7 +278,7 @@ function lay(m,from,to,at,left,right,alpha){
   for(let i=0;i<n;i++){const f=i/(n-1),d=mix(from,to,f),l=at(d),b=Math.atan2(at(d+.5)-l,.5),s=sin(b),c=cos(b);p.setXYZ(i*2,d-s*left,l+c*left,0);p.setXYZ(i*2+1,d-s*right,l+c*right,0);const v=alpha?alpha(f):1;a.setX(i*2,v);a.setX(i*2+1,v)}
   p.needsUpdate=a.needsUpdate=true;m.visible=true;
 }
-const seenRoad=band(mats.road,-9,47);let seenNow=null;
+const seenRoad=band(rims,-9.5,47);{const m=new T.Mesh(seenRoad.geometry,asphalt);m.frustumCulled=false;m.renderOrder=-9;seenRoad.add(m)}let seenNow=null;
 // The road as the car sees it, from edge to edge. The band is wider than the road: the shader draws its rim at 0.605 of it
 function paveSeen(r,v,k){
   const late=min((performance.now()-received)/1000,.5)*v,{position:p,a}=seenRoad.geometry.attributes,n=p.count/2,last=r.edges[0].length-1;
@@ -304,7 +306,7 @@ function easeWay(now,to,k){if(!now)return to.map(v=>[...v]);return to.map((v,j)=
 const roads=new T.Mesh(new T.PlaneGeometry(700,700),network);roads.frustumCulled=false;roads.renderOrder=-10;scene.add(roads);
 let roadsId=0,pose=null,townId=0;
 // ---- Guard rails and what else stands beside the road, as the radars saw it (standing.py), on the ground of their own grid ----
-const railing=new T.Group();railing.matrixAutoUpdate=false;railing.visible=false;scene.add(railing);
+const railing=new T.Group(),driven=new T.Group();for(const g of[railing,driven]){g.matrixAutoUpdate=false;g.visible=false;scene.add(g)}
 const steel=new T.ShaderMaterial({side:T.DoubleSide,blending:T.CustomBlending,uniforms:{c:{value:new T.Color()},haze:common.horizon,reach:common.reach},
   vertexShader:"attribute float shade,a;varying float l,f;varying vec3 w;void main(){l=shade;f=a;w=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(w,1.);}",
   fragmentShader:"varying float l,f;varying vec3 w;uniform vec3 c,haze;uniform vec2 reach;void main(){float d=length(w.xy);if(f<.01)discard;gl_FragColor=vec4(mix(c*l,haze,smoothstep(reach.x*.8,reach.y*1.1,d)),f);}"});
@@ -324,13 +326,26 @@ function fence({rails:lines,things}){
   for(const[x,y]of things)bar(x,y,.16,.9,1);
   const g=new T.BufferGeometry();for(const[n,d,s]of[["position",p,3],["shade",l,1],["a",a,1]])g.setAttribute(n,new T.Float32BufferAttribute(d,s));g.setIndex(ix);rails.geometry.dispose();rails.geometry=g;
 }
+// The roads below the other vehicles: wherever something drives there is one. Each place: [x, y, m to its left edge, m to the right one]
+const lanesOf=[rims,asphalt].map((mat,i)=>{const m=new T.Mesh(new T.BufferGeometry(),mat);m.frustumCulled=false;m.renderOrder=i?-9:-9.5;driven.add(m);return m});let drivenId=0;
+function layRoads(ways){
+  const p=[],a=[],u=[],ix=[];
+  for(const w of ways){
+    // both ends are round over 2.5 m
+    const z=w.length,tip=(i,j)=>{const x=w[j]-w[i],y=w[j+1]-w[i+1],t=min(2.5/(hypot(x,y)||1),.5);return[w[i]+x*t,w[i+1]+y*t,w[i+2],w[i+3]]},v=[...w.slice(0,4),...tip(0,4),...w.slice(4,z-4),...tip(z-4,z-8),...w.slice(z-4)],n=v.length/4;
+    for(let i=0;i<n;i++){const k=max(i-1,0)*4,b=min(i+1,n-1)*4,x=v[b]-v[k],y=v[b+1]-v[k+1],s=hypot(x,y)||1,at=a.length,[X,Y,l,r]=v.slice(i*4,i*4+4),half=(l+r)/2/.605,c=(l-r)/2,end=i&&i<n-1?1:.42;
+      for(const e of[1,-1]){p.push(X-y/s*(c+e*half),Y+x/s*(c+e*half),0);a.push(end);u.push(e)}
+      if(i)ix.push(at-2,at-1,at,at-1,at+1,at)}}
+  const g=new T.BufferGeometry();for(const[n,d,s]of[["position",p,3],["a",a,1],["u",u,1]])g.setAttribute(n,new T.Float32BufferAttribute(d,s));g.setIndex(ix);lanesOf[0].geometry.dispose();for(const m of lanesOf)m.geometry=g;
+}
 // Where we are on that ground now: on with our speed, and gently to what the last message said
 function stand(m,v,dt,k){
-  const b=opt.rails&&m.beside;railing.visible=!!b;if(!b){railAt=null;railsId=0;return}
-  if(b.id!==railsId){railsId=b.id;fence(b)}
-  const on=([x,y,h],s)=>[x+cos(h)*v*s,y+sin(h)*v*s,h],to=on(b.at,min((performance.now()-received)/1000,.5));
+  const b=opt.rails&&m.beside,w=m.driven;railing.visible=!!b;driven.visible=!!w;if(!b)railsId=0;if(!w)drivenId=0;if(!m.ground||!b&&!w){railAt=null;return}
+  if(b&&b.id!==railsId){railsId=b.id;fence(b)}
+  if(w&&w.id!==drivenId){drivenId=w.id;layRoads(w.ways)}
+  const on=([x,y,h],s)=>[x+cos(h)*v*s,y+sin(h)*v*s,h],to=on(m.ground,min((performance.now()-received)/1000,.5));
   railAt=railAt?on(railAt,dt):to;if(hypot(railAt[0]-to[0],railAt[1]-to[1])>6)railAt=to;railAt=railAt.map((q,i)=>q+(to[i]-q)*k);
-  const[x,y,h]=railAt,c=cos(h),s=sin(h);railing.matrix.set(c,s,0,-(x*c+y*s)-3.75, -s,c,0,x*s-y*c, 0,0,1,0, 0,0,0,1);railing.matrixWorldNeedsUpdate=true;
+  const[x,y,h]=railAt,c=cos(h),s=sin(h);railing.matrix.set(c,s,0,-(x*c+y*s)-3.75, -s,c,0,x*s-y*c, 0,0,1,0, 0,0,0,1);driven.matrix.copy(railing.matrix);railing.matrixWorldNeedsUpdate=driven.matrixWorldNeedsUpdate=true;
 }
 // The lines on the roads, in the frame of the map. k: 0 white dashes, 1 the line at the side, 2 double yellow, 3 yellow dashes, 4 one yellow line, 5 double white, 9 hidden. seen: two
 // of them by their place in the list, and how the car sees them

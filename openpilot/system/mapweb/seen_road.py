@@ -3,11 +3,17 @@
 The driving model sees the edges ahead of us. They are carried along while we drive, so the road beside and behind us is the one that we saw before, and a
 single bad picture hardly moves it. Where the radars know a guard rail (standing.py), the road ends at the rail: that is measured and the picture is not.
 
+Rule of the driver (2027-01-02): wherever something drives there has to be a road. Each vehicle that is drawn and not parked lays its own (Driven), along
+where it went and a little ahead of it: slip roads, the other half of a motorway, a road that crosses ours. Keep to this in all that is built here.
+
 Display only. The surface is where the road seems to be, not where nothing stands.
 """
+import itertools
 import math
 
 import numpy as np
+
+from openpilot.system.mapweb.standing import straighten
 
 STEP = 3.0
 AT = np.arange(-42.0, 97.0, STEP)  # m ahead of our front bumper
@@ -22,6 +28,95 @@ RAIL_OUT, RAIL_IN = 2.5, 6.0  # m that a rail may stand outside or inside of the
 EVEN = 4               # places to each side over which an edge is evened out for the eye
 SOFT = np.hanning(2 * EVEN + 3)[1:-1] / np.hanning(2 * EVEN + 3)[1:-1].sum()
 PACE, WAY = 3.0, 90.0  # m between the places of the way ahead, and how long it is
+
+HALF = 1.9           # m from the middle of a vehicle to the edge of its road
+REACHES = 18.0       # m that its road goes on ahead of it, and behind it as long as nobody has seen where it came from
+EVERY, KEPT = 3.0, 12.0  # m between the places that are kept, and s that they stay when the vehicle is gone
+JUMPS = 9.0, 3.5     # m along and across that is another vehicle with the same number
+JOINS = 3.5          # m: a gap to our road that is less is road too, unless a rail stands in it
+FROM, TO, MOST = -60.0, 125.0, 16  # m, and how many
+MIDDLE = 2.1         # m from the end of a vehicle that the page gets to its middle
+LAID = 0.2           # s
+
+
+class Driven:
+  """The roads under the vehicles, on the ground of standing.py"""
+  def __init__(self):
+    self.ways = {}  # number -> [places, last seen, direction, where it is]
+    self.made, self.id, self.out = -math.inf, 0, []
+
+  def reset(self):
+    self.ways, self.out = {}, []
+
+  def update(self, vehicles, ground, road, rails, now) -> dict:
+    """vehicles: (number, m ahead to its nearer end, m to the left, which way it points in rad). ground: Standing. road: of SeenRoad or None.
+    rails: as there"""
+    fresh = False
+    for number, d, lat, angle in vehicles:
+      here = ground.place(d + MIDDLE, lat)
+      way = self.ways.get(number)
+      if way is not None:
+        dx, dy = here[0] - way[3][0], here[1] - way[3][1]
+        c, s = math.cos(way[2]), math.sin(way[2])
+        if abs(dy * c - dx * s) > JUMPS[1] or abs(dx * c + dy * s) > JUMPS[0] + 60.0 * (now - way[1]):
+          way = None
+        else:
+          fresh |= abs(dx * c + dy * s) > JUMPS[0] / 2  # it has jumped, and its road has to be there at once
+      if way is None:
+        way = self.ways[number] = [[here], now, 0.0, here]
+        fresh = True
+      elif math.hypot(here[0] - way[0][-1][0], here[1] - way[0][-1][1]) >= EVERY:
+        way[0].append(here)
+      way[1:] = now, ground.heading + angle, here
+    if fresh or now - self.made >= LAID:
+      self.made, self.id = now, self.id + 1
+      self.ways = {number: way for number, way in self.ways.items() if now - way[1] < KEPT}
+      laid = [q for q in (self.lay(way, ground, road, rails) for way in self.ways.values()) if q is not None]
+      self.out = [q for _, q in sorted(laid, key=lambda q: q[0])[:MOST]]
+    return {"id": self.id, "ways": self.out}
+
+  def lay(self, way, ground, road, rails):
+    """(m from us, [x, y, m to its left edge, m to its right edge, ...]) on the ground, or None when our own road is there already"""
+    places, _, heading, here = way
+    places = [p for p in places if FROM < ground.ours(*p)[0] < TO]
+    way[0] = places or [here]
+    even = [tuple(sum(p[i] for p in near) / len(near) for i in (0, 1)) for near in (places[max(k - 2, 0):k + 3] for k in range(len(places)))]
+    c, s = math.cos(heading), math.sin(heading)
+    line = [p for p in even if (here[0] - p[0]) * c + (here[1] - p[1]) * s > EVERY / 2]
+    length = math.hypot(here[0] - line[0][0], here[1] - line[0][1]) if line else 0.0
+    if length < REACHES:
+      first, behind = line[0] if line else here, REACHES - length
+      line = [(first[0] - c * behind, first[1] - s * behind), *line]
+    line = straighten([*line, here, (here[0] + c * REACHES, here[1] + s * REACHES)], 0.25)
+    # again a place every few m, where the road beside it is looked at
+    out, covered, near = [], True, math.inf
+    for (x0, y0), (x1, y1) in itertools.pairwise(line):
+      n = max(math.ceil(math.hypot(x1 - x0, y1 - y0) / (2 * EVERY)), 1)
+      for k in range(n):
+        out.append((x0 + (x1 - x0) * k / n, y0 + (y1 - y0) * k / n))
+    out.append(line[-1])
+    flat, alike = [], abs(math.sin(heading - ground.heading)) < 0.35
+    for a, b in out:
+      x, y = ground.ours(a, b)
+      near = min(near, math.hypot(x, y))
+      sides = [HALF, HALF]
+      if road is not None and AT[0] <= x <= AT[-1]:
+        q = (x - AT[0]) / STEP
+        k = min(int(q), len(AT) - 2)
+        left, right = (edge[k] + (edge[k + 1] - edge[k]) * (q - k) for edge in road["edges"])
+        covered &= right + HALF - 0.4 < y < left - HALF + 0.4
+        for i, gap in ((1, y - HALF - left), (0, right - y - HALF)):  # it is at the left of our road, at the right of it
+          edge = left if i else right
+          if alike and 0.0 < gap < JOINS and not any(p[0][0] <= x <= p[-1][0] and
+                                                     min(edge, y) < np.interp(x, [r[0] for r in p], [r[1] for r in p]) < max(edge, y) for p in rails):
+            sides[i] += gap + 0.5
+      else:
+        covered = False
+      flat += [round(a, 1), round(b, 1), round(sides[0], 1), round(sides[1], 1)]
+    for i in (2, 3):  # evened out, and never less than what it needs
+      widths = flat[i::4]
+      flat[i::4] = [round(max(sum(w) / len(w), HALF), 1) for w in (widths[max(k - 2, 0):k + 3] for k in range(len(widths)))]
+    return None if covered else (near, flat)
 
 
 class SeenRoad:
