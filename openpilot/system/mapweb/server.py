@@ -402,6 +402,46 @@ class ParkButton:
     return {"id": self.id, "stop": self.why, "go": None if go is None else round(go, 1)}
 
 
+class PhonePose:
+  """Display only. Propagate with wheel speed and blend each new GNSS observation once."""
+  def __init__(self):
+    self.pose = self.stamp = None
+    self.time = 0.0
+
+  def update(self, gps, stamp, now, speed):
+    age = max(0.0, now - stamp)
+    fix = scene.road_pose(gps, 0.0) if gps is not None and age <= 1.2 else None
+    dt = now - self.time
+    self.time = now
+    if fix is None or not math.isfinite(speed):
+      self.pose = self.stamp = None
+      return None
+    lat, lon, angle = fix
+    degree = math.radians(1) * scene.EARTH
+    east = degree * math.cos(math.radians(lat))
+    moving = speed > 0.25
+    if self.pose is None or not 0 < dt <= 0.4 or stamp < self.stamp:
+      distance = speed * age if moving else 0.0
+      self.pose = (lat + distance * math.cos(angle) / degree, lon + distance * math.sin(angle) / east, angle)
+    else:
+      y, x, heading = self.pose
+      interval = stamp - self.stamp
+      if moving:
+        if interval > 0:
+          delta = math.remainder(angle - heading, 2 * math.pi)
+          heading += delta * (1 - math.exp(-interval / (0.45 if speed < 2 else 0.08)))
+        north_step, east_step = speed * math.cos(heading) / degree, speed * math.sin(heading) / east
+        y += dt * north_step
+        x += dt * east_step
+        if interval > 0:
+          dy, dx = lat + age * north_step - y, lon + age * east_step - x
+          gain = 1 - math.exp(-interval / 0.65)
+          y, x = y + gain * dy, x + gain * dx
+      self.pose = (y, x, heading % (2 * math.pi))
+    self.stamp = stamp
+    return self.pose
+
+
 class Snapshot:
   """Turns the latest messages into what the page draws."""
   def __init__(self, map_root, camera_to_bumper, metric, log=lambda message: None):
@@ -417,6 +457,7 @@ class Snapshot:
     self.park_way = 0.0
     self.recogniser = None  # what the picture of the C4 shows, see vehicle_types.py
     self.loader = tiles.RoadLoader(Path(map_root) / "offline", log)
+    self.phone_pose = PhonePose()
     self.own = OwnRoad(tiles.LANE, scene.GPS_TO_BUMPER)
     self.filter = scene.VehicleFilter()
     self.headings = scene.Headings()
@@ -625,12 +666,16 @@ class Snapshot:
     """The roads of the map around us and our place on them"""
 
     gps = fresh("gpsLocationSP")
-    pose = scene.road_pose(gps, age("gpsLocationSP")) if gps is not None else None
+    if str(getattr(cs, "gearShifter", "")) == "reverse":
+      self.phone_pose = PhonePose()
+      pose = scene.road_pose(gps, age("gpsLocationSP")) if gps is not None else None
+    else:
+      pose = self.phone_pose.update(gps, sm.logMonoTime["gpsLocationSP"] / 1e9, now, float(cs.vEgo))
     if pose is None:
       out["notes"].append("NO GPS")
       self.own.lost()
       return
-    speed = round(max(float(cs.vEgo), 0.0), 2)
+    speed = round(float(cs.vEgo), 2) if cs.vEgo > 0.25 else 0.0
 
     def geo(shift):
       return dumps([round(pose[0], 7), round(pose[1], 7), round(pose[2], 4), speed, round(shift, 2)])
