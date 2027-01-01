@@ -52,6 +52,10 @@ int fill(uint8_t *d, uint8_t l, uint32_t t) { return cars_fill(&s, d, l, t); }
     data = put([(24, 7, 100), (64, 13, x * 20), (78, 12, (y + 102.4) * 20), (91, 12, (vx + 100) * 20), (104, 10, 500)], 32)
     self.lib.radar(address, 32, data, self.now % 2**32)
 
+  def front(self, address, x, y, vx, state=3, place=0):
+    b = 128 * place
+    self.lib.radar(address, 32, put([(52 + b, 3, state), (64 + b, 12, x * 20), (76 + b, 12, (y - 0.25) * 20), (88 + b, 14, vx * 100)], 32), self.now % 2**32)
+
   def step(self, v=20.0, steer=0.0, message=OWN, ego=True):
     """50 ms, as often as the ADAS unit sends the message. {slot: (distance, lateral)}"""
     if ego:
@@ -443,6 +447,43 @@ class TestSmooth(TestClusterCars):
       self.assertGreaterEqual(min(steps), 0.0)  # no overshoot
       self.assertLess(max(abs(b - a) for a, b in zip(steps, steps[1:], strict=False)), 0.11)
       self.assertAlmostEqual(y[-1], 5.0, delta=0.45)
+
+
+  def test_front_radar_alone(self):
+    for place in (0, 1):
+      for y, slot in ((3.4, "LF"), (-3.4, "RF")):
+        self.lib.init()
+        for i in range(40):
+          self.front(0x21F, 30 + i * 0.05, y, 1.0, place=place)
+          shown = self.step()
+        self.assertEqual(set(shown), {slot})
+        self.assertAlmostEqual(shown[slot][0], 32, delta=0.6)
+
+  def test_front_radar_what_does_not_count(self):
+    # parked, creeping, coming towards us, guessed, our own lane, too far to the side, empty
+    for x, y, vx, state in ((30, 3.4, -20, 3), (30, 3.4, -17.5, 3), (50, 3.4, -45, 3), (30, 3.4, 0, 4), (30, 0.3, 0, 3), (30, 7.5, 0, 3), (0, 3.4, 0, 3)):
+      self.lib.init()
+      for _ in range(30):
+        self.front(0x210, x, y, vx, state)
+        self.assertEqual(self.step(), {})
+
+  def test_front_radar_while_the_others_lose_it(self):
+    """One car, one icon, and no gap or jump when the corner radars lose it and find it again"""
+    for with_front in (False, True):
+      self.lib.init()
+      out = []
+      for i in range(120):
+        if i < 40 or i > 65:
+          self.around(0x279, 30.2, 3.4, 0.1)
+        if with_front:
+          self.front(0x212, 30, 3.5, 0.0)
+        out.append(self.step())
+      out = out[20:]
+      if with_front:
+        self.assertTrue(all(set(o) == {"LF"} for o in out))
+        self.assertLess(max(o["LF"][0] for o in out) - min(o["LF"][0] for o in out), 0.5)
+      else:
+        self.assertIn({}, out)
 
 
 if __name__ == "__main__":

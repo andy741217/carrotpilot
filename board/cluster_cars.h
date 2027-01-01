@@ -1,6 +1,6 @@
-// Cars in the next lanes for the instrument cluster of the EV6, from the corner radars on the A-CAN. No hardware access.
+// Cars in the next lanes for the instrument cluster of the EV6, from the corner radars, the front radar and the camera on the A-CAN. No hardware access.
 //
-// The ADAS unit leaves the four car slots of 0x1EA empty. We hear the corner radars ourselves, follow every object, keep those that have been
+// The ADAS unit leaves the four car slots of 0x1EA empty. We hear the radars ourselves, follow every object, keep those that have been
 // seen driving, and write the nearest one of each quarter into the ADAS unit's own message on its way to the car. Its rate, counter and all
 // other fields stay. Display only: nothing in here steers, brakes or accelerates.
 //
@@ -13,9 +13,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define CARS_ALL_SLOTS 40      // 0x279-0x287, 0x241-0x24F: radars, all around us, center of a car. 0x180-0x184, two each: the car's camera, its rear bumper
+// 0x279-0x287, 0x241-0x24F: corner radars, all around us, center of a car. 0x210-0x21F, two each: front radar, its rear bumper.
+// 0x180-0x184, two each: the car's camera, its rear bumper. In this order: the first one that has a car says where it is
+#define CARS_ALL_SLOTS 72
 #define CARS_BANK_SIZE 15
-#define CARS_AHEAD_FIRST 30
+#define CARS_FRONT_FIRST 30
+#define CARS_AHEAD_FIRST 62
 #define CARS_TRACKS 24
 #define CARS_FRESH_US 200000U
 #define CARS_EGO_FRESH_US 500000U
@@ -39,6 +42,12 @@
 #define CARS_HOLD_BESIDE 0.8f  // the same next to us, where the radars lose a car for a moment
 #define CARS_TAKEOVER 0.2f     // s that another car has to be CARS_NEARER before it gets the slot
 #define CARS_NEARER 2.0f
+// The front radar loses a car ahead for 0.1 s at a time, the corner radars for 0.9 s and the camera for 1.7 s (6 cars in the next lanes, 2027-01-01). Most
+// of what it reports is the roadside, so only what drives our way counts. From 1.5 m/s on, a parked car came on the cluster
+#define CARS_FRONT_SPEED 3.0f  // m/s over ground
+#define CARS_FRONT_MIN_Y 1.0f
+#define CARS_FRONT_MAX_Y 7.0f
+#define CARS_FRONT_LATERAL_OFFSET 0.25f  // puts it where the corner radars have the same car
 // What is drawn moves calmer than what is measured
 // Along the road it goes with the car's speed, which the radars measure well. The place wanders by up to 3 m, above all beside us: the echo slides
 // along the car while it passes. So beside us the way back to the measured place is slow
@@ -247,6 +256,25 @@ static void cars_radar(cars_state_t *s, uint32_t addr, uint8_t len, const uint8_
     o->drives = (cars_bits(dat, 58U, 2U) == 2U) && (cars_bits(dat, 61U, 1U) == 0U) && (cars_bits(dat, 128U, 10U) > 25U) &&
                 (cars_abs(cars_signed(dat, 138U, 9U, 1.0f)) < 30.0f);
     o->valid = (x < (CARS_MAX_FRONT + 12.0f)) && (x > -40.0f) && ((x < -1.0f) || (cars_abs(o->y) > CARS_MIN_Y));
+  }
+  if ((addr >= 0x210U) && (addr <= 0x21FU) && (len == 32U)) {
+    const float turn = s->v_ego * s->steer * CARS_STEER_TO_CURVE;
+    for (uint32_t i = 0U; i < 2U; i++) {
+      const uint32_t b = i * 128U;
+      cars_object_t *o = &s->objects[CARS_FRONT_FIRST + (int)((addr - 0x210U) * 2U) + (int)i];
+      o->t = now;
+      o->x = (float)cars_bits(dat, 64U + b, 12U) * 0.05f;
+      o->y = cars_signed(dat, 76U + b, 12U, 0.05f) + CARS_FRONT_LATERAL_OFFSET;
+      o->vx = cars_signed(dat, 88U + b, 14U, 0.01f);
+      o->vy = 0.0f;
+      o->end = -1;
+      o->kind = 0;
+      o->drives = false;
+      const float ground = o->vx + s->v_ego - (turn * o->y);
+      // 3: measured, 4: guessed
+      o->valid = (cars_bits(dat, 52U + b, 3U) == 3U) && (o->x > 1.0f) && (o->x < (CARS_MAX_FRONT + 10.0f)) && (ground > CARS_FRONT_SPEED) &&
+                 (cars_abs(o->y) > CARS_FRONT_MIN_Y) && (cars_abs(o->y) < CARS_FRONT_MAX_Y);
+    }
   }
   if ((addr >= 0x180U) && (addr <= 0x184U) && (len == 32U)) {
     for (uint32_t i = 0U; i < 2U; i++) {
