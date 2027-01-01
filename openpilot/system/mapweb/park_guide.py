@@ -101,7 +101,7 @@ def move(pose, angle, step):
 def way_back(pose, space, angle=None, speed=SPEED):
   """The rest of the way back as poses. Without an angle the wheel is turned before the car rolls"""
   poses, angle = [pose], wheel(back_bend(pose, space)) if angle is None else angle
-  for _ in range(round(16 / STEP)):
+  for _ in range(round(24 / STEP)):
     if poses[-1][1] >= space.end:
       break
     wanted, most = back_angle(poses[-1], angle, speed, space), WHEEL_RATE * STEP / speed
@@ -149,6 +149,20 @@ def good_stop(pose, angle, space, far=1.5):
   return best and best[1]
 
 
+def straight_back(pose, space, far=9.0):
+  """m straight back before the way back turns in, where that leaves the most room. None when there is no such place, 0 from right here"""
+  best, straight = None, [pose]
+  for n in range(round(far / 0.2) + 1):
+    back = way_back(pose, space, 0.0 if n else None)  # the wheel turns while the car rolls then
+    room = min(space.room(back[::2]), space.room(straight)) if ends_well(back, space) else -math.inf
+    score = min(room, 0.35) - 0.005 * n
+    if room >= MARGIN and (best is None or score > best[0]):
+      best = score, n * 0.2
+    pose = move(pose, 0.0, -0.2)
+    straight.append(pose)
+  return best and best[1]
+
+
 class ParkGuide:
   """Leads through one parking, asked for on the phone. So far only into a space that is not there, in an empty car park: in simulated parkings with
   the errors of the sensors the car ended within 13 cm nine times in ten, and about 20 cm off at worst. The space has only some 15 cm to spare on the
@@ -158,6 +172,7 @@ class ParkGuide:
   BACK_OF_US, FACE, WIDTH = 1.15, 4.0, 2.7  # m: the driver sits level with the middle of the next space then
   TURNED = 8.0  # deg, near enough to roll
   MOVES = 3
+  FAR = 60.0  # m: what the wheels and the yaw sensor tell drifts, then the kept place is not good enough any more
 
   def __init__(self):
     self.id, self.heard, self.asked, self.off_until = 0, -math.inf, None, -math.inf
@@ -165,6 +180,8 @@ class ParkGuide:
     self.origin, self.angle, self.ahead, self.from_way, self.rolling, self.moves, self.result = (0.0, 0.0, 0.0), 0.0, 0.0, 0.0, False, 0, None
     self.checked, self.least, self.path, self.began = -math.inf, 9.0, [], 0.0
     self.now, self.stopping = 0.0, False
+    self.better = None
+    self.kept, self.ready, self.straight = None, False, 0.0  # where the car stood (x, y, heading, way), whether it gets there from here, m
 
   def press(self, data) -> dict:
     now = time.monotonic()
@@ -173,7 +190,7 @@ class ParkGuide:
         self.heard = now
         return {"id": self.id}
       return {"id": 0}
-    if data["side"] not in ("left", "right", ""):
+    if data["side"] not in ("left", "right", "keep", "again", ""):
       raise ValueError("side")
     self.asked = data["side"]
     if data["side"]:
@@ -193,9 +210,11 @@ class ParkGuide:
     """At a stop: back from here, or a move ahead first"""
     again = self.stage == "ahead"
     self.rolling, self.from_way, self.stopping = False, here.way, False
-    if self.space.room(way_back(pose, self.space)[::2]) >= MARGIN and ends_well(way_back(pose, self.space), self.space):
+    self.straight = straight_back(pose, self.space)
+    if self.straight is not None:
       self.stage = "back"
       return
+    self.straight = 0.0
     more = good_stop(pose, self.angle, self.space) if again else None
     if more is not None:
       self.ahead = max(more, 0.2)
@@ -207,6 +226,51 @@ class ParkGuide:
     self.moves += 1
     _, self.angle, self.ahead = move_ahead
     self.stage = "ahead"
+
+  def face_it(self, here):
+    """The row is square to the car that stood in the space, and we look along it by now, one way or the other"""
+    x, y, heading, _ = self.kept
+    self.side = 1 if math.sin(here.heading - heading) > 0 else -1
+    self.origin = here.x, here.y, heading + self.side * math.pi / 2
+    dx, dy = x - here.x, y - here.y
+    c, s = math.cos(self.origin[2]), math.sin(self.origin[2])
+    self.space = Space(dx * c + dy * s, self.side * (dy * c - dx * s) - FRONT, self.WIDTH)
+
+  def wait(self, here, gear, standing):
+    """Shows where the kept space is, while the driver drives out"""
+    self.stage = "kept"
+    far = here.way - self.kept[3]
+    if far > self.FAR or here.t is None or self.now - here.t > 0.5:
+      self.kept = None
+      self.end("開太遠了，位置不準。停回格子再記一次" if far > self.FAR else "收不到車速")
+      return self.show("踩煞車", self.why, (0.0, 0.0, 0.0)), None
+    self.face_it(here)
+    pose = self.pose(here)
+    turned = abs(pose[2])
+    if now_ready := standing and turned < math.radians(25) and self.space.face > 2.5:
+      if self.now - self.checked > 0.5:
+        self.checked = self.now
+        self.ready = straight_back(pose, self.space) is not None or plan(pose, self.space) is not None
+        self.better = None if self.ready else next((d for d in (1, -1, 2, -2, 3, -3, 4, 5, 6)
+                                                    if straight_back(move(pose, 0.0, d), self.space, 1.0) is not None), None)
+    self.ready = self.ready and now_ready
+    if self.ready:
+      say, hint = "可以了，踩住煞車", "按「倒回方框」"
+    elif far < 3.0:
+      say, hint = "方框記住了", "直直往前開出去約 3 m，再轉進走道"
+    elif turned > math.radians(25):
+      say, hint = "轉進走道", "左轉右轉都可以，轉到跟格線垂直"
+    elif standing:
+      say = "這裡倒不進去"
+      hint = "離格子太近或太歪，往走道外面移一點" if self.better is None else \
+             f"直直{'往前' if self.better > 0 else '後退'}約 {abs(self.better)} m 再停"
+    else:
+      say, hint = "停，踩住煞車", "看這裡倒不倒得進去"
+    return self.show(say, hint, pose), None
+
+  def show(self, say, hint, pose):
+    return {"say": say, "hint": hint, "stage": self.stage, "id": self.id, "side": self.side, "ready": self.ready and self.stage == "kept",
+            "picture": self.picture(pose)}
 
   def let_go(self) -> str | None:
     try:
@@ -223,7 +287,19 @@ class ParkGuide:
     self.now = now
     asked, self.asked = self.asked, None
     standing = speed < STANDING * 2
-    if asked:
+    if asked == "keep":
+      self.kept, self.ready, self.checked = (here.x, here.y, here.heading, here.way), False, -math.inf
+      if not standing:
+        self.kept, self.stage = None, None
+      else:
+        self.stage = "kept"
+    elif asked == "again":
+      if self.kept is not None and self.stage == "kept" and self.ready and free and standing:
+        self.face_it(here)
+        self.moves, self.result, self.began, self.ready = 0, None, time.time(), False
+        self.think(self.pose(here), here)
+    elif asked:
+      self.kept = None
       self.side, self.origin, self.moves, self.result = 1 if asked == "left" else -1, (here.x, here.y, here.heading), 0, None
       self.space, self.began = Space(-self.BACK_OF_US, self.FACE, self.WIDTH), time.time()
       if not free or not standing:
@@ -231,12 +307,16 @@ class ParkGuide:
       else:
         self.think((0.0, 0.0, 0.0), here)
     elif asked == "" and self.stage is not None:
-      if self.stage in ("end", "done"):
-        self.stage = None
+      if self.stage == "kept":
+        self.stage = self.kept = None
+      elif self.stage in ("end", "done"):
+        self.stage = "kept" if self.kept is not None else None
       else:
         self.end("停止了")
     if self.stage is None:
       return None, None
+    if self.stage == "kept":
+      return self.wait(here, gear, standing)
     running = self.stage not in ("end", "done")
     if running:
       why = None if now - self.heard < self.HEARD else "手機沒有回應"
@@ -266,7 +346,10 @@ class ParkGuide:
         self.stopping |= go < 0.05 + 0.4 * speed
         say = "停，踩煞車" if self.stopping else f"慢慢往前 {go:.1f} m"
     if self.stage == "back":
-      start = wheel(back_bend(pose, self.space))
+      straight = self.straight - (here.way - self.from_way)
+      if straight > 0.05:
+        ahead_of_it = move(pose, 0.0, -straight)
+      start = 0.0 if straight > 0.05 else wheel(back_bend(pose, self.space))
       go = self.space.end - pose[1]
       if gear != "R":
         say, self.rolling = "踩住煞車，掛 R", False
@@ -276,14 +359,17 @@ class ParkGuide:
         say, steer = "停，踩煞車", 0.0
         if standing:
           self.stage = "done"
-          self.result = round((pose[0] - self.space.middle) * 100), round(math.degrees(pose[2]) + 90)
+          self.result = round((pose[0] - self.space.middle) * 100), round(math.degrees(pose[2]) + 90), round((self.space.end - pose[1]) * 100)
       else:
         self.rolling = True
-        steer = start if standing else back_angle(pose, self.side * wheel_now, speed, self.space)
+        steer = start if standing or straight > 0.05 else back_angle(pose, self.side * wheel_now, speed, self.space)
         say, hint = "慢慢倒車" if speed < 0.8 else "太快了，慢一點", f"看後面，還有 {go:.1f} m"
         if now - self.checked > 0.25:
           self.checked = now
-          rest = way_back(pose, self.space, self.side * wheel_now, max(speed, 0.3))
+          if straight > 0.05:
+            rest = [pose] + way_back(ahead_of_it, self.space, 0.0, max(speed, 0.3))
+          else:
+            rest = way_back(pose, self.space, self.side * wheel_now, max(speed, 0.3))
           self.least, self.path = self.space.room(rest[::2]), rest[::8]
         if self.least < STOP_MARGIN and not standing:
           say, hint = "停！踩煞車", "會擦到旁邊的格子"
@@ -291,12 +377,14 @@ class ParkGuide:
           self.think(pose, here)
           say, hint = "煞車踩住", "換個角度再來"
     if self.stage == "done":
-      off, turned = self.result
+      off, turned, short = self.result
       say, steer = "停好了，掛 P", None
       hint = f"偏{'左' if off * self.side > 0 else '右'} {abs(off)} 公分，歪 {abs(turned)} 度"
+      if self.kept is not None:
+        hint = f"跟你剛才停的比：{hint}，{'少倒' if short > 0 else '多倒'} {abs(short)} 公分"
     if self.stage == "end":
       say, hint, steer = "踩煞車", self.why, None
-    shown = {"say": say, "hint": hint, "stage": self.stage, "id": self.id, "side": self.side, "picture": self.picture(pose)}
+    shown = self.show(say, hint, pose)
     if steer is not None:
       self.off_until = now + 1.0
       return shown, {"session": self.id, "stop": True, "steer": True, "angle": self.side * steer}

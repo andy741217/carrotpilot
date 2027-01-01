@@ -128,6 +128,62 @@ class TestParkGuide(unittest.TestCase):
       if drive.step()["stage"] == "done":
         break
 
+  def drive_out(self, drive, side, full=400.0, straight=3.5):
+    """Out of the space and along the lane, as a driver does without us. Then to where the phone says"""
+    drive.guide.asked = None
+    drive.gear, place, sign = "D", drive.real, 1 if side == "left" else -1
+    def go(way, angle, speed=1.0):
+      for _ in range(round(way / abs(speed) / 0.05) if speed else 30):
+        drive.now += 0.05
+        before = drive.real
+        drive.wheel += min(max(angle - drive.wheel, -15), 15)
+        drive.real = move(drive.real, drive.wheel, speed * 0.05)
+        drive.here.move(drive.now, speed, drive.wheel, (drive.real[2] - before[2]) / 0.05)
+        shown, order = drive.guide.update(drive.now, drive.here, drive.gear, drive.wheel, abs(speed), True)
+        self.assertFalse(order and order["steer"])
+      return shown
+    go(0, 0.0, 0.0)
+    with mock.patch.object(module.time, "monotonic", lambda: drive.now):
+      drive.guide.press({"side": "keep"})
+    self.assertEqual(go(0, 0.0, 0.0)["say"], "方框記住了")
+    go(straight, 0.0)
+    while (left := math.pi / 2 - sign * (drive.real[2] - place[2])) > 0.03:
+      go(0.05, sign * min(full, max(60.0, left * 600)))
+    go(0.5, 0.0)
+    for _ in range(4):
+      shown = go(0, 0.0, 0.0)
+      if shown["ready"] or "約" not in shown["hint"]:
+        break
+      go(float(shown["hint"].split("約 ")[1].split()[0]), 0.0, 1.0 if "往前" in shown["hint"] else -1.0)
+    return place, shown, go
+
+  def test_back_into_the_place_where_it_stood(self):
+    for side in ("left", "right"):
+      for full, straight in ((420.0, 3.0), (300.0, 4.5)):
+        drive = Drive(side=side)
+        place, shown, _ = self.drive_out(drive, side, full, straight)
+        self.assertTrue(shown["ready"], shown)
+        with mock.patch.object(module.time, "monotonic", lambda: drive.now):  # noqa: B023
+          drive.guide.press({"side": "again"})
+        drive.says, drive.space = [], Space(0, 0, 99)
+        shown = drive.run()
+        self.assertEqual(shown["stage"], "done", drive.says)
+        x, y, h = (a - b for a, b in zip(drive.real, place, strict=True))
+        self.assertLess(math.hypot(x, y), 0.2)
+        self.assertLess(abs(math.degrees(h)), 2)
+        self.assertIn("跟你剛才停的比", shown["hint"])
+        drive.guide.press({"side": ""})
+        self.assertEqual(drive.step()["stage"], "kept")  # the box stays for another try
+        drive.guide.press({"side": ""})
+        self.assertIsNone(drive.step())
+
+  def test_box_is_forgotten_after_a_long_way(self):
+    drive = Drive()
+    _, _, go = self.drive_out(drive, "left")
+    self.assertEqual(go(60.0, 0.0, 2.0)["stage"], "end")
+    drive.guide.press({"side": ""})
+    self.assertIsNone(go(0, 0.0, 0.0))
+
   def test_plan_keeps_away_from_everything(self):
     for face, width in ((3.8, 2.7), (4.0, 2.7), (4.5, 2.8)):
       space = Space(-1.0, face, width)
