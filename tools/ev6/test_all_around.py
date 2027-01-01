@@ -161,6 +161,28 @@ class TestAllAround(unittest.TestCase):
     self.assertEqual(sorted({(round(x), round(y)) for x, y in road.around.standing}), [(29, -6), (37, 5)])
     self.assertEqual(list(message(road.around, road.t).as_reader().allAround.still), [round(10 * q) for p in road.around.standing for q in p])
 
+  def test_what_the_corner_radars_doubt(self):
+    """Film of 2027-01-01: a car on the slip road was there three times, and one far ahead twice"""
+    def shown(x, y, sure, seconds=1.0, v=24.0):
+      road = Road([x, y, v, 0.0, aa.CORNER], v=v)
+      frame = road.around.frame
+      road.around.frame = lambda t, a, data: frame(t, a, (int.from_bytes(data, "little") | sure << 31).to_bytes(24, "little"))
+      return len(road.go(seconds))
+    self.assertEqual([shown(80.0, -20.0, s) for s in (1, 6, 8, 10)], [0, 0, 1, 1])
+    self.assertEqual([shown(20.0, -14.0, s) for s in (4, 10)], [0, 1])
+    for x, y in ((-80.0, -3.5), (-30.0, 3.5), (0.0, 3.5), (20.0, -3.5), (30.0, 0.0)):  # behind, beside and close ahead it counts at once
+      self.assertEqual(shown(x, y, 1, 0.3), 1)
+    self.assertEqual(shown(20.0, -14.0, 1, 0.3, v=10.0), 1)  # in town too
+
+  def test_one_far_ahead_is_not_there_twice(self):
+    for off, want in ((-2.9, 1), (-6.0, 2)):
+      road = Road([60.0, 0.0, 24.0, 0.0, aa.FRONT], [60.5, off, 24.0, 0.0, aa.CORNER], v=24.0)
+      frame = road.around.frame
+      road.around.frame = lambda t, a, data, f=frame: f(t, a, (int.from_bytes(data, "little") | 10 << 31).to_bytes(24, "little") if len(data) == 24 else data)
+      self.assertEqual(len(road.go(1.0)), want)
+    near = Road([25.0, 0.0, 24.0, 0.0, aa.FRONT], [25.5, -2.9, 24.0, 0.0, aa.CORNER], v=24.0)  # not where it matters
+    self.assertEqual(len(near.go(1.0)), 2)
+
   def test_speeding_up(self):
     road = Road([-40.0, 3.4, 15.0, 0.0, aa.CORNER])
     for _ in range(40):

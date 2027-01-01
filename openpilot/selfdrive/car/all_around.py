@@ -44,6 +44,11 @@ SHARE = 0.1              # the same for how far off the camera is
 RADAR_HOLD = 0.3         # s after the last radar report that the camera does not say where
 SURE, DROVE = 3, 5.0     # reports until it counts, and m that one has to drive that only the front radar sees: a rail can look like a car
 LOST, LOST_NEAR, LOST_CAMERA = 0.8, 1.2, 0.5  # s without a report. Near us the radars lose one for a moment
+TRUSTED = 8              # of 10, how sure the corner radars are of an object themselves. A real one gets there within a second, a reflection of one never does
+DOUBTED = 8.0, -5.0      # m: farther to the side than this, from the second one on ahead, they have to be that sure when nobody else sees it. Only when we
+#                          drive faster than FAST: at a junction, in our lanes and behind us nothing may come later
+ONE = 35.0, 3.0, 1.2, 1.8, 0.055  # m ahead from where on one that only the corner radars see is the one that the front radar sees: m along, m/s, m to the
+#                          side, and that more per m. At 60 m the corner radars are 2.5 m off to the side (film of 2027-01-01)
 STILL = 100.0, 25.0, 120  # m ahead and to the side, and how many: what stands, for the picture on the phone
 LOST_UNSURE = 0.25       # s, the same until it counts: one or two reports are no vehicle that we lost
 TREND = 1.0, 0.6         # s of speeds for the acceleration, and the least
@@ -55,13 +60,15 @@ def bits(raw, start, size, signed=False):
 
 
 class Vehicle:
-  __slots__ = ("number", "x", "y", "ahead", "left", "length", "kinds", "share", "seen", "first", "count", "way", "speeds")
+  __slots__ = ("number", "x", "y", "ahead", "left", "length", "kinds", "share", "seen", "first", "count", "way", "speeds", "trust", "double", "doubted")
 
   def __init__(self, number, t, x, y, ahead, left, source):
     self.number, self.x, self.y, self.ahead, self.left = number, x, y, ahead, left
     self.length, self.kinds, self.share = 2 * HALF, {}, None
     self.seen, self.first, self.count, self.way = {source: t}, t, 1, 0.0
     self.speeds = deque(maxlen=30)
+    self.trust = 0  # the most that the corner radars have been sure of it
+    self.double = self.doubted = False  # not to be believed, see doubts()
 
   @property
   def last(self):
@@ -76,7 +83,11 @@ class Vehicle:
     return max(self.kinds, key=self.kinds.get) if self.kinds else UNKNOWN
 
   def sure(self):
-    return self.count >= SURE and (set(self.seen) != {FRONT} or self.way >= DROVE)
+    if self.count < SURE:
+      return False
+    if self.double or self.doubted:
+      return False
+    return set(self.seen) != {FRONT} or self.way >= DROVE
 
   def sources(self, now):
     return sum(source for source, t in self.seen.items() if now - t < RADAR_HOLD)
@@ -206,11 +217,12 @@ class AllAround:
 
   def take(self, now, reports):
     """All reports of one list"""
-    seen = []
+    seen, trust = [], []
     for t, source, raw in reports:
       one = self.read(source, raw, now - t)
       if one is not None:
         seen.append((source, one))
+        trust.append(bits(raw, 31, 5) if source == CORNER else 0)
         x, y, ahead, left = one[:4]
         if source != CAMERA and x < STILL[0] and abs(y) < STILL[1] and len(self.standing) < STILL[2] and \
            math.hypot(ahead, left or 0.0) < max(MOVING, ROADSIDE * self.v):
@@ -234,6 +246,7 @@ class AllAround:
       if k.number not in taken:
         taken.add(k.number)
         self.see(k, now, *seen[i], at)
+        k.trust = max(k.trust, trust[i])
     for i, (source, (x, y, ahead, left, length, kind, begin)) in enumerate(seen):
       if i in used or not begin:
         continue
@@ -242,6 +255,7 @@ class AllAround:
         continue
       k = Vehicle(self.next, now, at, y, ahead, left or 0.0, source)
       self.next = self.next % 0xFFFFFFF + 1
+      k.trust = trust[i]
       if length:
         k.length = length
       if kind:
@@ -274,6 +288,17 @@ class AllAround:
       k.length += 0.2 * (min(max(length, 1.5), 12.0) - k.length)
     k.seen[source] = now
 
+  def doubts(self, now):
+    """What only the corner radars see, on a fast road. To the side they also report echoes of one that is somewhere else. Far ahead they put a vehicle up
+    to some m beside where it is, so it is there twice. Both stay in the list, as not sure, until somebody else sees them or they are near"""
+    for k in self.vehicles:
+      k.doubted = self.v > FAST and set(k.seen) == {CORNER} and k.trust < TRUSTED and abs(k.y) > DOUBTED[0] and k.x > DOUBTED[1]
+      if self.v < FAST or k.x < ONE[0] or k.sources(now) & (FRONT | CAMERA):
+        k.double = False
+      elif not k.double and k.sources(now) == CORNER:
+        k.double = any(o is not k and o.sources(now) & FRONT and abs(o.x - k.x) < ONE[1] and abs(o.ahead - k.ahead) < ONE[2] and
+                       abs(o.y - k.y) < ONE[3] + ONE[4] * (k.x - ONE[0]) for o in self.vehicles)
+
   def tidy(self, now):
     """Forget who is gone, and make one of two that turned out to be the same"""
     keep = []
@@ -288,3 +313,4 @@ class AllAround:
       for source, t in k.seen.items():
         same.seen[source] = max(t, same.seen.get(source, -math.inf))
     self.vehicles = keep
+    self.doubts(now)
