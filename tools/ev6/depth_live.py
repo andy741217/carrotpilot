@@ -16,8 +16,8 @@ from depth_speed import HOT, MODEL, guard, metrics, problem
 
 RESULT = Path("/data/media/0/ev6_depth_live.txt")
 TICK = 0.050                 # s, one picture of the camera
-PIECE = 9.0                  # ms, what a piece may take
-CHUNKS = 2                   # parts in which the picture goes in and the result comes back
+PIECE = 13.0                 # ms, what a piece may take, with the way there and back over USB
+CHUNKS = 1                   # parts in which the picture goes in and the result comes back
 SECONDS = 20.0               # of each half of the rehearsal
 LATEST = 42.0                # ms after the picture, by then all has to be done
 SLOWER, OFTEN = 1.5, 2.0     # ms that the driving model may lose, results a second that are of use
@@ -110,18 +110,35 @@ def pack(times, most=PIECE):
   return [*out, (begin, len(times))] if times else []
 
 
-def rehearse(drive, steps, seconds, tick=TICK):
-  """drive() in every tick, and one of the steps after it. Returns (ms of drive, ms until all was done, rounds of the steps)"""
+def net(times, whole):
+  """(ms of each call by itself, ms that the way over USB takes). Alone, each call comes with that way: 2.3 ms for most of them (2027-01-02), while all
+  together were done in 68 ms"""
+  way = min(times)
+  own = [max(t - way, 0.01) for t in times]
+  return [t * max(whole - way, 0.01) / sum(own) for t in own], way
+
+
+def halve(ranges, times, most=PIECE):
+  """Those that took longer than most are cut in two"""
+  out = []
+  for (a, b), t in zip(ranges, times, strict=True):
+    out += [(a, (a + b) // 2), ((a + b) // 2, b)] if t > most and b - a > 1 else [(a, b)]
+  return out
+
+
+def rehearse(drive, steps, seconds, tick=TICK, latest=LATEST):
+  """drive() in every tick, and after it as many of the steps [(run, ms)] as fit: where the driving model took long, none.
+  Returns (ms of drive, ms until all was done, rounds of the steps)"""
   driving, done, i, begin = [], [], 0, time.perf_counter() + tick
   for n in range(round(seconds / tick)):
     due = begin + n * tick
     time.sleep(max(due - time.perf_counter(), 0.0))
-    a = time.perf_counter()
+    a = min(due, time.perf_counter())
     driving.append(took(drive))
-    if steps:
-      steps[i % len(steps)]()
+    while steps and (time.perf_counter() - a) * 1e3 + steps[i % len(steps)][1] < latest - 1.0:
+      steps[i % len(steps)][0]()
       i += 1
-    done.append((time.perf_counter() - min(due, a)) * 1e3)
+    done.append((time.perf_counter() - a) * 1e3)
   return driving, done, i / max(len(steps), 1)
 
 
@@ -161,13 +178,24 @@ def measure(say, load=driving_model, seconds=SECONDS, rounds=5, tick=TICK):
     step()
   single = [depth.piece([c]) for c in depth.calls]
   times = np.median([[took(run) for run in single] for _ in range(rounds)], axis=0)
-  order = np.argsort(times)[::-1]
-  say(f"共 {len(times)} 步，最久的一步 {times.max():.1f} ms")
-  for name in dict.fromkeys(depth.names[i] for i in order[:25]):
-    same = [times[i] for i, other in enumerate(depth.names) if other == name]
-    say(f"  {name}: {len(same)} 次，共 {sum(same):.1f} ms")
+  everything = depth.piece(depth.calls)
+  whole = float(np.median([took(everything) for _ in range(rounds + 1)][1:]))
+  own, way = net(list(times), whole)
+  say(f"共 {len(times)} 步，一次算完 {whole:.1f} ms，USB 來回一趟 {way:.1f} ms")
+  total = {name: sum(t for t, other in zip(own, depth.names, strict=True) if other == name) for name in dict.fromkeys(depth.names)}
+  for name in sorted(total, key=total.get, reverse=True)[:6]:
+    say(f"  {name}: {depth.names.count(name)} 次，約 {total[name]:.1f} ms")
 
-  pieces = [depth.piece(depth.calls[a:b]) for a, b in pack(list(times))]
+  ranges = pack(own, PIECE - way - 1.0)
+  for _ in range(3):  # until none takes longer than it may
+    pieces = [depth.piece(depth.calls[a:b]) for a, b in ranges]
+    for run in pieces:
+      run()
+    finer = halve(ranges, np.median([[took(run) for run in pieces] for _ in range(rounds)], axis=0))
+    if finer == ranges:
+      break
+    ranges = finer
+  pieces = [depth.piece(depth.calls[a:b]) for a, b in ranges]
   steps = [*send, *pieces, *fetch]
   for step in steps:
     step()
@@ -177,11 +205,11 @@ def measure(say, load=driving_model, seconds=SECONDS, rounds=5, tick=TICK):
 
   alone, _, _ = rehearse(drive, [], seconds, tick)
   say(f"只有駕駛模型：一般 {np.median(alone):.1f} ms，最慢的 5% {np.quantile(alone, 0.95):.1f} ms，最久 {max(alone):.1f} ms")
-  beside, done, turns = rehearse(drive, steps, seconds, tick)
+  beside, done, turns = rehearse(drive, list(zip(steps, cost, strict=True)), seconds, tick)
   rate = turns / seconds
   say(f"加上深度模型：一般 {np.median(beside):.1f} ms，最慢的 5% {np.quantile(beside, 0.95):.1f} ms，最久 {max(beside):.1f} ms")
   say(f"每張全部做完：一般 {np.median(done):.1f} ms，最慢的 5% {np.quantile(done, 0.95):.1f} ms，最久 {max(done):.1f} ms（只有 50 ms）")
-  say(f"深度模型每秒更新 {rate:.1f} 次，一次要 {len(steps) * tick:.2f} 秒")
+  say(f"深度模型每秒更新 {rate:.1f} 次，一次要 {1 / max(rate, 0.01):.2f} 秒")
   seen = metrics(depth.device)
   say(f"{seen['temp']} 度、{seen['watt']} W，使用率 {seen['use']}%" if "error" not in seen else f"溫度和耗電讀不到：{seen['error']}")
   why = verdict(alone, beside, done, rate) + (["結果不正常"] if off >= 2.0 else []) + (["太熱"] if seen.get("temp", 0) >= HOT else [])

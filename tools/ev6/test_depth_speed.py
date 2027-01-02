@@ -37,10 +37,19 @@ class TestDepthSpeed(unittest.TestCase):
     self.assertEqual(depth_live.pack([4.0, 4.0, 4.0, 20.0, 1.0], most=9.0), [(0, 2), (2, 3), (3, 4), (4, 5)])
     self.assertEqual(depth_live.pack([]), [])
 
+  def test_the_way_over_usb_is_not_the_work(self):
+    own, way = depth_live.net([2.3] * 50 + [4.3, 6.3], 20.3)
+    self.assertEqual(way, 2.3)
+    self.assertAlmostEqual(sum(own), 18.0)
+    self.assertAlmostEqual(own[-1] / own[-2], 2.0)
+    self.assertLess(len(depth_live.pack(own, 8.0)), 5)
+    self.assertEqual(depth_live.halve([(0, 4), (4, 5), (5, 9)], [12.0, 15.0, 9.0], most=11.0), [(0, 2), (2, 4), (4, 5), (5, 9)])
+
   def test_the_rehearsal(self):
     steps = []
-    driving, done, rounds = depth_live.rehearse(lambda: steps.append("drive"), [lambda: steps.append("a"), lambda: steps.append("b")], 0.04, tick=0.01)
-    self.assertEqual((steps, len(driving), len(done), rounds), (["drive", "a", "drive", "b"] * 2, 4, 4, 2.0))
+    work = [(lambda: steps.append("a"), 30.0), (lambda: steps.append("b"), 50.0)]
+    driving, done, rounds = depth_live.rehearse(lambda: steps.append("drive"), work, 0.04, tick=0.01)
+    self.assertEqual((steps, len(driving), len(done), rounds), (["drive", "a", "drive", "drive", "drive"], 4, 4, 0.5))  # the second never fits
 
   def test_the_verdict(self):
     fine = [26.0] * 400
