@@ -1,4 +1,4 @@
-"""EV6: how far do we see along the road that we want to join, and who is there. For the T junction rule, offline only: NOTHING CONTROLS THE CAR WITH IT.
+"""EV6: how far do we see along the road that we want to join, and who is there. For the rule of T junctions (t_junction.py).
 
 The one list of all vehicles (allAround) says who is there and never how far it looks. So the limit of our view is worked out on its own, for each side: along
 the middle of the lane there, up to the first place that a wall, a row of things or a standing car hides from the corner of our bumper.
@@ -22,7 +22,8 @@ TOGETHER, WALL = 1.5, 2.0  # m between the points of one thing, and how long it 
 THICK, CAR = 0.4, 1.5    # m around a point of a wall and around the middle of a standing car
 STANDS = 1.0             # m/s
 LANE = 3.0               # m ahead of our bumper, the middle of the lane there when nobody says better
-EVERY = 0.2              # s
+EVERY = 0.4              # s
+AHEAD, POINTS = 12.0, 250  # m, what is further ahead hides nobody who comes from the side, and the most points that there is time for
 COUNTS = 0.6             # weight from which on somebody counts
 FRONT_OR_CAMERA = 5      # of sources
 
@@ -83,19 +84,20 @@ class Sight:
   def find(self, now):
     """What hides somebody: [(m ahead, m to the left, m around it)]"""
     points = [self.ground.ours(c[2] / c[4], c[3] / c[4]) for key, c in self.ground.cells.items() if c[0] >= SOLID and key not in self.ground.driven]
-    points = np.array([p for p in points if -5.0 < p[0] < 30.0 and abs(p[1]) < MOST]).reshape(-1, 2)
-    left, out = np.ones(len(points), dtype=bool), []
-    while left.any():
-      group, todo = [], [int(np.argmax(left))]
-      left[todo[0]] = False
-      while todo:
-        i = todo.pop()
-        group.append(i)
-        near = np.flatnonzero(left & (np.hypot(*(points - points[i]).T) < TOGETHER))
-        left[near] = False
-        todo.extend(near.tolist())
-      if math.hypot(*np.ptp(points[group], axis=0)) >= WALL:
-        out.extend((x, y, THICK + 0.35) for x, y in points[group])
+    points = sorted((p for p in points if -1.0 < p[0] < AHEAD and abs(p[1]) < MOST), key=lambda p: abs(p[1]))[:POINTS]
+    points, out = np.array(points).reshape(-1, 2), []
+    if len(points):
+      near = np.hypot(*(points[:, None] - points[None]).transpose(2, 0, 1)) < TOGETHER
+      left = np.ones(len(points), dtype=bool)
+      while left.any():
+        group = np.zeros(len(points), dtype=bool)
+        group[int(np.argmax(left))] = True
+        size = 0
+        while size != (size := int(group.sum())):  # until nobody new is near
+          group = near[group].any(axis=0)
+        left &= ~group
+        if math.hypot(*np.ptp(points[group], axis=0)) >= WALL:
+          out.extend((x, y, THICK + 0.35) for x, y in points[group])
     out.extend((t.x, t.y, CAR) for t in self.targets if t.still and t.weight > 0.0 and t.length > 2.5)
     return np.array(out, dtype=float).reshape(-1, 3)
 

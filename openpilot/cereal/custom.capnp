@@ -387,6 +387,7 @@ struct OnroadEventSP @0xda96579883444c35 {
     scooterLeft @39;
     scooterRight @40;
     mergeWaitRight @41;
+    junctionWait @42;
   }
 }
 
@@ -602,7 +603,27 @@ struct AllAround @0xcd96dafb67a082d0 {
   }
 }
 
-struct CustomReserved14 @0xb057204d7deadf3f {
+struct TJunction @0xb057204d7deadf3f {
+  # what to do at the next junction of the route, see sunnypilot/selfdrive/controls/lib/junction_control.py and T_JUNCTION.md
+  mode @0 :UInt8;      # Ev6TJunction
+  on @1 :Bool;         # there is one ahead that matters. Only then the rest is filled
+  state @2 :Text;      # slow, look, yield, hold, go, late, pass, none
+  why @3 :Text;
+  role @4 :Text;       # stem: our road ends there or crosses a bigger one, through: it goes on
+  way @5 :Text;        # left, right, straight
+  light @6 :Bool;      # a traffic light on the map: then nothing is done
+  distance @7 :Float32; # m from our front bumper, by the map
+  edge @8 :Float32;    # m to the edge of the other road
+  speed @9 :Float32;   # m/s, nan: none. The same for the others
+  accel @10 :Float32;  # m/s^2
+  need @11 :Float32;   # s of a gap
+  seen @12 :Float32;   # s of it that we see
+  extra @13 :Float32;  # s of it that we don't
+  view @14 :Float32;   # m to the side
+  arrives @15 :Float32; # s until the one comes for whom we wait
+  side @16 :Text;      # left, right or ahead
+  acts @17 :Bool;      # openpilot is slower because of it right now
+  waits @18 :Bool;     # it stands until the driver presses the accelerator
 }
 
 struct CustomReserved15 @0xbd443b539493bc68 {

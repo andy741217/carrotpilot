@@ -54,7 +54,7 @@ OFF_ROAD = 1.5  # m, a parked one further than this from the road stands in a ya
 RATE = 20.0
 MAX_CLIENTS = 8
 SERVICES = ["deviceMotion", "carState", "modelV2", "radarTracks", "radarState", "gpsLocationSP", "selfdriveState", "navInstruction", "navRoute",
-            "customReservedRawData1", "customReservedRawData2", "liveMapDataSP", "allAround"]
+            "customReservedRawData1", "customReservedRawData2", "liveMapDataSP", "allAround", "tJunction"]
 WHEELBASE = 2.9
 FROM_AXLE = 3.75  # m from our rear axle to the front bumper
 MAX_NOSE = 0.35  # rad
@@ -107,6 +107,21 @@ def mapbox_token():
 
 def rounded(values, digits=2):
   return [round(float(v), digits) for v in values]
+
+
+def junction_words(j):
+  """What junction_control.py sees at the next junction, or None"""
+  who = {"left": "左邊", "right": "右邊", "ahead": "對向"}.get(j.side, "")
+  view = f"看得到 {j.view:.0f} 公尺" + (f"，還缺 {j.extra:.1f} 秒" if j.extra > 0.05 else "") if math.isfinite(j.view) else ""
+  if j.state == "yield":
+    return [f"{who}來車 {max(j.arrives, 0.0):.1f} 秒", view]
+  if j.state == "late":
+    return [f"{who}來車，可能來不及停", "請自己煞車"]
+  if j.state == "hold":
+    return ["路口，請看左右", "，".join(filter(None, (view, "確認沒車再踩油門")))]
+  if j.state in ("slow", "look") and j.edge < 60.0:
+    return [f"路口 {max(j.edge, 0.0):.0f} 公尺", view]
+  return None
 
 
 def dumps(value) -> bytes:
@@ -805,6 +820,8 @@ class Snapshot:
       out["alert"] = ["準備向左超車", "請看左後方，撥燈桿或踩煞車取消"]
     elif out["alert"] and str(getattr(state, "alertType", "")).startswith("laneChangeRearCar"):
       out["alert"] = ["後方有車接近", "先不變換車道，車過了再換"]
+    elif out["alert"] and str(getattr(state, "alertType", "")).startswith("junctionWait"):
+      out["alert"] = ["路口，請看左右", "確認沒車再踩油門"]
     elif out["alert"] and str(getattr(state, "alertType", "")).startswith("mergeWait"):
       out["alert"] = ["右後有車接近" if "Right" in str(state.alertType) else "左後有車接近", "先讓它過"]
     elif out["alert"] and str(getattr(state, "alertType", "")).startswith("scooter"):
@@ -812,6 +829,9 @@ class Snapshot:
     elif out["alert"] and str(getattr(state, "alertType", "")).startswith(("laneGuard", "sideGuard")):
       left = "Left" in str(state.alertType)
       out["alert"] = [("左" if left else "右") + ("側太近" if str(state.alertType).startswith("side") else "偏離車道"), "方向盤往" + ("右" if left else "左") + "帶回來"]
+    junction = fresh("tJunction") if 0.0 <= age("tJunction") < 0.5 else None
+    if junction is not None and junction.on and (out["alert"] is None or out["alert"][0].startswith("路口")):
+      out["alert"] = junction_words(junction) or out["alert"]
     self.next_gap(out, fresh("allAround") if 0.0 <= age("allAround") < 0.5 else None, now)
     out["blind"] = [int(cs.leftBlindspot), int(cs.rightBlindspot)]
 
@@ -1224,7 +1244,8 @@ class PhoneSignal:
 # Settings that the page may change, with the values it may set. Only those that take effect at once: the others stay in sunnylink
 QUICK = {"LongitudinalPersonality": (0, 1, 2), "AutoLaneChangeTimer": (0, 1, 3), "SpeedLimitMode": (0, 1, 2, 3),
          "Ev6RearGuard": (False, True), "Ev6CutIn": (False, True), "Ev6MergeGap": (False, True), "Ev6MergeSpeed": (False, True), "Ev6ScooterGuard": (False, True), "Ev6SeenRoad": (False, True),
-         "Ev6CrossTraffic": (0, 1, 2), "Ev6LaneGuard": (0, 1, 2), "Ev6OvertakeHint": (False, True), "Ev6AutoOvertake": (False, True)}
+         "Ev6CrossTraffic": (0, 1, 2), "Ev6TJunction": (0, 1, 2, 3), "Ev6LaneGuard": (0, 1, 2),
+         "Ev6OvertakeHint": (False, True), "Ev6AutoOvertake": (False, True)}
 
 
 class Quick:

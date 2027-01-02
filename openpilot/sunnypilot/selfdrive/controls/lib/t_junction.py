@@ -1,7 +1,7 @@
-"""EV6, a rule of the decision layer: what to do at a T junction. NOTHING CONTROLS THE CAR WITH IT, nothing reads it yet. See T_JUNCTION.md.
+"""EV6, a rule of the decision layer: what to do at a T junction. junction_control.py drives by it where the driver switched that on. See T_JUNCTION.md.
 
 Three questions, each for the one who can answer it:
-  where   the offline map: how far the next junction is, how many roads meet there and whether ours ends. With the error of GPS, so good for slowing down in
+  where   the map: how far the next junction is, how many roads meet there and whether ours ends. With the error of GPS, so good for slowing down in
           time, and never for the place to stop at
   who     the one list of all vehicles (allAround): who comes, and when he is there. Its distances are measured from our bumper. And sight.py: how far we see
   may I   the driver. A turn into a main road takes a gap of 6 to 7 s, at 50 km/h that is 90 m, and the corner radars have crossing traffic from some 28 m on.
@@ -167,7 +167,8 @@ AT_EDGE = 12.0           # m, standing within that means standing at the junctio
 ROLLING = 0.5            # m/s, less is standing
 HALF = 1.2               # m, half of our car with some air
 KEEP, DELAY = 0.5, 0.3   # m from the way of the other one, s until the brakes act
-MOST, TOO_MUCH = 2.0, 3.5  # m/s^2: what it may ask for. What needs more than the second is for the warning of cross_traffic.py and the driver
+MOST, TOO_MUCH = 2.0, 3.5  # m/s^2. Up to the second it brakes for somebody, as braking too little would stop us in his way. The first is for all else
+GIVE_UP = 7.0            # m/s^2 that it would take, once we brake: to let go of the brakes there is worse than to stop a little late
 SLOWEST = 1.5            # m/s
 UNSEEN = 1.0             # s that somebody still counts after he was seen last, at a place that we do see. Hidden he counts until he must have passed
 LONGEST = 10.0           # s, for that
@@ -185,6 +186,8 @@ class Answer(NamedTuple):
   need: float | None = None    # s of a gap that this turn takes
   seen: float | None = None    # s of it that we see if the traffic there drives at road_speed
   view: float | None = None    # m that we see to the side, the worse one of those that matter
+  arrives: float | None = None  # s until he is there, for whom we wait, and from where he comes
+  side: str | None = None
   extra: float = 0.0           # s that we can't see. Who is there within need + extra counts
 
 
@@ -210,6 +213,7 @@ class TJunction:
 
   def reset(self):
     self.confirmed, self.stood, self.coming = False, False, {}
+    self.braking = self.stopping = False  # for somebody right now, and: we braked for somebody at the edge, so we stop there even when he has passed
     self.step = None  # creeping: [m to the line when it began, m that we saw then, since when we stand again]
 
   def decide(self, CS, junction, way, around, now, control=None, lead=False, road_speed=50 / 3.6, sight=None,
@@ -235,7 +239,7 @@ class TJunction:
     if CS.brakePressed:
       self.confirmed = False
     if self.confirmed:
-      self.coming = {}
+      self.coming, self.braking, self.stopping = {}, False, False
       return Answer(GO, "the driver goes", **told)
 
     priority = role == THROUGH and way in (ON, None) and junction.other_lanes <= junction.own_lanes
@@ -248,16 +252,26 @@ class TJunction:
       # before the junction as the map has it, and before his way as the radar has it. Once the map says that we are in, only the radar counts
       room = min(edge if edge > 0.0 or its_way is None else math.inf, math.inf if its_way is None else its_way) - KEEP - v * DELAY
       asks = 0.0 if v < ROLLING else v * v / (2 * room) if room > 0.1 and edge > -ERROR - 2.0 else math.inf
-      if asks > TOO_MUCH:
-        return Answer(LATE, f"somebody from {side}, too late to stop before him", speed, **told)
+      if asks > (GIVE_UP if self.braking else TOO_MUCH):
+        self.braking = self.stopping = False
+        return Answer(LATE, f"somebody from {side}, too late to stop before him", speed, **told, arrives=comes, side=side)
       self.stood |= v < ROLLING
-      self.step = None
-      return Answer(YIELD, f"somebody from {side} in {comes:.1f} s", speed, -min(asks, MOST) if asks else 0.0, v < ROLLING, **told)
+      self.step, self.braking = None, True
+      self.stopping |= edge < AT_EDGE
+      return Answer(YIELD, f"somebody from {side} in {comes:.1f} s", speed, -min(asks * 1.1, TOO_MUCH) if asks else 0.0, v < ROLLING, **told,
+                    arrives=comes, side=side)
 
-    if v < ROLLING and edge < AT_EDGE and not lead and not priority and (role == STEM or way == LEFT):
+    self.braking = False
+    if v < ROLLING and -2.0 - ERROR < edge < AT_EDGE and not lead and not priority and (role == STEM or way == LEFT):
       self.stood = True
-    if v > TURN_SPEED:
+    if v > TURN_SPEED + 1.0:
       self.stood = False
+    if self.stopping and not self.stood:
+      room = edge - KEEP - v * DELAY
+      asks = v * v / (2 * room) if room > 0.1 else math.inf
+      if asks <= MOST:
+        return Answer(HOLD, "he has passed, we stop to look", speed, -max(asks, 0.5), **told)
+      self.stopping = False  # too near to the edge to stop before it
     if self.stood and not blind and worst is None and self.may_creep(v, now, view, extra, line, line_error, view_error):
       return Answer(CREEP, "half a metre to see more", CREEP_SPEED, **told)
     if self.stood:  # also after everybody has passed: that we see nobody does not mean that nobody comes

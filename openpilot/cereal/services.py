@@ -108,6 +108,7 @@ _services: dict[str, tuple] = {
   "livestreamNarrowRoadEncodeData": (False, 20., None, QueueSize.MEDIUM),
   "livestreamCabinEncodeData": (False, 20., None, QueueSize.MEDIUM),
   "parkSearch": (True, 0.),  # mapweb: creep ahead to a parking space, or the steering wheel for a parking
+  "tJunction": (True, 0., 4),  # plannerd: what it makes of the next junction of the route, EV6 only, see junction_control.py
   "allAround": (True, 20., 2),  # every vehicle around us once, EV6 only
   "customReservedRawData0": (True, 0.),
   "customReservedRawData1": (True, 0.),  # card: our own turn signal

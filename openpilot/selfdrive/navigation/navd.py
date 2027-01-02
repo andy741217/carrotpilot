@@ -18,6 +18,7 @@ from openpilot.selfdrive.controls.lib import ev6_curve_limit
 from openpilot.selfdrive.navigation import corner_speed, google_guide, offline_route
 from openpilot.selfdrive.navigation.course import CarCourse
 from openpilot.selfdrive.navigation.helpers import latest_gps_source, mapbox_token
+from openpilot.selfdrive.navigation.route_junctions import RouteJunctions
 from openpilot.selfdrive.navigation.route import ASSIST, SIDES, along_path, corner_angle, goes_along, local_meters, turn_base
 
 REROUTE_DISTANCE = 25
@@ -77,6 +78,7 @@ class RouteEngine:
     self.assist = 0
     self.google = google_guide.GoogleGuide()
     self.offline = offline_route.OfflineRouter()
+    self.junctions = RouteJunctions(self.offline)  # for the EV6, None after an error
     self.mapbox_token = mapbox_token()
     self.api = Api(self.params.get("DongleId")) if self.mapbox_token is None else None
     self.mapbox_host = "https://api.mapbox.com" if self.mapbox_token is not None else API_HOST.rstrip('/') + '/v1/nav'
@@ -221,6 +223,9 @@ class RouteEngine:
     if self.assist:
       msg.navInstruction.allManeuvers = [{'distance': msg.navInstruction.maneuverDistance, 'type': ASSIST[self.assist],
                                           'modifier': self.next_corner()}] + self.next_speed(msg.navInstruction)
+    ahead = self.next_junctions(along_geometry)
+    if ahead:  # also without the assist, to show them
+      msg.navInstruction.allManeuvers = [{'distance': m.distance, 'type': m.type, 'modifier': m.modifier} for m in msg.navInstruction.allManeuvers] + ahead
 
     # Total remaining distance and time: the rest of this step, then every step after it
     remaining = 1.0 - along_geometry / max(step['distance'], 1)
@@ -263,6 +268,17 @@ class RouteEngine:
     except Exception:
       cloudlog.exception("navd.corner_speed_failed")
       self.corners = None  # not again in this drive
+      return []
+
+  def next_junctions(self, along) -> list:
+    """The junctions of the route ahead, out of the offline map, only where the driver switched on what uses them"""
+    try:
+      if self.junctions is None or not self.params.get("Ev6TJunction", return_default=True) or not offline_route.installed():
+        return []
+      return self.junctions.look(self.route_geometry, self.step_idx, along)
+    except Exception:
+      cloudlog.exception("navd.junctions_failed")
+      self.junctions = None  # not again in this drive
       return []
 
   def google_mode(self) -> int:

@@ -325,6 +325,19 @@ sections:
       label: 警示
     - value: 2
       label: 警示＋煞車
+  - key: Ev6TJunction
+    widget: multiple_button
+    title: 路口減速與等待（測試，請先看說明）
+    description: 要用 C4 自己的地圖導航，而且裝好離線地圖；手機選「減速」或「減速＋轉彎」時才會控車。「顯示」：手機顯示路口和來車，寫進紀錄，不控車，請先用這個。「減速」：路到底、轉彎或要讓大路時，進路口前降到 15 km/h。「減速＋等待」：還會為看得到的來車煞停（最多 -3.5 m/s²，會有點急）；在路口停住後不會自己起步，要你看完左右再踩油門。沒看到車時只會慢下來，不會自己停。地圖有標紅綠燈的路口它不動作；地圖沒標的燈它不知道，綠燈也可能減速。雷達大約只看得到左右 28 公尺，被牆或停著的車擋住就看不到，沒反應不代表沒車。踩油門永遠優先。還沒上路驗證，預設關。
+    options:
+    - value: 0
+      label: 關
+    - value: 1
+      label: 顯示
+    - value: 2
+      label: 減速
+    - value: 3
+      label: 減速＋等待
   - key: Ev6LaneGuard
     widget: multiple_button
     title: 車道偏離與側邊碰撞輔助（測試）

@@ -334,6 +334,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"Ev6OvertakeHint", {PERSISTENT | BACKUP, BOOL, "0"}},  // tells when the car ahead is slow and the left lane looks free, nothing else
     {"Ev6AutoOvertake", {PERSISTENT | BACKUP, BOOL, "0"}},  // on a motorway: signals left and changes lanes by itself, see auto_overtake.py
     {"Ev6CrossTraffic", {PERSISTENT | BACKUP, INT, "0"}},  // what comes across in front of us: 0 off, 1 warn, 2 also brake while openpilot drives
+    {"Ev6TJunction", {PERSISTENT | BACKUP, INT, "0"}},  // the junctions of a route: 0 off, 1 show and log, 2 also slow down, 3 also stop and wait for the driver
     {"Ev6SeenRoad", {PERSISTENT | BACKUP, BOOL, "0"}},  // vision page: the road that the car sees itself, in place of those of the offline map
     {"Ev6MergeGap", {PERSISTENT | BACKUP, BOOL, "1"}},  // while we signal: the gap in that lane, nothing else
     {"Ev6MergeSpeed", {PERSISTENT | BACKUP, BOOL, "0"}},  // while we signal: ease off behind a slower car there, or behind one beside us

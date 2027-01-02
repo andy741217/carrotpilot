@@ -25,6 +25,7 @@ from openpilot.common.swaglog import cloudlog
 
 from openpilot.sunnypilot.selfdrive.controls.lib.cross_traffic import CrossTraffic
 from openpilot.sunnypilot.selfdrive.controls.lib.cut_in import CutIn
+from openpilot.sunnypilot.selfdrive.controls.lib.junction_control import JunctionControl
 from openpilot.sunnypilot.selfdrive.controls.lib.merge_speed import MergeSpeed
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
 
@@ -61,6 +62,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.cut_in = CutIn(CP)
     self.merge_speed = MergeSpeed(CP)
     self.cross_traffic = CrossTraffic(CP)
+    self.junction = JunctionControl(CP)
     self.arrival = Arrival()
     self.park_search = ParkSearch(self.dt)
 
@@ -84,6 +86,10 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     v_turn = self.turn_speed.update(sm, time.monotonic())
     if v_turn is not None and v_turn < v_cruise:
       v_cruise = v_turn
+      a_cruise_min = SLOW_BRAKE
+    v_junction = self.junction.update(sm, self.events_sp, self.output_a_target, time.monotonic())
+    if v_junction is not None and v_junction < v_cruise:
+      v_cruise = v_junction
       a_cruise_min = SLOW_BRAKE
     v_arrival = self.arrival.update(sm, time.monotonic())
     if v_arrival is not None and v_arrival < v_cruise:
@@ -191,6 +197,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     if most is not None:
       candidates.append((most[0], LongitudinalPlanSource.cruise, most[1]))
 
+    if self.junction.most is not None and not reset_state:  # the same
+      candidates.append((self.junction.most[0], LongitudinalPlanSource.cruise, self.junction.most[1]))
+
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
@@ -236,3 +245,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     pm.send('longitudinalPlan', plan_send)
 
     self.publish_longitudinal_plan_sp(sm, pm)
+
+    if self.junction.mode:
+      junction = messaging.new_message('tJunction', valid=True)
+      self.junction.fill(junction.tJunction)
+      pm.send('tJunction', junction)

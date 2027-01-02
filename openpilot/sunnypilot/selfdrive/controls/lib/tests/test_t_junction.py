@@ -1,4 +1,4 @@
-"""The rule for T junctions: that it finds them on the map, whom it waits for, that it never says "free", and that nothing drives by it"""
+"""The rule for T junctions: that it finds them on the map, whom it waits for, that it never says "free", and that only one place drives by it"""
 import math
 import pathlib
 import unittest
@@ -169,12 +169,12 @@ class TestDecision(unittest.TestCase):
           self.assertEqual(v, 0.0)
           self.assertIn(states[-1], (tj.HOLD, tj.YIELD))
 
-  def test_nothing_drives_by_it(self):
+  def test_one_way_to_the_brakes(self):
+    """Only junction_control.py drives by it, which has the switch"""
     root = pathlib.Path(tj.__file__).parents[5]
-    users = [p.name for d in ("openpilot", "tools/ev6") for p in (root / d).rglob("*.py") if "t_junction" in p.read_text(errors="ignore")]
-    self.assertEqual(sorted(users), ["t_junction_sim.py", "test_t_junction.py"])
-    users = [p.name for d in ("openpilot", "tools/ev6") for p in (root / d).rglob("*.py") if "lib.sight import" in p.read_text(errors="ignore")]
-    self.assertEqual(sorted(users), ["t_junction.py", "t_junction_sim.py", "test_t_junction.py"])  # the last one is this line
+    users = [p.name for d in ("openpilot", "tools/ev6") for p in (root / d).rglob("*.py")
+             if any("import" in line and "t_junction" in line for line in p.read_text(errors="ignore").splitlines())]
+    self.assertEqual(sorted(users), ["junction_control.py", "t_junction_sim.py", "test_junction_control.py", "test_t_junction.py"])
 
 
 def sight(*vehicles, wall=(), seconds=1.0, rule=None):

@@ -64,6 +64,7 @@ cd /data/openpilot && git pull --ff-only origin KSDV1 && sudo reboot
 | ● 自動超車 | 自己打左燈並換到左車道。壓線前有狀況就取消，壓線後改為警告你接手。不會自己換回右邊 | 高速公路、速限 90 以上、時速 85 以上才開始（低於 80 取消）、左邊連續空出 3 秒，要先開「提醒可超車」 | 關 | 未實車 |
 | ● 切入提早減速 | 旁邊較慢的車切進來時，提早收油或輕煞（最多 1.2 m/s²） | 時速 30 以上 | 關 | 未實車 |
 | ● 橫向來車 | 路口或巷口有車橫過時警示，也可選擇加上煞車（最多 3.5 m/s²） | 時速 40 以下、D 檔 | 關 | 未實車 |
+| ● 路口減速與等待 | 導航路線上，路到底、轉彎或要讓大路時降到 15 km/h。「減速＋等待」還會為看得到的來車煞停（最多 3.5 m/s²），停住後等你踩油門。沒看到車不會自己停。見 [T_JUNCTION.md](T_JUNCTION.md) | 用 C4 地圖導航、離線地圖、手機選「減速」以上。地圖標有紅綠燈的路口不動作 | 關 | 只有模擬，先用「顯示」 |
 
 第一次使用，「橫向來車」建議先選**警示**，確認不會亂叫再加煞車。
 
@@ -145,7 +146,7 @@ cd /data/openpilot && git pull --ff-only origin KSDV1 && sudo reboot
 | `openpilot/selfdrive/car/all_aroundd.py` | 每秒 20 次送出 `allAround`（`custom.capnp`） |
 | `openpilot/sunnypilot/selfdrive/controls/lib/narrow.py` | 兩側還剩多少空間、該用多快通過。**目前只寫進記錄，不動車也不顯示** |
 | `tools/ev6/open_road_report.py` | 決策規則第一條「空曠道路補速」的離線重跑。**沒有接到車子的控制**。市區四分鐘紀錄裡，它想補速的地方都在路口前 2～5 秒，所以在能知道路口距離之前一律不補速 |
-| `openpilot/sunnypilot/selfdrive/controls/lib/t_junction.py`、`sight.py` | 決策規則第二條「T 字路口」：找路口、誰要先讓、每一側看得到多遠、何時該等。**沒有接到車子的控制**。設計和限制見 [T_JUNCTION.md](T_JUNCTION.md)，模擬用 `tools/ev6/t_junction_sim.py` |
+| `openpilot/sunnypilot/selfdrive/controls/lib/junction_control.py`、`t_junction.py`、`sight.py` | 路口：開關和煞車、該讓誰、每一側看得到多遠。路口由 `navigation/route_junctions.py` 從離線地圖找。見 [T_JUNCTION.md](T_JUNCTION.md)，模擬用 `tools/ev6/t_junction_sim.py` |
 | `tools/ev6/depth_speed.py` | 停車時手動執行：量深度模型在 Chestnut 上的速度、溫度、耗電。模型檔在 `tools/ev6/depth/`（50 MB），openpilot 本身不會載入 |
 | `tools/ev6/depth_live.py` | 停車時手動執行：駕駛模型照行車節奏跑，深度模型拆段塞進空檔，看駕駛模型會不會被拖慢 |
 | `openpilot/system/mapweb/overtake_shadow.py` | 影子評估：往左換車道會遇到誰、哪裡看不到。`overtake_recorder.py` 留下事件，`tools/ev6/overtake_report.py` 用 rlog 算準度 |
@@ -161,6 +162,7 @@ cd /data/openpilot && git pull --ff-only origin KSDV1 && sudo reboot
 | `Ev6RearGuard`、`Ev6OvertakeHint`、`Ev6AutoOvertake`、`Ev6CutIn` | 0 關、1 開 |
 | `Ev6CrossTraffic` | 0 關、1 警示、2 警示＋煞車 |
 | `Ev6LaneGuard` | 0 關、1 警示、2 警示＋修正 |
+| `Ev6TJunction` | 0 關、1 顯示、2 減速、3 減速＋等待 |
 | `Ev6AngleServo` | 0 關、1 到 85、2 到 125 |
 | `Ev6CurveSlowdown` | 0 關、1 減速、3 全部 |
 

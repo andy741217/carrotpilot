@@ -369,6 +369,14 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.MID, VisualAlert.none, AudibleAlert.prompt, 1.),
   },
 
+  EventNameSP.junctionWait: {
+    ET.PERMANENT: Alert(
+      "Junction: Look Both Ways",
+      "Press accelerator when clear",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlert.none, .2),
+  },
+
   EventNameSP.mergeWait: {
     ET.PERMANENT: Alert(
       "Car Coming, Left Lane",
