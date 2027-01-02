@@ -15,6 +15,7 @@ from openpilot.selfdrive.controls.lib.curve_speed import CurveSpeed
 from openpilot.sunnypilot.selfdrive.controls.lib.e2e_alerts_helper import E2EAlertsHelper
 from openpilot.sunnypilot.selfdrive.controls.lib.overtake_hint import OvertakeHint
 from openpilot.sunnypilot.selfdrive.controls.lib.around_alerts import AroundAlerts
+from openpilot.sunnypilot.selfdrive.controls.lib.lane_guard import LaneGuard
 from openpilot.sunnypilot.selfdrive.controls.lib.smart_cruise_control.smart_cruise_control import SmartCruiseControl
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_assist import SpeedLimitAssist
 from openpilot.sunnypilot.selfdrive.controls.lib.speed_limit.speed_limit_resolver import SpeedLimitResolver
@@ -47,6 +48,7 @@ class LongitudinalPlannerSP:
     self.e2e_alerts_helper = E2EAlertsHelper()
     self.overtake_hint = OvertakeHint(CP)
     self.around_alerts = AroundAlerts(CP)
+    self.lane_guard = LaneGuard(CP)
     self.openpilot_longitudinal = CP.openpilotLongitudinalControl
 
     self.output_v_target = 0.
@@ -105,6 +107,7 @@ class LongitudinalPlannerSP:
     self.e2e_alerts_helper.update(sm, self.events_sp)
     self.overtake_hint.update(sm, self.events_sp, time.monotonic())
     self.around_alerts.update(sm, self.events_sp, time.monotonic())
+    self.lane_guard.update(sm, self.events_sp, time.monotonic())
 
   def publish_longitudinal_plan_sp(self, sm: messaging.SubMaster, pm: messaging.PubMaster) -> None:
     plan_sp_send = messaging.new_message('longitudinalPlanSP')
@@ -159,5 +162,7 @@ class LongitudinalPlannerSP:
     e2eAlerts = longitudinalPlanSP.e2eAlerts
     e2eAlerts.greenLightAlert = self.e2e_alerts_helper.green_light_alert
     e2eAlerts.leadDepartAlert = self.e2e_alerts_helper.lead_depart_alert
+
+    self.lane_guard.fill(longitudinalPlanSP.laneGuard)
 
     pm.send('longitudinalPlanSP', plan_sp_send)

@@ -805,6 +805,9 @@ class Snapshot:
       out["alert"] = ["後方有車接近", "先不變換車道，車過了再換"]
     elif out["alert"] and str(getattr(state, "alertType", "")).startswith("mergeWait"):
       out["alert"] = ["左後有車接近", "先讓它過"]
+    elif out["alert"] and str(getattr(state, "alertType", "")).startswith(("laneGuard", "sideGuard")):
+      left = "Left" in str(state.alertType)
+      out["alert"] = [("左" if left else "右") + ("側太近" if str(state.alertType).startswith("side") else "偏離車道"), "方向盤往" + ("右" if left else "左") + "帶回來"]
     self.left_gap(out, fresh("allAround") if 0.0 <= age("allAround") < 0.5 else None, now)
     out["blind"] = [int(cs.leftBlindspot), int(cs.rightBlindspot)]
 
@@ -1217,7 +1220,7 @@ class PhoneSignal:
 # Settings that the page may change, with the values it may set. Only those that take effect at once: the others stay in sunnylink
 QUICK = {"LongitudinalPersonality": (0, 1, 2), "AutoLaneChangeTimer": (0, 1, 3), "SpeedLimitMode": (0, 1, 2, 3),
          "Ev6RearGuard": (False, True), "Ev6CutIn": (False, True), "Ev6MergeGap": (False, True), "Ev6SeenRoad": (False, True),
-         "Ev6CrossTraffic": (0, 1, 2), "Ev6OvertakeHint": (False, True), "Ev6AutoOvertake": (False, True)}
+         "Ev6CrossTraffic": (0, 1, 2), "Ev6LaneGuard": (0, 1, 2), "Ev6OvertakeHint": (False, True), "Ev6AutoOvertake": (False, True)}
 
 
 class Quick:

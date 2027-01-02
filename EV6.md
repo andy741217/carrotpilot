@@ -136,7 +136,7 @@ cd /data/openpilot && git fetch origin KSDV1 && git reset --hard origin/KSDV1 &&
 | `tools/ev6/test_film.py` | 考題：用影片核對過的雷達資料，改融合前後都要跑 |
 | `openpilot/selfdrive/car/around.py` | 其他功能讀清單用的程式 |
 | `openpilot/selfdrive/controls/lib/radar_merge.py` | 前車選擇用的合併規則 |
-| `openpilot/sunnypilot/selfdrive/controls/lib/` | `lane_gap`、`merge_gap`、`auto_overtake`、`rear_guard`、`cut_in`、`cross_traffic` |
+| `openpilot/sunnypilot/selfdrive/controls/lib/` | `lane_gap`、`merge_gap`、`auto_overtake`、`rear_guard`、`cut_in`、`cross_traffic`、`lane_guard`（偏離與側邊碰撞，說明見 [SURROUND.md](SURROUND.md)） |
 | `openpilot/system/mapweb/` | 手機網頁。`traffic.py` 把清單變成畫面上的車，`standing.py` 把靜止回報連成護欄，`seen_road.py` 是不靠地圖的路面 |
 
 | 參數 | 值 |
@@ -144,6 +144,7 @@ cd /data/openpilot && git fetch origin KSDV1 && git reset --hard origin/KSDV1 &&
 | `Ev6MergeGap` | 0 關、1 開 |
 | `Ev6RearGuard`、`Ev6OvertakeHint`、`Ev6AutoOvertake`、`Ev6CutIn` | 0 關、1 開 |
 | `Ev6CrossTraffic` | 0 關、1 警示、2 警示＋煞車 |
+| `Ev6LaneGuard` | 0 關、1 警示、2 警示＋修正 |
 | `Ev6AngleServo` | 0 關、1 到 85、2 到 125 |
 | `Ev6CurveSlowdown` | 0 關、1 減速、3 全部 |
 

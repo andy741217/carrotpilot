@@ -25,6 +25,7 @@ from openpilot.selfdrive.controls.lib import ev6_angle_servo
 from openpilot.selfdrive.locationd.helpers import PoseCalibrator, Pose
 
 from openpilot.sunnypilot.selfdrive.controls.controlsd_ext import ControlsExt
+from openpilot.sunnypilot.selfdrive.controls.lib import lane_guard
 
 State = log.SelfdriveState.OpenpilotState
 LaneChangeState = log.LaneChangeState
@@ -147,6 +148,8 @@ class Controls(ControlsExt):
       new_desired_curvature = self.sm['lateralManeuverPlan'].desiredCurvature if CC.latActive else self.curvature
     else:
       new_desired_curvature = model_v2.action.desiredCurvature if CC.latActive else self.curvature
+      if CC.latActive:
+        new_desired_curvature += lane_guard.correction(self.sm, CS)
     lat_delay = self.sm["lateralDelay"].lateralDelay + LAT_SMOOTH_SECONDS
     if self.ev6_city_delay:
       lat_delay = ev6_angle_servo.city_delay(lat_delay, CS.vEgo)

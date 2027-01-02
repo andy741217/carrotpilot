@@ -313,6 +313,38 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.HIGH, VisualAlert.fcw, AudibleAlert.warningSoft, 0.5),
   },
 
+  EventNameSP.laneGuardLeft: {
+    ET.PERMANENT: Alert(
+      "Lane Departure, Left",
+      "Steer back to the right",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.ldw, AudibleAlertSP.promptSingleHigh, 1.),
+  },
+
+  EventNameSP.laneGuardRight: {
+    ET.PERMANENT: Alert(
+      "Lane Departure, Right",
+      "Steer back to the left",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.ldw, AudibleAlertSP.promptSingleHigh, 1.),
+  },
+
+  EventNameSP.sideGuardLeft: {
+    ET.PERMANENT: Alert(
+      "Too Close on the Left",
+      "Steer to the right",
+      AlertStatus.critical, AlertSize.mid,
+      Priority.HIGH, VisualAlert.ldw, AudibleAlertSP.warningSoft, 1.),
+  },
+
+  EventNameSP.sideGuardRight: {
+    ET.PERMANENT: Alert(
+      "Too Close on the Right",
+      "Steer to the left",
+      AlertStatus.critical, AlertSize.mid,
+      Priority.HIGH, VisualAlert.ldw, AudibleAlertSP.warningSoft, 1.),
+  },
+
   EventNameSP.mergeWait: {
     ET.PERMANENT: Alert(
       "Car Coming, Left Lane",

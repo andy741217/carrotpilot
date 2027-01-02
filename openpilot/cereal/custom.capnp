@@ -206,6 +206,17 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
   aTarget @5 :Float32;
   events @6 :List(OnroadEventSP.Event);
   e2eAlerts @7 :E2eAlerts;
+  laneGuard @8 :LaneGuard;
+
+  # a drift over a line or against a vehicle beside us, see lane_guard.py
+  struct LaneGuard {
+    on @0 :Bool;
+    accel @1 :Float32;     # m/s^2 to the right on top of what the driving model wants, 0: nothing
+    gapLeft @2 :Float32;   # m from our side to the line, nan: not seen
+    gapRight @3 :Float32;
+    bodyLeft @4 :Float32;  # m from our side to a vehicle beside us, nan: nobody reported, which does not mean free
+    bodyRight @5 :Float32;
+  }
 
   deprecated :group {
     dec @0 :DynamicExperimentalControlDEPRECATED;
@@ -369,6 +380,10 @@ struct OnroadEventSP @0xda96579883444c35 {
     crossTrafficLeft @32;
     crossTrafficRight @33;
     mergeWait @34;
+    laneGuardLeft @35;
+    laneGuardRight @36;
+    sideGuardLeft @37;
+    sideGuardRight @38;
   }
 }
 

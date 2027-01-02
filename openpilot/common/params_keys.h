@@ -318,6 +318,7 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"Ev6CrossTraffic", {PERSISTENT | BACKUP, INT, "0"}},  // what comes across in front of us: 0 off, 1 warn, 2 also brake while openpilot drives
     {"Ev6SeenRoad", {PERSISTENT | BACKUP, BOOL, "0"}},  // vision page: the road that the car sees itself, in place of those of the offline map
     {"Ev6MergeGap", {PERSISTENT | BACKUP, BOOL, "1"}},  // while we signal left: the gap in the left lane, nothing else
+    {"Ev6LaneGuard", {PERSISTENT | BACKUP, INT, "0"}},  // drift over a line or against a vehicle beside us: 0 off, 1 warn, 2 also move back a little while openpilot steers
     {"Ev6CutIn", {PERSISTENT | BACKUP, BOOL, "0"}},  // ease off early when a slower car from the next lane moves over in front of us
     {"Ev6RearGuard", {PERSISTENT | BACKUP, BOOL, "0"}},  // no lane change while a car comes up from behind in that lane
     {"Ev6GoogleGuide", {PERSISTENT | BACKUP, INT, "0"}},  // turns of Google Maps on the phone: 0 off, 1 show, 2 also signal and slow down, 3 also turn
