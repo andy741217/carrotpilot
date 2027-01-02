@@ -17,6 +17,7 @@ from collections import deque
 from pathlib import Path
 
 from openpilot.selfdrive.car.moving import turn_rate
+from openpilot.system.mapweb.shadow_log import Daily, GROUP, Options, trim
 from openpilot.system.mapweb.surround import Moments, Surround
 from openpilot.system.mapweb.overtake_shadow import BACK, BLIND, CELL, CLEAR, CLOSE, CONFLICT, LANES, MIN_SPEED, Shadow
 
@@ -60,11 +61,19 @@ class Watch:
   """What else is worth a second look. Each of them once: (why, number or None)"""
   def __init__(self):
     self.moments = Moments()
+    self.near_line = None
     self.sides, self.told, self.hard, self.nobody = {}, {}, False, None  # nobody: since when openpilot follows a car that the list does not have
 
   def look(self, t, step, cars=()) -> list[tuple[str, int | None]]:
     """cars: of overtake_shadow.py, those of the same step"""
     v, out, here = step["v"], [], {}
+    if step.get("near_line"):
+      if self.near_line is None:
+        self.near_line = t
+      if t - self.near_line >= 0.6:
+        out.append(("lane", None))
+    else:
+      self.near_line = None
     if step.get("eight"):
       out += self.moments.look(t, v, cars, step["eight"], step.get("bend", 0.0), step["signal"] or step["moved"] > 0.3)
     bend = abs(step.get("bend", 0.0))
@@ -118,9 +127,12 @@ def summary(event) -> dict:
 
 class Recorder:
   """Which steps are worth keeping. clock: the time of the day"""
-  def __init__(self, folder=FOLDER, clock=lambda: time.time_ns() / 1e9, commit=""):
+  def __init__(self, folder=FOLDER, clock=lambda: time.time_ns() / 1e9, commit="", options=None):
     self.folder, self.clock, self.commit = Path(folder), clock, commit[:10]
     self.watch = Watch()
+    self.options = options or Options()
+    self.daily = Daily(self.folder) if self.options.daily else None
+    self.previous_signal = self.previous_wanted = False
     self.ring, self.event, self.last, self.told = deque(), None, -math.inf, False
 
   def begin(self, step, why):
@@ -129,12 +141,24 @@ class Recorder:
 
   def take(self, now, step, cars=()) -> str | None:
     """Returns the name of an event that is complete. One with the lamp is always its own: a slow car ahead before it is only what led to it"""
+    fast = "Pass" in self.options.groups and step["v"] > MIN_SPEED
+    marks = [[round(step["t"], 2), *q] for q in self.watch.look(now, step, cars) if GROUP.get(q[0]) in self.options.groups]
+    if self.daily is not None:
+      triggers = [q[1] for q in marks]
+      signal, wanted = fast and step["signal"], fast and step["wanted"]
+      if signal and not self.previous_signal:
+        triggers.append("signal")
+      elif wanted and not self.previous_wanted and not signal:
+        triggers.append("slow")
+      self.previous_signal, self.previous_wanted = signal, wanted
+      with contextlib.suppress(OSError):
+        self.daily.count(self.clock(), triggers)
+    if not self.options.clips:
+      return None
     self.ring.append(step)
     while now - self.ring[0]["t"] > BEFORE:
       self.ring.popleft()
-    fast = step["v"] > MIN_SPEED
     self.told &= step["wanted"]  # the same slow car is told once
-    marks = [[round(step["t"], 2), *q] for q in self.watch.look(now, step, cars)]
     if fast and step["signal"] and (self.event is None or self.event["why"] == "slow"):
       self.begin(step, "signal")
     elif self.event is not None:
@@ -171,6 +195,7 @@ class Recorder:
     for old in [name for name in names(self.folder) if ("-t" in name) == town][KEEP:]:
       with contextlib.suppress(OSError):
         (self.folder / old).unlink()
+    trim(self.folder, names(self.folder), self.options.limit)
     return event["name"]
 
 
@@ -224,8 +249,10 @@ def main():
 
   socks = {name: messaging.sub_sock(name, conflate=True) for name in
            ("allAround", "carState", "modelV2", "radarState", "customReservedRawData2", "carControl", "longitudinalPlan")}
+  options = Options(Params())
+  trim(FOLDER, names(), options.limit)
   commit = get_commit()
-  shadow, recorder = Shadow(), Recorder(commit=commit)
+  shadow, recorder = Shadow(), Recorder(commit=commit, options=options)
   got = {}
   while True:
     time.sleep(EVERY)
@@ -240,7 +267,7 @@ def main():
         cloudlog.warning(f"overtake recorder: {name}")
     except Exception:
       cloudlog.exception("overtake recorder: begins anew")
-      shadow, recorder = Shadow(), Recorder(commit=commit)
+      shadow, recorder = Shadow(), Recorder(commit=commit, options=options)
       time.sleep(5)
 
 
@@ -255,11 +282,14 @@ def look(shadow, got, now) -> dict | None:
   lead = fresh["radarState"].leadOne if "radarState" in fresh else None
   lines = fresh["modelV2"].laneLines if "modelV2" in fresh else ()
   line = -lines[1].y[0] if len(lines) == 4 and len(lines[1].y) else None
+  probs = fresh["modelV2"].laneLineProbs if lines else ()
+  near_line = (len(lines) == len(probs) == 4 and CS.vEgo > 8 and not CS.leftBlinker and not CS.rightBlinker and not said and
+               any(probs[i] > 0.7 and len(lines[i].y) and abs(lines[i].y[0]) < 1.1 for i in (1, 2)))
   set_speed = CS.vCruise / 3.6 if 0 < CS.vCruise < 255 else 0.0
   out = shadow.step(now, CS.vEgo, CS.steeringAngleDeg, around.vehicles, around.front, around.corner, (lead.dRel, lead.vLead) if lead and lead.present else None,
                     set_speed, signal, line, now - t)
   control, plan = fresh.get("carControl"), fresh.get("longitudinalPlan")
-  more = {"bend": round(turn_rate(CS.vEgo, CS.steeringAngleDeg) / max(CS.vEgo, 1.0), 5), "accel": round(CS.aEgo, 1), "lead": None,
+  more = {"near_line": near_line, "bend": round(turn_rate(CS.vEgo, CS.steeringAngleDeg) / max(CS.vEgo, 1.0), 5), "accel": round(CS.aEgo, 1), "lead": None,
           "op": bool(control is not None and control.longActive), "want": round(control.actuators.accel, 1) if control is not None else 0.0,
           "plan": str(plan.longitudinalPlanSource) if plan is not None else ""}
   if lead and lead.present:

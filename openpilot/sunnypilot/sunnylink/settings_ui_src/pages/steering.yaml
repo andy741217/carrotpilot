@@ -427,3 +427,92 @@ sections:
       key: AutoLaneChangeTimer
       op: '>'
       value: 0
+- id: ev6_shadow
+  title: EV6 影子模式
+  description: 停車設定，下次行車生效。項目開關篩選觸發與統計，共用感知資料仍保留在片段內。
+  visibility:
+  - type: capability
+    field: brand
+    equals: hyundai
+  items:
+  - key: Ev6ShadowEnabled
+    widget: toggle
+    title: 影子模式總開關
+    description: 限 EV6，停用記錄時不執行。關閉後不再記錄新片段，原有資料保留。只分析，不控制車輛，也不會停用正式駕駛輔助。
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: Ev6ShadowRadar
+    widget: toggle
+    title: 整車雷達融合分析
+    description: 記錄追蹤遺失後重現、前車不一致及急減速事件。
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: Ev6ShadowScooter
+    widget: toggle
+    title: 機車通過分析
+    description: 追蹤機車由車後移到側前方的事件，無法確認是否鑽車縫。
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: Ev6ShadowRear
+    widget: toggle
+    title: 後方快速來車
+    description: 記錄後方接近風險。
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: Ev6ShadowQueue
+    widget: toggle
+    title: 相鄰車道速度
+    description: 記錄鄰車道車流明顯較慢的情境。
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: Ev6ShadowPass
+    widget: toggle
+    title: 向左超車模擬
+    description: 左方向燈或慢車觸發回放。與正式自動超車開關分開。
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: Ev6ShadowCutIn
+    widget: toggle
+    title: 切入與匯入分析
+    description: 記錄切入及可能匯入的鄰車。
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: Ev6ShadowCross
+    widget: toggle
+    title: 路口橫向來車
+    description: 記錄可能橫穿車頭的目標。
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: Ev6ShadowLane
+    widget: toggle
+    title: 車道偏移分析
+    description: 記錄無方向燈時持續接近車道線，或側方大型車過近的事件。
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: Ev6ShadowClips
+    widget: toggle
+    title: 異常事件記錄
+    description: 只存相對軌跡，不存影像或 GPS。停車後在手機 8099/replay 查看。
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: Ev6ShadowDaily
+    widget: toggle
+    title: 每日分析報告
+    description: 依台灣日期統計觸發次數，保留最近 30 個記錄日。在手機 8099/shadow 查看。
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: Ev6ShadowLimit
+    widget: multiple_button
+    title: 回放空間上限
+    description: 超限時移除最舊的影子回放，仍保留每類最多 40 段的限制。
+    options:
+    - value: 256
+      label: 256 MiB
+    - value: 512
+      label: 512 MiB
+    - value: 1024
+      label: 1 GiB
+    - value: 2048
+      label: 2 GiB
+    enablement:
+    - $ref: '#/macros/offroad'

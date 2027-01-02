@@ -65,6 +65,9 @@ def always_run(started: bool, params: Params, CP: car.CarParams) -> bool:
 def only_onroad(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started
 
+def ev6_shadow(started: bool, params: Params, CP: car.CarParams) -> bool:
+  return reverse_logging(started, params, CP) and params.get_bool("Ev6ShadowEnabled")
+
 def navigation(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and params.get_bool("NavigationEnabled")
 
@@ -181,7 +184,7 @@ procs = [
   PythonProcess("reverse_logger", "openpilot.system.manager.reverse_logger", reverse_logging),
   PythonProcess("radard", "openpilot.selfdrive.controls.radard", only_onroad),
   PythonProcess("all_aroundd", "openpilot.selfdrive.car.all_aroundd", only_onroad),
-  PythonProcess("overtake_recorder", "openpilot.system.mapweb.overtake_recorder", only_onroad),  # only listens
+  PythonProcess("overtake_recorder", "openpilot.system.mapweb.overtake_recorder", ev6_shadow),  # only listens
   PythonProcess("hardwared", "openpilot.system.hardware.hardwared", always_run),
   PythonProcess("tombstoned", "openpilot.system.tombstoned", always_run, enabled=not PC),
   PythonProcess("updated", "openpilot.system.updated.updated", only_offroad, enabled=not PC),

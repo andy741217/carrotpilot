@@ -840,6 +840,170 @@
               ]
             }
           ]
+        },
+        {
+          "id": "ev6_shadow",
+          "title": "EV6 \u5f71\u5b50\u6a21\u5f0f",
+          "description": "\u505c\u8eca\u8a2d\u5b9a\uff0c\u4e0b\u6b21\u884c\u8eca\u751f\u6548\u3002\u9805\u76ee\u958b\u95dc\u7be9\u9078\u89f8\u767c\u8207\u7d71\u8a08\uff0c\u5171\u7528\u611f\u77e5\u8cc7\u6599\u4ecd\u4fdd\u7559\u5728\u7247\u6bb5\u5167\u3002",
+          "visibility": [
+            {
+              "type": "capability",
+              "field": "brand",
+              "equals": "hyundai"
+            }
+          ],
+          "items": [
+            {
+              "key": "Ev6ShadowEnabled",
+              "widget": "toggle",
+              "title": "\u5f71\u5b50\u6a21\u5f0f\u7e3d\u958b\u95dc",
+              "description": "\u9650 EV6\uff0c\u505c\u7528\u8a18\u9304\u6642\u4e0d\u57f7\u884c\u3002\u95dc\u9589\u5f8c\u4e0d\u518d\u8a18\u9304\u65b0\u7247\u6bb5\uff0c\u539f\u6709\u8cc7\u6599\u4fdd\u7559\u3002\u53ea\u5206\u6790\uff0c\u4e0d\u63a7\u5236\u8eca\u8f1b\uff0c\u4e5f\u4e0d\u6703\u505c\u7528\u6b63\u5f0f\u99d5\u99db\u8f14\u52a9\u3002",
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
+            },
+            {
+              "key": "Ev6ShadowRadar",
+              "widget": "toggle",
+              "title": "\u6574\u8eca\u96f7\u9054\u878d\u5408\u5206\u6790",
+              "description": "\u8a18\u9304\u8ffd\u8e64\u907a\u5931\u5f8c\u91cd\u73fe\u3001\u524d\u8eca\u4e0d\u4e00\u81f4\u53ca\u6025\u6e1b\u901f\u4e8b\u4ef6\u3002",
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
+            },
+            {
+              "key": "Ev6ShadowScooter",
+              "widget": "toggle",
+              "title": "\u6a5f\u8eca\u901a\u904e\u5206\u6790",
+              "description": "\u8ffd\u8e64\u6a5f\u8eca\u7531\u8eca\u5f8c\u79fb\u5230\u5074\u524d\u65b9\u7684\u4e8b\u4ef6\uff0c\u7121\u6cd5\u78ba\u8a8d\u662f\u5426\u947d\u8eca\u7e2b\u3002",
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
+            },
+            {
+              "key": "Ev6ShadowRear",
+              "widget": "toggle",
+              "title": "\u5f8c\u65b9\u5feb\u901f\u4f86\u8eca",
+              "description": "\u8a18\u9304\u5f8c\u65b9\u63a5\u8fd1\u98a8\u96aa\u3002",
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
+            },
+            {
+              "key": "Ev6ShadowQueue",
+              "widget": "toggle",
+              "title": "\u76f8\u9130\u8eca\u9053\u901f\u5ea6",
+              "description": "\u8a18\u9304\u9130\u8eca\u9053\u8eca\u6d41\u660e\u986f\u8f03\u6162\u7684\u60c5\u5883\u3002",
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
+            },
+            {
+              "key": "Ev6ShadowPass",
+              "widget": "toggle",
+              "title": "\u5411\u5de6\u8d85\u8eca\u6a21\u64ec",
+              "description": "\u5de6\u65b9\u5411\u71c8\u6216\u6162\u8eca\u89f8\u767c\u56de\u653e\u3002\u8207\u6b63\u5f0f\u81ea\u52d5\u8d85\u8eca\u958b\u95dc\u5206\u958b\u3002",
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
+            },
+            {
+              "key": "Ev6ShadowCutIn",
+              "widget": "toggle",
+              "title": "\u5207\u5165\u8207\u532f\u5165\u5206\u6790",
+              "description": "\u8a18\u9304\u5207\u5165\u53ca\u53ef\u80fd\u532f\u5165\u7684\u9130\u8eca\u3002",
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
+            },
+            {
+              "key": "Ev6ShadowCross",
+              "widget": "toggle",
+              "title": "\u8def\u53e3\u6a6b\u5411\u4f86\u8eca",
+              "description": "\u8a18\u9304\u53ef\u80fd\u6a6b\u7a7f\u8eca\u982d\u7684\u76ee\u6a19\u3002",
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
+            },
+            {
+              "key": "Ev6ShadowLane",
+              "widget": "toggle",
+              "title": "\u8eca\u9053\u504f\u79fb\u5206\u6790",
+              "description": "\u8a18\u9304\u7121\u65b9\u5411\u71c8\u6642\u6301\u7e8c\u63a5\u8fd1\u8eca\u9053\u7dda\uff0c\u6216\u5074\u65b9\u5927\u578b\u8eca\u904e\u8fd1\u7684\u4e8b\u4ef6\u3002",
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
+            },
+            {
+              "key": "Ev6ShadowClips",
+              "widget": "toggle",
+              "title": "\u7570\u5e38\u4e8b\u4ef6\u8a18\u9304",
+              "description": "\u53ea\u5b58\u76f8\u5c0d\u8ecc\u8de1\uff0c\u4e0d\u5b58\u5f71\u50cf\u6216 GPS\u3002\u505c\u8eca\u5f8c\u5728\u624b\u6a5f 8099/replay \u67e5\u770b\u3002",
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
+            },
+            {
+              "key": "Ev6ShadowDaily",
+              "widget": "toggle",
+              "title": "\u6bcf\u65e5\u5206\u6790\u5831\u544a",
+              "description": "\u4f9d\u53f0\u7063\u65e5\u671f\u7d71\u8a08\u89f8\u767c\u6b21\u6578\uff0c\u4fdd\u7559\u6700\u8fd1 30 \u500b\u8a18\u9304\u65e5\u3002\u5728\u624b\u6a5f 8099/shadow \u67e5\u770b\u3002",
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
+            },
+            {
+              "key": "Ev6ShadowLimit",
+              "widget": "multiple_button",
+              "title": "\u56de\u653e\u7a7a\u9593\u4e0a\u9650",
+              "description": "\u8d85\u9650\u6642\u79fb\u9664\u6700\u820a\u7684\u5f71\u5b50\u56de\u653e\uff0c\u4ecd\u4fdd\u7559\u6bcf\u985e\u6700\u591a 40 \u6bb5\u7684\u9650\u5236\u3002",
+              "options": [
+                {
+                  "value": 256,
+                  "label": "256 MiB"
+                },
+                {
+                  "value": 512,
+                  "label": "512 MiB"
+                },
+                {
+                  "value": 1024,
+                  "label": "1 GiB"
+                },
+                {
+                  "value": 2048,
+                  "label": "2 GiB"
+                }
+              ],
+              "enablement": [
+                {
+                  "type": "offroad_only"
+                }
+              ]
+            }
+          ]
         }
       ]
     },

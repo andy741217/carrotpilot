@@ -34,6 +34,7 @@ import numpy as np
 
 from openpilot.selfdrive.car.moving import STEER_TO_CURVE, ground_speed, turn_rate
 from openpilot.selfdrive.navigation import google_guide, offline_route
+from openpilot.system.mapweb.shadow_log import report as shadow_report
 from openpilot.system.mapweb.lane_log import LaneLog
 from openpilot.system.mapweb.overtake_recorder import Shelf, load as load_event
 from openpilot.system.mapweb.park_guide import ParkGuide
@@ -1422,6 +1423,8 @@ def make_handler(feed, trip, recogniser=None, guide=None, shelf=None):
         self._reply(200, "text/html; charset=utf-8", PLAN_PAGE.read_bytes())
       elif self.path == "/around":
         self._reply(200, "text/html; charset=utf-8", AROUND_PAGE.read_bytes())
+      elif self.path == "/shadow":
+        self._reply(200, "text/plain; charset=utf-8", shadow_report(shelf.folder))
       elif self.path == "/replay":
         self._reply(200, "text/html; charset=utf-8", REPLAY_PAGE.read_bytes())
       elif self.path == "/replay/list":

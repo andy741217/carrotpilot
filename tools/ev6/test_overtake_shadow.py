@@ -253,10 +253,12 @@ class TestOvertakeShadow(unittest.TestCase):
       def get(path):
         return urllib.request.urlopen(f"http://127.0.0.1:{http.server_address[1]}{path}", timeout=5).read()
       self.assertIn("行車回放", get("/replay").decode())
+      self.assertIn("每日觸發次數", get("/shadow").decode())
       self.assertEqual(json.loads(get("/replay/list")), [])
       with self.assertRaises(urllib.error.HTTPError):
         get("/replay/../../etc/passwd")
       http.shutdown()
+      http.server_close()
 
   def test_it_cannot_drive(self):
     """It sends nothing, and nothing but the page, the recorder and the report knows of it"""

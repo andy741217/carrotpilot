@@ -313,6 +313,18 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"Ev6CurveSlowdown", {PERSISTENT | BACKUP, INT, "0"}},  // at the torque limit in curves and town turns: 0 off, 1 slow down (2 is the same), 3 also slower into the turns of a route, learned
     {"Ev6CityDelay", {PERSISTENT | BACKUP, BOOL, "0"}},  // in town the wheel follows the model more closely
     {"Ev6NavSignal", {PERSISTENT | BACKUP, BOOL, "1"}},  // turn signals for the turns of a route
+    {"Ev6ShadowEnabled", {PERSISTENT, BOOL, "0"}},
+    {"Ev6ShadowRadar", {PERSISTENT, BOOL, "1"}},
+    {"Ev6ShadowScooter", {PERSISTENT, BOOL, "1"}},
+    {"Ev6ShadowRear", {PERSISTENT, BOOL, "1"}},
+    {"Ev6ShadowQueue", {PERSISTENT, BOOL, "1"}},
+    {"Ev6ShadowPass", {PERSISTENT, BOOL, "1"}},
+    {"Ev6ShadowCutIn", {PERSISTENT, BOOL, "1"}},
+    {"Ev6ShadowCross", {PERSISTENT, BOOL, "1"}},
+    {"Ev6ShadowLane", {PERSISTENT, BOOL, "1"}},
+    {"Ev6ShadowClips", {PERSISTENT, BOOL, "1"}},
+    {"Ev6ShadowDaily", {PERSISTENT, BOOL, "1"}},
+    {"Ev6ShadowLimit", {PERSISTENT, INT, "2048"}},
     {"Ev6OvertakeHint", {PERSISTENT | BACKUP, BOOL, "0"}},  // tells when the car ahead is slow and the left lane looks free, nothing else
     {"Ev6AutoOvertake", {PERSISTENT | BACKUP, BOOL, "0"}},  // on a motorway: signals left and changes lanes by itself, see auto_overtake.py
     {"Ev6CrossTraffic", {PERSISTENT | BACKUP, INT, "0"}},  // what comes across in front of us: 0 off, 1 warn, 2 also brake while openpilot drives
