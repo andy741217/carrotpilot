@@ -95,9 +95,9 @@ const AREA=400,GRID=1024;  // m around the middle of the map data, and the cells
 const LEN=4.6,MIDDLE=-2.34,BUMPER=1.52,EARTH=6378137,RAD=PI/180,N=40;
 const DAY={sky:0x8fc3ee,horizon:0xdde9f1,land:0xdfe4e4,kerb:0xf7f9fa,beam:0,road:0xaab3ba,line:0xffffff,car:0xaab1b8,lead:0x59636d,glass:0x3b434b,idle:0x8f99a3};
 const NIGHT={sky:0x000000,horizon:0x040506,land:0x040506,kerb:0x15181b,beam:.35,road:0x0c0e10,line:0xaab1b8,car:0xb9bfc5,lead:0xe6eaed,glass:0x0d1013,idle:0x4d565e};
-const opt={mode:"auto",night:true,top:false,split:true,span:400,quick:false,parked:true,rails:true,next:true};
-try{const o=JSON.parse(localStorage.getItem("vision"));if(o){opt.top=!!o.top;opt.split=o.split!==false;opt.parked=o.parked!==false;opt.rails=o.rails!==false;opt.next=o.next!==false;if(["day","night"].includes(o.mode))opt.mode=o.mode;opt.span=clamp(+o.span||500,120,3000)}}catch(e){}
-const keep=()=>{try{localStorage.setItem("vision",JSON.stringify({top:opt.top,split:opt.split,span:opt.span,mode:opt.mode,parked:opt.parked,rails:opt.rails,next:opt.next}))}catch(e){}};
+const opt={mode:"auto",night:true,top:false,split:true,span:400,quick:false,parked:true,rails:false,next:false};
+try{const o=JSON.parse(localStorage.getItem("vision"));if(o){opt.top=!!o.top;opt.split=o.split!==false;opt.parked=o.parked!==false;if(o.v===2){opt.rails=!!o.rails;opt.next=!!o.next}if(["day","night"].includes(o.mode))opt.mode=o.mode;opt.span=clamp(+o.span||500,120,3000)}}catch(e){}
+const keep=()=>{try{localStorage.setItem("vision",JSON.stringify({v:2,top:opt.top,split:opt.split,span:opt.span,mode:opt.mode,parked:opt.parked,rails:opt.rails,next:opt.next}))}catch(e){}};
 let state=null,received=0,token=null,trip=null,map=null,ready=false,note="",source;
 
 let gl=null;
@@ -775,7 +775,7 @@ function connect(){
 
 // ---- Settings that take effect at once. The rest is in sunnylink ----
 const QUICK=[["LongitudinalPersonality","跟車",[[0,"積極"],[1,"標準"],[2,"輕鬆"]]],["AutoLaneChangeTimer","打燈換車道",[[0,"輕推"],[1,"直接換"],[3,"等 1 秒"]]],["SpeedLimitMode","速限",[[0,"關"],[1,"顯示"],[2,"提醒"],[3,"照速限"]]],
-  ["Ev6CrossTraffic","橫向來車",[[0,"關"],[1,"警示"],[2,"警示＋煞車"]]],["Ev6RearGuard","後車接近先不換"],["Ev6CutIn","切入提早減速"],["Ev6MergeGap","左燈顯示空檔"],["Ev6MapRoad","道路用離線地圖"],["Ev6OvertakeHint","提醒可超車"],["Ev6AutoOvertake","自動超車（測試）"]];
+  ["Ev6CrossTraffic","橫向來車",[[0,"關"],[1,"警示"],[2,"警示＋煞車"]]],["Ev6RearGuard","後車接近先不換"],["Ev6CutIn","切入提早減速"],["Ev6MergeGap","左燈顯示空檔"],["Ev6SeenRoad","新版道路（不用地圖）"],["Ev6OvertakeHint","提醒可超車"],["Ev6AutoOvertake","自動超車（測試）"]];
 let quick=null,sure=0,busy=0;
 function settings(q){
   const box=$("quick");if(q&&!busy)quick=q;box.hidden=!quick||!opt.quick;if(box.hidden)return;

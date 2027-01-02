@@ -646,7 +646,7 @@ class Snapshot:
     self.brakes = Brakes()
     self.traffic = Traffic()
     self.standing, self.standing_failed = Standing(), False
-    self.seen_road, self.driven, self.ground, self.map_road = SeenRoad(), Driven(), 0, False
+    self.seen_road, self.driven, self.ground, self.map_road = SeenRoad(), Driven(), 0, True
     self.params, self.asked = None, -math.inf
     self.gap_on = True
     self.lane_log = None  # keeps what the car sees of the lanes, by place
@@ -851,7 +851,7 @@ class Snapshot:
     beside = [(lat, bool(oncoming)) for (d, lat, _, oncoming, _), parked in zip(out["vehicles"], still, strict=True)
               if not parked and -25.0 < d < 40.0 and 2.2 < abs(lat) < (7.0 if oncoming else 4.6)]
     self.roads_of(sm, out, fresh, age, now, dt, cs, model, beside)
-    placed = self.map_road and out["pose"] is not None  # without the map they stay where they were measured
+    placed = self.map_road  # without the map they stay where they were measured
     for i, (d, lat) in enumerate(self.own.place([(d, lat, on, angle) for d, lat, _, on, angle in out["vehicles"]]) if placed else ()):
       vehicle = out["vehicles"][i]
       if still[i] and math.hypot(d - vehicle[0], lat - vehicle[1]) > OFF_ROAD:
@@ -875,7 +875,7 @@ class Snapshot:
       out["ground"] = self.standing.at()
       if seen is not None:
         out["beside"] = seen
-      if out["pose"] is None:  # no road of the map
+      if not self.map_road:
         rails = [[self.standing.ours(*p) for p in line] for line in self.standing.rails]
         edges = [(list(e.x), list(e.y)) for e in model.roadEdges] if model is not None and len(model.roadEdges) == 2 == len(model.roadEdgeStds) else None
         road = self.seen_road.update(edges, edges and list(model.roadEdgeStds), rails, float(cs.vEgo), yaw, now, self.camera_to_bumper)
@@ -899,7 +899,7 @@ class Snapshot:
     """The gap in the left lane while we signal"""
     if now - self.asked > 3.0:
       self.asked, self.gap_on = now, self.params.get_bool("Ev6MergeGap") if self.params is not None else True
-      self.map_road = self.params is not None and self.params.get_bool("Ev6MapRoad")
+      self.map_road = self.params is None or not self.params.get_bool("Ev6SeenRoad")
     if around is not None and self.gap_on and around.merge.on and (out["alert"] is None or out["alert"][0] == "左後有車接近"):
       merge = around.merge
       out["alert"] = gap_words(merge.state, merge.away, merge.faster, merge.arrives, merge.gap, merge.grows, self.metric)
@@ -1214,7 +1214,7 @@ class PhoneSignal:
 
 # Settings that the page may change, with the values it may set. Only those that take effect at once: the others stay in sunnylink
 QUICK = {"LongitudinalPersonality": (0, 1, 2), "AutoLaneChangeTimer": (0, 1, 3), "SpeedLimitMode": (0, 1, 2, 3),
-         "Ev6RearGuard": (False, True), "Ev6CutIn": (False, True), "Ev6MergeGap": (False, True), "Ev6MapRoad": (False, True),
+         "Ev6RearGuard": (False, True), "Ev6CutIn": (False, True), "Ev6MergeGap": (False, True), "Ev6SeenRoad": (False, True),
          "Ev6CrossTraffic": (0, 1, 2), "Ev6OvertakeHint": (False, True), "Ev6AutoOvertake": (False, True)}
 
 

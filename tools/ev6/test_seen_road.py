@@ -74,7 +74,7 @@ class TestSeenRoad(unittest.TestCase):
     self.assertIsNone(way([0.0, np.nan], [0.0, 0.0], 1.5))
     self.assertIsNone(way([0.0, 1.0], [0.0, 0.0], 1.5))  # we stand
 
-  def test_in_the_feed_and_with_the_map_switched_on(self):
+  def test_in_the_feed_only_when_switched_on(self):
     import json
     import tempfile
     from types import SimpleNamespace as Obj
@@ -87,8 +87,13 @@ class TestSeenRoad(unittest.TestCase):
         snapshot = server.Snapshot(root, 1.52, True)
         snapshot.params = Obj(get_bool=lambda key, on=on: on)
         out = json.loads(snapshot.update(Sm(carState=car_state(), modelV2=model), 10.0))
-      self.assertEqual((out["seen"]["edges"][0][20], out["seen"]["edges"][1][20], out["notes"]), (6.0, -8.0, ["RADAR OFF"]))  # no map here: the same road
-      self.assertGreater(len(out["path"][0]), 10)
+      if on:
+        self.assertEqual((out["seen"]["edges"][0][20], out["seen"]["edges"][1][20], out["notes"]), (6.0, -8.0, ["RADAR OFF"]))
+        self.assertGreater(len(out["path"][0]), 10)
+      else:  # as it was before: the roads of the map, and here there is none
+        self.assertNotIn("seen", out)
+        self.assertNotIn("driven", out)
+        self.assertIn("NO GPS", out["notes"])
 
   def test_where_something_drives_there_is_a_road(self):
     """The rule of the driver, 2027-01-02"""
