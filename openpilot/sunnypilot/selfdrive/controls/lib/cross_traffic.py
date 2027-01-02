@@ -53,11 +53,12 @@ def believed(k) -> bool:
 
 
 class Mover:
-  __slots__ = ("x", "y", "ahead", "left", "length")
+  __slots__ = ("ahead", "firm", "left", "length", "x", "y")
 
   def __init__(self, k):
     self.x, self.y, self.ahead, self.left = k.x, k.y, k.ahead, k.left
     self.length = min(max(k.length, ITS_LENGTH[0]), ITS_LENGTH[1])
+    self.firm = k.trust >= TRUSTED  # the brakes are only for these: 2027-01-02, 36 km/h, green light, 2.4 m/s^2 for an echo of 3 of 10
 
 
 def meeting(m, v, curve):
@@ -105,7 +106,8 @@ class CrossTraffic:
   def reset(self):
     self.seen = {}
     self.accel, self.stop, self.side = None, False, None
-    self.until = -math.inf
+    self.until = self.firm = -math.inf  # until when we warn, and until when it also counts for the brakes
+    self.ease = None  # m/s^2 while we only stop getting faster
 
   def update(self, sm, events, driving, a_prev, now):
     """20 times a second. driving: openpilot has the speed. Returns (the most acceleration, stand still) or None. now: monotonic s. An error here must
@@ -147,11 +149,17 @@ class CrossTraffic:
 
   def decide(self, CS, events, driving, a_prev, now):
     v, curve = CS.vEgo, CS.steeringAngleDeg * STEER_TO_CURVE
-    worst = None
+    worst = firm = None
     for m in self.movers(now):
       found = danger(m, v, curve)
-      if found is not None and (worst is None or found[1] > worst[1]):
+      if found is None:
+        continue
+      if worst is None or found[1] > worst[1]:
         worst = *found, m
+      if m.firm and (firm is None or found[1] > firm):
+        firm = found[1]
+    if firm is not None:
+      self.firm = now + HOLD
     if worst is not None:
       if self.side is None:
         m = worst[2]
@@ -161,16 +169,16 @@ class CrossTraffic:
     elif now > self.until:
       self.side = None
     if self.side is None:
-      self.accel, self.stop = None, False
+      self.accel, self.stop, self.ease = None, False, None
       return None
 
     # who stands with the foot on the brake, or waits with openpilot, has seen the traffic
     if v >= ROLLING or CS.gasPressed:
       events.add(EventName.crossTrafficLeft if self.side == "left" else EventName.crossTrafficRight)
-    if self.mode != BRAKE or not self.long or not driving or CS.gasPressed:
-      self.accel, self.stop = None, False
+    if self.mode != BRAKE or not self.long or not driving or CS.gasPressed or now > self.firm:
+      self.accel, self.stop, self.ease = None, False, None
       return None
-    need = worst[1] if worst is not None else None
+    need = firm
     if v < ROLLING:
       self.stop = True
     elif need is not None:
@@ -180,6 +188,8 @@ class CrossTraffic:
         start = min(a_prev, 0.0) if self.accel is None else self.accel
         want = -min(max(need * 1.1, 0.5), MOST)
         self.accel = max(want, start - JERK * DT) if want < start else min(want, start + JERK * DT)
-    if self.accel is None and not self.stop:
-      return None
+    if self.accel is None and not self.stop:  # no need to brake yet, or too late: but no faster toward it
+      self.ease = max((max(a_prev, 0.0) if self.ease is None else self.ease) - JERK * DT, 0.0)
+      return self.ease, False
+    self.ease = None
     return min(self.accel if self.accel is not None else 0.0, -0.5 if self.stop else 0.0), self.stop

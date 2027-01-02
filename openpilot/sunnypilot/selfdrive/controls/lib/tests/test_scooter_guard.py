@@ -5,8 +5,8 @@ from types import SimpleNamespace as Obj
 from openpilot.sunnypilot.selfdrive.controls.lib import scooter_guard as sg
 
 
-def one(x, y=-2.3, speed=8.0, number=3, trust=10, sources=2):
-  return Obj(number=number, x=x, y=y, ahead=speed, left=0.0, sure=True, trust=trust, sources=sources)
+def one(x, y=-2.3, speed=8.0, number=3, trust=10, sources=2, left=0.0):
+  return Obj(number=number, x=x, y=y, ahead=speed, left=left, sure=True, trust=trust, sources=sources)
 
 
 def run(see, seconds=3.0, v=5.0, left=False, right=True, steer=0.0, corner=True):
@@ -47,6 +47,12 @@ class TestScooterGuard(unittest.TestCase):
       self.assertEqual(told(run(see)), (False, False))
     self.assertEqual(told(run(lambda t: [one(-3.0, speed=5.0)])), (False, True))  # drives beside us
     self.assertEqual(told(run(self.comes, corner=False)), (False, False))
+
+  def test_who_goes_by_on_the_other_side(self):
+    """2027-01-02: we wait to turn left with the nose to the left. They come from behind on our left, and pass on our right"""
+    for aside, want in ((-3.0, False), (-0.2, True), (0.3, True)):
+      see = lambda t, a=aside: [one(-26.0 + 8.0 * t, y=5.0 + a * t if a < -1 else 2.5 + a * t, left=a)]  # noqa: E731
+      self.assertEqual(told(run(see, v=0.0, left=True, right=False))[0], want, aside)
 
   def test_above_40_only_the_gap(self):
     for y, want in ((-2.2, True), (-3.5, False)):

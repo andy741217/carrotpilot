@@ -74,6 +74,27 @@ class TestCrossTraffic(unittest.TestCase):
     j.extra = {"trust": 4, "sources": 3}
     self.assertEqual((j.go(2).events, j.hardest), (set(), 0.0))
 
+  def test_brakes_only_for_what_the_radar_is_sure_of(self):
+    """2027-01-02, 36 km/h and a green light: 2.4 m/s^2 for an echo of 3 of 10 that the camera seemed to see too"""
+    for speed in (15, 0.0):
+      j = Junction((9 if speed else 4, 14, 25, -90), speed=speed)
+      j.extra = {"trust": 4, "sources": 3}
+      outs = []
+      for _ in range(30):
+        outs.append(j.go(0.05).out)
+      self.assertEqual((set(outs), j.hardest), ({None}, 0.0))
+      self.assertEqual(j.events, {LEFT} if speed else set())
+
+  def test_no_faster_toward_him(self):
+    """He can still be stopped for without the brakes, or not any more: then at least we don't get faster"""
+    for other, speed in (((14, 12, 18, -90), 15), ((3, 9, 25, -90), 25)):
+      j = Junction(other, speed=speed, drives=False)
+      j.a = 2.0
+      got = [j.go(0.05).out for _ in range(12)]
+      most = [o[0] for o in got if o is not None]
+      self.assertTrue(most and all(-0.01 < m <= 2.0 for m in most[:6]), (other, got))
+      self.assertLess(min(most), 0.1)
+
   def test_without_it_we_would_meet(self):
     self.assertEqual(Junction((9, 14, 25, -90), speed=15, mode=ct.WARN).go(4).gap, 0.0)
 

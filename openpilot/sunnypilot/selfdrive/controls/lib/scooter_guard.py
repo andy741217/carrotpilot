@@ -27,6 +27,9 @@ BEHIND, FRONT = -25.0, 0.5            # m from our front bumper to its middle
 BESIDE = -5.5            # m, from there on he is next to us
 DRIVES, CLOSES = 2.0, 1.0             # m/s over the ground, and faster than we are
 SOON = 4.0               # s until he is next to our front door
+# m more or less to the side that he may be by then. With the nose turned to the left, those who drive straight on come from behind on our left and go by on
+# the right: 11 of the 12 warnings for the left in the films of 2027-01-02
+LOOSE = 0.6, 1.0
 TRUSTED = 6              # of 10, as for what comes across
 HOLD, STAYS = 0.15, 1.0  # s until we say it, and that it stays
 HIDDEN = 2.5             # s that he goes on unseen
@@ -77,12 +80,12 @@ class ScooterGuard:
     return now - self.lit[LEFT] < SIGNAL or turns > WHEEL, now - self.lit[RIGHT] < SIGNAL or turns < -WHEEL
 
   def follow(self, CS, now):
-    """[(m ahead, m to the left, m/s over the ground, seen now)] of those beside and behind us"""
+    """[(m ahead, m to the left, m/s over the ground, m/s to the left, seen now)] of those beside and behind us"""
     dt, self.t = 0.0 if self.t is None else min(max(now - self.t, 0.0), 0.2), now
     seen = {}
     for k in self.around.vehicles if self.around.alive(now) else ():
       if k.sure and k.trust >= TRUSTED and k.sources and k.ahead > DRIVES and BEHIND < k.x < FRONT and NEAR < abs(k.y) < FAR:
-        seen[k.number] = [now, k.x, k.y, k.ahead]
+        seen[k.number] = [now, k.x, k.y, k.ahead, k.left]
     everybody = [(k.number, k.x, k.y) for k in self.around.vehicles]
     for number, one in self.coming.items():
       if number in seen or any(n == number or math.hypot(x - one[1], y - one[2]) < SAME for n, x, y in everybody):
@@ -91,7 +94,7 @@ class ScooterGuard:
       if now - one[0] < HIDDEN and one[1] < FRONT:
         seen[number] = one
     self.coming = {n: one for n, one in seen.items() if one[3] - CS.vEgo > CLOSES}
-    return [(x, y, v, t == now) for t, x, y, v in seen.values()]
+    return [(x, y, v, aside, t == now) for t, x, y, v, aside in seen.values()]
 
   def decide(self, CS, now):
     wants, here = self.wants(CS, now), self.follow(CS, now)
@@ -99,10 +102,11 @@ class ScooterGuard:
       here = []  # we turn on the spot, he is somewhere else by then
     for i in (LEFT, RIGHT):
       near = []
-      for x, y, v, visible in here:
-        side = y if i == LEFT else -y
+      for x, y, v, aside, visible in here:
+        side, aside = (y, aside) if i == LEFT else (-y, -aside)
         faster = v - CS.vEgo
-        soon = faster > CLOSES and max(BESIDE - x, 0.0) / faster < SOON
+        arrives = max(BESIDE - x, 0.0) / faster if faster > CLOSES else math.inf
+        soon = arrives < SOON and NEAR - LOOSE[0] < side + aside * arrives < FAR + LOOSE[1]
         if NEAR < side < (FAR if CS.vEgo < TOWN else GAP) and (x > BESIDE or soon):
           near.append(visible)
       if not near or not wants[i]:
