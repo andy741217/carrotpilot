@@ -207,6 +207,15 @@ struct LongitudinalPlanSP @0xf35cc4560bbf6ec2 {
   events @6 :List(OnroadEventSP.Event);
   e2eAlerts @7 :E2eAlerts;
   laneGuard @8 :LaneGuard;
+  slowing @9 :Slowing;
+
+  # who asks for the least acceleration, see slow_reason.py
+  struct Slowing {
+    by @0 :Text;       # lead, model, cruise, or the name of a rule of ours. Empty: openpilot does not have the speed
+    accel @1 :Float32;    # m/s^2
+    without @2 :Float32;  # m/s^2 without that rule, nan: not known
+    why @3 :Text;
+  }
 
   # a drift over a line or against a vehicle beside us, see lane_guard.py
   struct LaneGuard {

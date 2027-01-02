@@ -143,6 +143,11 @@ class TestCrossTraffic(unittest.TestCase):
     self.assertLess(j.out[0], -0.5)
     self.assertEqual(Junction((7, 6, 5, -90), speed=13).go(0.7).hardest, 0.0)  # was never faster: someone on foot, or noise
 
+  def test_says_for_whom_it_brakes(self):
+    j = Junction((9, 14, 25, -90)).go(0.5)
+    self.assertIn("25 km/h, trust 10", j.cross.why)
+    self.assertEqual(Junction((9, 14, 25, 90)).go(0.5).cross.why, "")
+
   def test_while_we_stand(self):
     j = Junction((3, 18, 30, -90), speed=0).go(1.0)
     self.assertEqual((j.events, j.out[1]), (set(), True))  # waits without a sound

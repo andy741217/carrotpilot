@@ -27,6 +27,14 @@ WHEEL_GREEN = rl.Color(0, 255, 64, 255)
 WHEEL_ORANGE = rl.Color(255, 115, 0, 255)
 
 
+# who slows us down, see slow_reason.py. Only our own rules: a lead, the model and the set speed are the normal case
+SLOWS = -0.3  # m/s^2
+SLOWS_FOR = 1.5  # s that it stays
+SLOW_TEXTS = {"navTurn": "slows: turn ahead", "junction": "slows: junction", "junctionWait": "waits: junction", "arrival": "slows: arrival",
+              "parkSearch": "slows: parking", "curve": "slows: curve", "turn": "slows: turn", "cutIn": "slows: cut-in", "merge": "slows: merge",
+              "crossTraffic": "slows: crossing vehicle"}
+
+
 @dataclass(frozen=True)
 class FontSizes:
   current_speed: int = 176
@@ -121,6 +129,8 @@ class HudRenderer(Widget):
     self._set_speed_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
     self._set_speed_alpha = 0.0
     self._personality_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
+    self._slow_text, self._slow_time = "", -math.inf
+    self._slow_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
     self._chestnut_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
 
   def set_wheel_critical_icon(self, critical: bool):
@@ -183,6 +193,7 @@ class HudRenderer(Widget):
       self._draw_set_speed(rect)
 
     self._draw_model_source(rect)
+    self._draw_slow_reason(rect)
 
   def render_steering_wheel(self, rect: rl.Rectangle) -> None:
     """Draw the steering wheel centered at the bottom of rect, after render() has updated state."""
@@ -212,6 +223,15 @@ class HudRenderer(Widget):
 
     pos = rl.Vector2(rect.x + 14, rect.y + rect.height - 10 - icon.height)
     rl.draw_texture_ex(icon, pos, 0.0, 1.0, rl.Color(255, 255, 255, int(255 * opacity * alpha)))
+
+  def _draw_slow_reason(self, rect: rl.Rectangle) -> None:
+    """Small, bottom left: which rule of ours slows us down"""
+    slowing = ui_state.sm['longitudinalPlanSP'].slowing
+    if slowing.accel < SLOWS and slowing.by in SLOW_TEXTS and ui_state.sm['carControl'].longActive:
+      self._slow_text, self._slow_time = SLOW_TEXTS[slowing.by], rl.get_time()
+    alpha = self._slow_alpha_filter.update(rl.get_time() - self._slow_time < SLOWS_FOR)
+    if alpha > 1e-2 and self._slow_text:
+      _draw_text(self._font_semi_bold, self._slow_text, rl.Vector2(rect.x + 17, rect.y + rect.height - 96), FONT_SIZES.max_speed, alpha, rect)
 
   def _draw_steering_wheel(self, rect: rl.Rectangle) -> None:
     engaged = self._status.weight(UIStatus.ENGAGED) + self._status.weight(UIStatus.LAT_ONLY)

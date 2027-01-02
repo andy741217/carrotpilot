@@ -28,10 +28,14 @@ from openpilot.sunnypilot.selfdrive.controls.lib.cut_in import CutIn
 from openpilot.sunnypilot.selfdrive.controls.lib.junction_control import JunctionControl
 from openpilot.sunnypilot.selfdrive.controls.lib.merge_speed import MergeSpeed
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
+from openpilot.sunnypilot.selfdrive.controls.lib.slow_reason import SlowReason
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
 J_CRUISE_BP = [0., 10.0, 25., 40.]
 A_CRUISE_MIN = -0.5
+SPSource = custom.LongitudinalPlanSP.LongitudinalPlanSource
+SP_SOURCES = {SPSource.sccVision: "sccVision", SPSource.sccMap: "sccMap", SPSource.speedLimitAssist: "speedLimit"}
+OWN_SOURCES = {LongitudinalPlanSource.cruise: "cruise", LongitudinalPlanSource.e2e: "model"}  # the others are leads
 A_FORCE_DECEL_MIN = -1.2  # unresponsive driver, soft disable
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 
@@ -65,6 +69,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.junction = JunctionControl(CP)
     self.arrival = Arrival()
     self.park_search = ParkSearch(self.dt)
+    self.slow_reason = SlowReason()
 
     self.v_desired_filter = FirstOrderFilter(init_v, 2.0, self.dt)
     self.a_cruise = init_a
@@ -83,24 +88,25 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     v_cruise_kph = min(sm['carState'].vCruise, V_CRUISE_MAX)
     v_cruise = v_cruise_kph * CV.KPH_TO_MS
     a_cruise_min = A_CRUISE_MIN
+    cap, rules = None, {}  # who has lowered the set speed, and what our rules ask for: only for slow_reason
     v_turn = self.turn_speed.update(sm, time.monotonic())
     if v_turn is not None and v_turn < v_cruise:
-      v_cruise = v_turn
+      v_cruise, cap = v_turn, "navTurn"
       a_cruise_min = SLOW_BRAKE
     v_junction = self.junction.update(sm, self.events_sp, self.output_a_target, time.monotonic())
     if v_junction is not None and v_junction < v_cruise:
-      v_cruise = v_junction
+      v_cruise, cap = v_junction, "junction"
       a_cruise_min = SLOW_BRAKE
     v_arrival = self.arrival.update(sm, time.monotonic())
     if v_arrival is not None and v_arrival < v_cruise:
-      v_cruise = v_arrival
+      v_cruise, cap = v_arrival, "arrival"
       a_cruise_min = SLOW_BRAKE
     v_park = self.park_search.update(sm, time.monotonic())
     if v_park is not None and v_park < v_cruise:
-      v_cruise = v_park
+      v_cruise, cap = v_park, "parkSearch"
       a_cruise_min = SLOW_BRAKE
     if sm['controlsState'].forceDecel:
-      v_cruise = 0.0
+      v_cruise, cap = 0.0, "driverUnresponsive"
       a_cruise_min = A_FORCE_DECEL_MIN
 
     long_control_off = sm['controlsState'].longControlState == LongCtrlState.off
@@ -131,6 +137,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     # Get new v_cruise and a_target from Smart Cruise Control and Speed Limit Assist
     prev_output_a_target = self.output_a_target  # the cruise law's lower bound, before update_targets reseeds it
     v_cruise, self.output_a_target = LongitudinalPlannerSP.update_targets(self, sm, self.v_desired_filter.x, self.output_a_target, v_cruise)
+    cap = SP_SOURCES.get(self.source, cap)
 
     self.mpc.set_weights(prev_accel_constraint, personality=personality)
     if self.CP.openpilotLongitudinalControl:
@@ -169,6 +176,8 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
                   (self.a_cruise, LongitudinalPlanSource.cruise, cruise_should_stop),
                   (output_a_target_e2e, LongitudinalPlanSource.e2e, output_should_stop_e2e)]
 
+    base = [(a, OWN_SOURCES.get(source, "lead")) for a, source, _ in candidates]
+
     if self.curve_slowdown is not None and not reset_state:
       CS = sm['carState']
       most = self.curve_slowdown.update(sm['carOutput'].actuatorsOutput.torqueOutputCan, CS.steeringAngleDeg, sm['controlsState'].curvature, v_ego,
@@ -178,31 +187,38 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
         cloudlog.info(f"curve slowdown {'on' if self.slowing_in_curve else 'off'} at {v_ego * 3.6:.0f} km/h, {CS.steeringAngleDeg:.0f} deg")
       if most is not None:
         candidates.append((most, LongitudinalPlanSource.cruise, False))
+        rules["curve"] = most
 
     if self.turn_slowdown is not None:  # also while the driver has the pedals, for the hint
       most = self.update_turn_slowdown(sm, v_ego, not reset_state and sm['carControl'].longActive, a_prev)
       if most is not None:
         candidates.append((most, LongitudinalPlanSource.cruise, False))
+        rules["turn"] = most
 
     if not reset_state:
       most = self.cut_in.update(sm, a_prev, time.monotonic())
       if most is not None:  # it can only lower the acceleration
         candidates.append((most, LongitudinalPlanSource.cruise, False))
+        rules["cutIn"] = most
       most = self.merge_speed.update(sm, a_prev, time.monotonic())
       if most is not None:  # the same
         candidates.append((most, LongitudinalPlanSource.cruise, False))
+        rules["merge"] = most
 
     # also while the driver has the pedals, for the warning. It can only lower the acceleration
     most = self.cross_traffic.update(sm, self.events_sp, not reset_state and sm['carControl'].longActive, a_prev, time.monotonic())
     if most is not None:
       candidates.append((most[0], LongitudinalPlanSource.cruise, most[1]))
+      rules["crossTraffic"] = most[0]
 
     if self.junction.most is not None and not reset_state:  # the same
       candidates.append((self.junction.most[0], LongitudinalPlanSource.cruise, self.junction.most[1]))
+      rules["junctionWait"] = self.junction.most[0]
 
     output_a_target, self.mpc.source, _ = min(candidates, key=lambda c: c[0])
     self.output_should_stop = any(should_stop for _, _, should_stop in candidates)
     self.output_a_target = np.clip(output_a_target, ACCEL_MIN, ACCEL_MAX)
+    self.slow_reason.update(base, rules, cap, {"crossTraffic": self.cross_traffic.why}, off=reset_state)
 
     self.v_desired_filter.x = self.v_desired_filter.x + self.dt * (self.output_a_target + a_prev) / 2.0
 

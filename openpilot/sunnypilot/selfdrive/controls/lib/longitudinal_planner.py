@@ -167,5 +167,6 @@ class LongitudinalPlannerSP:
     e2eAlerts.leadDepartAlert = self.e2e_alerts_helper.lead_depart_alert
 
     self.lane_guard.fill(longitudinalPlanSP.laneGuard)
+    self.slow_reason.fill(longitudinalPlanSP.slowing)
 
     pm.send('longitudinalPlanSP', plan_sp_send)

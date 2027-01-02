@@ -55,11 +55,12 @@ def believed(k) -> bool:
 
 
 class Mover:
-  __slots__ = ("ahead", "firm", "left", "length", "x", "y")
+  __slots__ = ("ahead", "firm", "left", "length", "trust", "x", "y")
 
   def __init__(self, k):
     self.x, self.y, self.ahead, self.left = k.x, k.y, k.ahead, k.left
     self.length = min(max(k.length, ITS_LENGTH[0]), ITS_LENGTH[1])
+    self.trust = k.trust
     self.firm = k.trust >= TRUSTED  # the brakes are only for these: 2027-01-02, 36 km/h, green light, 2.4 m/s^2 for an echo of 3 of 10
 
 
@@ -116,6 +117,7 @@ class CrossTraffic:
 
   def reset(self):
     self.seen, self.came = {}, {}  # number: when
+    self.why = ""  # whom we brake for
     self.accel, self.stop, self.side = None, False, None
     self.until = self.firm = -math.inf  # until when we warn, and until when it also counts for the brakes
     self.ease = None  # m/s^2 while we only stop getting faster
@@ -164,7 +166,7 @@ class CrossTraffic:
 
   def decide(self, CS, events, driving, a_prev, now):
     v, curve = CS.vEgo, CS.steeringAngleDeg * STEER_TO_CURVE
-    worst = firm = None
+    worst = firm = who = None
     for m in self.movers(now):
       found = danger(m, v, curve)
       if found is None:
@@ -172,9 +174,10 @@ class CrossTraffic:
       if worst is None or found[1] > worst[1]:
         worst = found[0], found[1], m
       if found[2] and (firm is None or found[1] > firm):
-        firm = found[1]
+        firm, who = found[1], m
     if firm is not None:
       self.firm = now + HOLD
+      self.why = f"{who.x:.0f} m ahead, {who.y:.0f} m left, {math.hypot(who.ahead, who.left) * 3.6:.0f} km/h, trust {who.trust}"
     if worst is not None:
       if self.side is None:
         m = worst[2]
@@ -183,6 +186,8 @@ class CrossTraffic:
       self.side, self.until = worst[0], now + HOLD
     elif now > self.until:
       self.side = None
+    if now > self.firm:
+      self.why = ""
     if self.side is None:
       self.accel, self.stop, self.ease = None, False, None
       return None
