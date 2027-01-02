@@ -804,11 +804,13 @@ class Snapshot:
     elif out["alert"] and str(getattr(state, "alertType", "")).startswith("laneChangeRearCar"):
       out["alert"] = ["後方有車接近", "先不變換車道，車過了再換"]
     elif out["alert"] and str(getattr(state, "alertType", "")).startswith("mergeWait"):
-      out["alert"] = ["左後有車接近", "先讓它過"]
+      out["alert"] = ["右後有車接近" if "Right" in str(state.alertType) else "左後有車接近", "先讓它過"]
+    elif out["alert"] and str(getattr(state, "alertType", "")).startswith("scooter"):
+      out["alert"] = [("左" if "Left" in str(state.alertType) else "右") + "邊有車鑽過來", "先讓它過"]
     elif out["alert"] and str(getattr(state, "alertType", "")).startswith(("laneGuard", "sideGuard")):
       left = "Left" in str(state.alertType)
       out["alert"] = [("左" if left else "右") + ("側太近" if str(state.alertType).startswith("side") else "偏離車道"), "方向盤往" + ("右" if left else "左") + "帶回來"]
-    self.left_gap(out, fresh("allAround") if 0.0 <= age("allAround") < 0.5 else None, now)
+    self.next_gap(out, fresh("allAround") if 0.0 <= age("allAround") < 0.5 else None, now)
     out["blind"] = [int(cs.leftBlindspot), int(cs.rightBlindspot)]
 
     # Our own nose points where the front wheels go, not while standing with the wheel turned
@@ -900,14 +902,14 @@ class Snapshot:
       self.standing_failed = True
       self.log(f"mapweb standing: {e!r}")
 
-  def left_gap(self, out, around, now):
-    """The gap in the left lane while we signal"""
+  def next_gap(self, out, around, now):
+    """The gap in the lane where we signal to"""
     if now - self.asked > 3.0:
       self.asked, self.gap_on = now, self.params.get_bool("Ev6MergeGap") if self.params is not None else True
       self.map_road = self.params is None or not self.params.get_bool("Ev6SeenRoad")
-    if around is not None and self.gap_on and around.merge.on and (out["alert"] is None or out["alert"][0] == "左後有車接近"):
+    if around is not None and self.gap_on and around.merge.on and (out["alert"] is None or out["alert"][0] in ("左後有車接近", "右後有車接近")):
       merge = around.merge
-      out["alert"] = gap_words(merge.state, merge.away, merge.faster, merge.arrives, merge.gap, merge.grows, self.metric)
+      out["alert"] = gap_words(merge.state, merge.away, merge.faster, merge.arrives, merge.gap, merge.grows, self.metric, merge.right)
 
   def all_around(self, out, around, leads, cs, turn, now, scale, path):
     """The vehicles out of the one list of all radars and the camera"""
@@ -1219,7 +1221,7 @@ class PhoneSignal:
 
 # Settings that the page may change, with the values it may set. Only those that take effect at once: the others stay in sunnylink
 QUICK = {"LongitudinalPersonality": (0, 1, 2), "AutoLaneChangeTimer": (0, 1, 3), "SpeedLimitMode": (0, 1, 2, 3),
-         "Ev6RearGuard": (False, True), "Ev6CutIn": (False, True), "Ev6MergeGap": (False, True), "Ev6SeenRoad": (False, True),
+         "Ev6RearGuard": (False, True), "Ev6CutIn": (False, True), "Ev6MergeGap": (False, True), "Ev6MergeSpeed": (False, True), "Ev6ScooterGuard": (False, True), "Ev6SeenRoad": (False, True),
          "Ev6CrossTraffic": (0, 1, 2), "Ev6LaneGuard": (0, 1, 2), "Ev6OvertakeHint": (False, True), "Ev6AutoOvertake": (False, True)}
 
 

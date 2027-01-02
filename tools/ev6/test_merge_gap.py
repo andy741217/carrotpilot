@@ -83,6 +83,26 @@ class TestMergeGap(unittest.TestCase):
     self.assertFalse(out.merge.on)
     self.assertTrue(out.corner)
 
+  def test_to_the_right(self):
+    """A ramp that joins from the left. The same as to the left, mirrored, also in a bend"""
+    for steer in (4.0, 0.0):
+      shows = []
+      for right in (False, True):
+        sign = -1 if right else 1
+        gap = mg.MergeGap()
+        for i in range(20):
+          gap.update((vehicle(1, back=62, speed=29.7, y=sign * 3.5), vehicle(2, ahead=30, speed=18, y=sign * 3.5)), 20.0, sign * steer, True, True,
+                     10 + i / 20, right=right)
+        shows.append((gap.show, gap.front))
+      self.assertEqual(str(shows[0]), str(shows[1]))
+    self.assertEqual(shows[0][0][0], WAIT)
+    self.assertEqual(mg.words(*shows[1][0], right=True)[0], "右後 62 m，快 35 km/h")
+    # the lamp goes over to the other side at once
+    gap = mg.MergeGap()
+    gap.update((vehicle(1, back=62, speed=29.7),), 20.0, 0.0, True, True, 10.0)
+    gap.update((vehicle(1, back=62, speed=29.7),), 20.0, 0.0, True, True, 10.05, right=True)
+    self.assertEqual(gap.show[0], NOBODY)
+
   def test_the_word_on_the_c4(self):
     from opendbc.car.structs import car
     from openpilot.sunnypilot.selfdrive.selfdrived.events import EVENTS_SP
@@ -94,6 +114,7 @@ class TestMergeGap(unittest.TestCase):
     alerts.params = Obj(get_bool=lambda key: True)
     alerts.around.alive = lambda now: True
     sm = {"carState": Obj(gearShifter=car.CarState.GearShifter.drive)}
+    alerts.around.right = False
     for state in (SEEN, WAIT):
       alerts.around.merge = state
       alerts.update(sm, Obj(add=seen.append), 10.0)

@@ -25,6 +25,7 @@ from openpilot.common.swaglog import cloudlog
 
 from openpilot.sunnypilot.selfdrive.controls.lib.cross_traffic import CrossTraffic
 from openpilot.sunnypilot.selfdrive.controls.lib.cut_in import CutIn
+from openpilot.sunnypilot.selfdrive.controls.lib.merge_speed import MergeSpeed
 from openpilot.sunnypilot.selfdrive.controls.lib.longitudinal_planner import LongitudinalPlannerSP
 
 J_CRUISE_VALS = [1.6, 1.2, 0.8, 0.6]
@@ -58,6 +59,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     self.turn_slowdown = TurnSlowdown(dt) if slow_in_curves else None
     self.slowing_in_turn = False
     self.cut_in = CutIn(CP)
+    self.merge_speed = MergeSpeed(CP)
     self.cross_traffic = CrossTraffic(CP)
     self.arrival = Arrival()
     self.park_search = ParkSearch(self.dt)
@@ -112,6 +114,7 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
       if self.curve_slowdown is not None:
         self.curve_slowdown.reset()
       self.cut_in.reset()
+      self.merge_speed.reset()
 
     # Prevent divergence, smooth in current v_ego
     self.v_desired_filter.x = max(0.0, self.v_desired_filter.update(v_ego))
@@ -178,6 +181,9 @@ class LongitudinalPlanner(LongitudinalPlannerSP):
     if not reset_state:
       most = self.cut_in.update(sm, a_prev, time.monotonic())
       if most is not None:  # it can only lower the acceleration
+        candidates.append((most, LongitudinalPlanSource.cruise, False))
+      most = self.merge_speed.update(sm, a_prev, time.monotonic())
+      if most is not None:  # the same
         candidates.append((most, LongitudinalPlanSource.cruise, False))
 
     # also while the driver has the pedals, for the warning. It can only lower the acceleration

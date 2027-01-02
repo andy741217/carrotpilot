@@ -384,6 +384,9 @@ struct OnroadEventSP @0xda96579883444c35 {
     laneGuardRight @36;
     sideGuardLeft @37;
     sideGuardRight @38;
+    scooterLeft @39;
+    scooterRight @40;
+    mergeWaitRight @41;
   }
 }
 
@@ -549,7 +552,7 @@ struct AllAround @0xcd96dafb67a082d0 {
   corner @2 :Bool;
   camera @3 :Bool;
 
-  # the lane to our left while we signal, see merge_gap.py
+  # the lane where we signal to, see merge_gap.py
   merge @4 :Merge;
 
   # what stands, as the radars report it in this cycle: 0.1 m ahead of our front bumper, 0.1 m to the left, and so on. See mapweb/standing.py
@@ -578,6 +581,10 @@ struct AllAround @0xcd96dafb67a082d0 {
     arrives @4 :Float32; # s
     gap @5 :Float32;    # m between the one ahead there and the one behind
     grows @6 :Float32;  # m/s
+    right @7 :Bool;     # the lane to our right, we signal there
+    ahead @8 :Float32;  # m to the one ahead there, nan: nobody
+    aheadFaster @9 :Float32;   # m/s
+    besideFaster @10 :Float32; # m/s, of one beside us, nan: nobody
   }
 
   struct Vehicle {

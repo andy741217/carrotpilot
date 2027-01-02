@@ -55,7 +55,9 @@ cd /data/openpilot && git fetch origin KSDV1 && git reset --hard origin/KSDV1 &&
 
 | 功能 | 做什麼 | 條件 | 預設 | 狀態 |
 |---|---|---|---|---|
-| ● 左燈顯示空檔 | 顯示左後車的距離、幾秒到，空檔變大或縮小。後車 8 秒內會到或太近時出聲。不控車 | 時速 40 以上、打左燈 | 開 | 未實車 |
+| ● 打燈顯示空檔 | 顯示那一側後車的距離、幾秒到，空檔變大或縮小。後車 8 秒內會到或太近時出聲。左右都有。不控車 | 時速 40 以上、打左燈或右燈 | 開 | 未實車 |
+| ● 匯入配合車速 | 要進去的車道前車較慢就先收油跟上；有車一直並排就放慢讓它先走（最多慢 8 公里）。最多輕煞 1.0 m/s²，不會加速，不會自己換車道 | 時速 40 以上、打方向燈、op 控速中，沒踩油門 | 關 | 只有模擬 |
+| ● 旁邊有車鑽提醒 | 那一側後方有機車或汽車靠近、或正在旁邊時，響一聲黃色警示。不控車 | 時速 60 以下，打方向燈，或時速 30 以下方向盤轉超過 45 度 | 開 | 用影片核對過，未實車 |
 | ● 後車接近先不換 | 後面的車太近或太快時，op 先不換車道 | op 變換車道時 | 關 | 高速公路未驗證 |
 | ● 提醒可超車 | 前車太慢而左邊有空間時提醒。不控車 | 時速 70 以上 | 關 | 測試 |
 | ● 自動超車 | 自己打左燈並換到左車道。壓線前有狀況就取消，壓線後改為警告你接手。不會自己換回右邊 | 高速公路、速限 90 以上、時速 85 以上才開始（低於 80 取消）、左邊連續空出 3 秒，要先開「提醒可超車」 | 關 | 未實車 |
@@ -65,6 +67,15 @@ cd /data/openpilot && git fetch origin KSDV1 && git reset --hard origin/KSDV1 &&
 第一次使用，「橫向來車」建議先選**警示**，確認不會亂叫再加煞車。
 
 2027-01-02 用四段市區影片核對：實車響了三次，三次都是誤報（牆後的雷達回波、路口等紅燈的機車、剛轉走的機車）。這些目標雷達自己的把握度只有 1～4 分（滿分 10），所以改成要 6 分才警示；3 分以上、前雷達或相機也看到、而且橫向時速超過 18 公里的也算。
+
+**匝道匯入和機車鑽車縫，檢查到哪裡（2027-01-02）**
+
+- 機車：六分鐘市區紀錄裡，假設一直在打燈，會提醒 4 次。其中一台對過影片，提醒後約 5 秒從右邊超到前方。照當時實際有沒有打燈來算，一次都不會叫。
+- 機車被大車擋住：追丟後照最後的速度再推算 2.5 秒。只有模擬，沒有真實影片。
+- 從後方分不出機車和汽車，兩種都會提醒。停著不動的機車雷達常看不到。
+- 匯入：高速紀錄裡打左燈、右燈各有換車道，兩側的顯示都正常，那幾次也不需要減速。還沒有真正的匝道匯入紀錄。
+- 匯入配合車速不會加速。匝道上要多快匯入，由設定車速和你的油門決定。後面快車來時只提醒。
+- 時速 18 公里以下的隔壁車道（塞住的車）不會算進去。
 
 ### 過彎和方向盤
 
@@ -138,12 +149,12 @@ cd /data/openpilot && git fetch origin KSDV1 && git reset --hard origin/KSDV1 &&
 | `tools/ev6/test_film.py` | 考題：用影片核對過的雷達資料，改融合前後都要跑 |
 | `openpilot/selfdrive/car/around.py` | 其他功能讀清單用的程式 |
 | `openpilot/selfdrive/controls/lib/radar_merge.py` | 前車選擇用的合併規則 |
-| `openpilot/sunnypilot/selfdrive/controls/lib/` | `lane_gap`、`merge_gap`、`auto_overtake`、`rear_guard`、`cut_in`、`cross_traffic`、`lane_guard`（偏離與側邊碰撞，說明見 [SURROUND.md](SURROUND.md)） |
+| `openpilot/sunnypilot/selfdrive/controls/lib/` | `lane_gap`、`merge_gap`、`auto_overtake`、`rear_guard`、`cut_in`、`cross_traffic`、`merge_speed`（匯入配合車速）、`scooter_guard`（旁邊有車鑽提醒）、`lane_guard`（偏離與側邊碰撞，說明見 [SURROUND.md](SURROUND.md)） |
 | `openpilot/system/mapweb/` | 手機網頁。`traffic.py` 把清單變成畫面上的車，`standing.py` 把靜止回報連成護欄，`seen_road.py` 是不靠地圖的路面 |
 
 | 參數 | 值 |
 |---|---|
-| `Ev6MergeGap` | 0 關、1 開 |
+| `Ev6MergeGap`、`Ev6MergeSpeed`、`Ev6ScooterGuard` | 0 關、1 開 |
 | `Ev6RearGuard`、`Ev6OvertakeHint`、`Ev6AutoOvertake`、`Ev6CutIn` | 0 關、1 開 |
 | `Ev6CrossTraffic` | 0 關、1 警示、2 警示＋煞車 |
 | `Ev6LaneGuard` | 0 關、1 警示、2 警示＋修正 |

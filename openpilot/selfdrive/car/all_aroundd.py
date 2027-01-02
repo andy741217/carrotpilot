@@ -23,7 +23,7 @@ def frames(event):
 
 
 class Fusion:
-  """The vehicles, and out of them the lane to our left and the room beside us"""
+  """The vehicles, and out of them the lane where we signal to and the room beside us"""
   def __init__(self):
     self.around, self.merge, self.narrow = AllAround(), MergeGap(), Narrow()
 
@@ -35,7 +35,7 @@ class Fusion:
     msg = message(self.around, now)
     if self.merge is not None:
       try:  # it is only for the eyes, and what drives needs the vehicles
-        self.left_lane(msg.allAround, now, CS)
+        self.next_lane(msg.allAround, now, CS)
       except Exception:
         cloudlog.exception("merge gap failed, off for this drive")
         self.merge = None
@@ -56,11 +56,13 @@ class Fusion:
       out.narrow.place = True
       out.narrow.distance, out.narrow.roomLeft, out.narrow.roomRight, out.narrow.speed, out.narrow.accel = self.narrow.show
 
-  def left_lane(self, out, now, CS):
-    self.merge.update(out.vehicles, CS.vEgo, CS.steeringAngleDeg, CS.leftBlinker and not CS.rightBlinker, self.around.alive(CORNER, now), now)
+  def next_lane(self, out, now, CS):
+    self.merge.update(out.vehicles, CS.vEgo, CS.steeringAngleDeg, CS.leftBlinker != CS.rightBlinker, self.around.alive(CORNER, now), now,
+                      right=bool(CS.rightBlinker))
     if self.merge.show is not None:
       out.merge.state, out.merge.away, out.merge.faster, out.merge.arrives, out.merge.gap, out.merge.grows = self.merge.show
-      out.merge.on = True
+      out.merge.on, out.merge.right, out.merge.besideFaster = True, self.merge.right, self.merge.beside
+      out.merge.ahead, out.merge.aheadFaster = self.merge.front
 
 
 def message(around, now):

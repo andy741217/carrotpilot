@@ -1,6 +1,14 @@
 ![](https://user-images.githubusercontent.com/47793918/233812617-beab2e71-57b9-479e-8bff-c3931347ca40.png)
 
 > **Kia EV6（KSDV1 分支）：** [使用說明](EV6.md)（更新、雷達融合、功能開關、手機畫面）｜[過彎協助](TURN_ASSIST.md)
+>
+> | 2027-01-02 新增 | 做什麼 | 預設 | 狀態 |
+> |---|---|---|---|
+> | 機車鑽車縫提醒 | 打燈或轉彎時，那一側後方有車靠近就響一聲 | 開 | 用影片核對過，未實車 |
+> | 匝道匯入 | 左右兩側的空檔顯示和提醒 | 開 | 未實車 |
+> | 匯入配合車速 | 打燈時輕輕放慢，跟上要進去的車道 | 關 | 只有模擬 |
+>
+> 條件和限制見 [使用說明的「旁邊的車」](EV6.md#旁邊的車)。
 
 ## 🌞 What is sunnypilot?
 [sunnypilot](https://github.com/sunnyhaibin/sunnypilot) is a fork of comma.ai's openpilot, an open source driver assistance system. sunnypilot offers the user a unique driving experience for over 300+ supported car makes and models with modified behaviors of driving assist engagements. sunnypilot complies with comma.ai's safety rules as accurately as possible.

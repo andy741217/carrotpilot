@@ -1,5 +1,5 @@
-"""EV6: while we signal left, a word and a sound on the C4 when a faster car comes up in the left lane, or one is too close behind us there. all_aroundd.py
-finds it out of all radars and the camera together (merge_gap.py). Nothing here moves the car"""
+"""EV6: while we signal, a word and a sound on the C4 when a faster car comes up in the lane where we want to go, or one is too close behind us there.
+all_aroundd.py finds it out of all radars and the camera together (merge_gap.py). Nothing here moves the car"""
 import math
 
 from opendbc.car.structs import car
@@ -13,11 +13,11 @@ PARAM = "Ev6MergeGap"
 
 
 class Merge(Around):
-  merge = 0
+  merge, right = 0, False
 
   def take(self, data, t):
     super().take(data, t)
-    self.merge = data.merge.state if data.merge.on else 0
+    self.merge, self.right = data.merge.state if data.merge.on else 0, data.merge.right
 
 
 class AroundAlerts:
@@ -39,7 +39,8 @@ class AroundAlerts:
         return
       self.receive()
       if self.around.alive(now) and sm["carState"].gearShifter == car.CarState.GearShifter.drive and self.around.merge == WAIT:
-        events.add(custom.OnroadEventSP.EventName.mergeWait)
+        names = custom.OnroadEventSP.EventName
+        events.add(names.mergeWaitRight if self.around.right else names.mergeWait)
     except Exception:
       cloudlog.exception("around alerts failed, off for this drive")
       self.supported = False

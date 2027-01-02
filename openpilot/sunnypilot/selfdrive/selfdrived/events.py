@@ -345,6 +345,30 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
       Priority.HIGH, VisualAlert.ldw, AudibleAlert.prompt, 1.),
   },
 
+  EventNameSP.mergeWaitRight: {
+    ET.PERMANENT: Alert(
+      "Car Coming, Right Lane",
+      "Let it pass first",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlertSP.promptSingleHigh, 1.),
+  },
+
+  EventNameSP.scooterLeft: {
+    ET.PERMANENT: Alert(
+      "Coming Up Beside You, Left",
+      "Let it pass first",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, 1.),
+  },
+
+  EventNameSP.scooterRight: {
+    ET.PERMANENT: Alert(
+      "Coming Up Beside You, Right",
+      "Let it pass first",
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.MID, VisualAlert.none, AudibleAlert.prompt, 1.),
+  },
+
   EventNameSP.mergeWait: {
     ET.PERMANENT: Alert(
       "Car Coming, Left Lane",
