@@ -635,7 +635,18 @@ struct TJunction @0xb057204d7deadf3f {
   waits @18 :Bool;     # it stands until the driver presses the accelerator
 }
 
-struct CustomReserved15 @0xbd443b539493bc68 {
+struct TrafficLight @0xbd443b539493bc68 {
+  # red or green, seen by the road camera, see sunnypilot/selfdrive/controls/lib/traffic_light.py. Never a reason to go
+  state @0 :Text;       # red, green, or empty: none seen, which does not mean that there is none
+  since @1 :Float32;    # s that it says so
+  distance @2 :Float32; # m, rough, by the height of the lamp in the picture
+  x @3 :Float32;        # the lamp in the picture, pixels
+  y @4 :Float32;
+  width @5 :Float32;
+  height @6 :Float32;
+  night @7 :Bool;
+  looks @8 :UInt8;      # pictures in the last second
+  ms @9 :Float32;       # that one picture took
 }
 
 struct CustomReserved16 @0xfc6241ed8877b611 {

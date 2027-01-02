@@ -4,7 +4,8 @@
 Ev6TJunction: 0 off, 1 show and log, 2 also slow down, 3 also stop for who comes, and stay until the driver presses the accelerator. 2 and 3 only where the
 driver lets openpilot slow down for the route, and while it has the speed. It can only ask for less, and the accelerator always wins.
 
-At a junction with a traffic light on the map it does nothing: the lights are for the driving model and the driver. The map doesn't have them all.
+At a junction with a traffic light on the map it does nothing: the lights are for the driving model and the driver. The map doesn't have them all,
+so one that the camera sees there counts as well (trafficLight).
 """
 import math
 
@@ -29,6 +30,8 @@ JUMP = 20.0              # m that a junction may be off from where it should be 
 QUEUE = 15.0             # m to somebody ahead whom we follow
 IN_TURN = 45.0           # deg at the steering wheel: too late to get slower for the turn
 JERK = 5.0               # m/s^3
+LIGHT_SEEN, LIGHT_AGE = 1.0, 0.7  # s that the camera has to see a light, and that it may be old
+BEYOND = 45.0            # m that it may hang behind the edge of the junction, as the distance is rough too. Farther it is that of the next one
 BIG_ROAD = 60 / 3.6, 50 / 3.6  # m/s that one may come with on a road with more than two lanes, and on others
 
 
@@ -59,6 +62,7 @@ class JunctionControl:
     self.rule, self.place = rule.TJunction(), None
     self.answer = self.junction = self.accel = None
     self.speed, self.holding, self.most, self.told = None, False, None, None
+    self.lit = False  # the camera has seen a light at this junction
 
   def update(self, sm, events, a_prev, now) -> float | None:
     """20 times a second. Returns the most speed, m/s, or None. Then most is (the most acceleration, stand still), or None. An error here must never stop
@@ -99,6 +103,7 @@ class JunctionControl:
     driving = bool(self.long and sm["carControl"].longActive)
     allowed = allowed and driving
     self.follow(first, v)
+    self.look(sm, first, v, now)
 
     if first is not None and first.at < LOOK and v < FASTEST:
       self.around.v, self.around.turn = v, turn_rate(v, CS.steeringAngleDeg)
@@ -122,11 +127,21 @@ class JunctionControl:
   def follow(self, first, v):
     """Another junction begins anew. In between it may be gone for a moment"""
     if first is None:
-      self.place = None
+      self.place, self.lit = None, False
       return
     if self.place is not None and abs(first.at - (self.place - v * DT)) > JUMP:
       self.rule.reset()
+      self.lit = False
     self.place = first.at
+
+  def look(self, sm, first, v, now):
+    """A light that the map does not have. Not while we stand there and wait: a mistake would let us go"""
+    if first is None or self.lit or self.holding or v < rule.ROLLING or not 0.0 <= now - sm.logMonoTime["trafficLight"] * 1e-9 < LIGHT_AGE:
+      return
+    light = sm["trafficLight"]
+    if light.state and light.since > LIGHT_SEEN and light.distance < first.at + BEYOND:
+      self.lit = True
+      cloudlog.info(f"junction: the camera sees a {light.state} light, {light.distance:.0f} m. The junction is at {first.at:.0f} m")
 
   @staticmethod
   def shape(j):
@@ -139,7 +154,7 @@ class JunctionControl:
       way = signal if signal == way else None
     lead = sm["radarState"].leadOne
     alive = self.around.alive(now)
-    return self.rule.decide(CS, self.shape(j), way, self.around if alive else None, now, rule.LIGHT if j.light else None,
+    return self.rule.decide(CS, self.shape(j), way, self.around if alive else None, now, rule.LIGHT if j.light or self.lit else None,
                             lead=bool(lead.present and lead.dRel < QUEUE), road_speed=BIG_ROAD[0 if j.other_lanes > 2 else 1],
                             sight=self.around.sight if alive else None)
 
@@ -184,7 +199,7 @@ class JunctionControl:
     if a is None or j is None:
       return
     out.on, out.state, out.why = True, a.state, a.why
-    out.role, out.way, out.light = j.role, j.way, j.light
+    out.role, out.way, out.light = j.role, j.way, j.light or self.lit
     out.distance, out.edge = j.at, j.at - j.before
     for name, value in (("speed", a.speed), ("accel", a.accel), ("need", a.need), ("seen", a.seen), ("view", a.view), ("arrives", a.arrives)):
       setattr(out, name, math.nan if value is None else value)

@@ -2739,7 +2739,7 @@ struct Event {
     parkSearch @138 :Custom.ParkSearch;
     allAround @139 :Custom.AllAround;
     tJunction @140 :Custom.TJunction;
-    customReserved15 @141 :Custom.CustomReserved15;
+    trafficLight @141 :Custom.TrafficLight;
     customReserved16 @142 :Custom.CustomReserved16;
     customReserved17 @143 :Custom.CustomReserved17;
     customReserved18 @144 :Custom.CustomReserved18;
