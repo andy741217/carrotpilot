@@ -136,6 +136,13 @@ class TestCrossTraffic(unittest.TestCase):
     self.assertTrue(brakes(19, 18, -1.0, -5.4, 0.02))  # hardly a bend: it does cross
     self.assertTrue(brakes(9, 12, 0.0, -5.4, 0.052))  # we are there before we have turned
 
+  def test_one_that_slows_down_on_its_way(self):
+    j = Junction((7, 9, 14, -90), speed=13, drives=False).go(0.5)
+    j.others[0][2] = 5  # 2027-01-02 18:22: from 14 to 4 km/h, and on again right before us
+    j.go(0.2)
+    self.assertLess(j.out[0], -0.5)
+    self.assertEqual(Junction((7, 6, 5, -90), speed=13).go(0.7).hardest, 0.0)  # was never faster: someone on foot, or noise
+
   def test_while_we_stand(self):
     j = Junction((3, 18, 30, -90), speed=0).go(1.0)
     self.assertEqual((j.events, j.out[1]), (set(), True))  # waits without a sound

@@ -25,6 +25,7 @@ EventName = custom.OnroadEventSP.EventName
 DT = 0.05
 MAX_SPEED = 40 / 3.6     # m/s
 SLOWEST = 2.0            # m/s, a bicycle
+SLOWED, KNOWN = 1.0, 2.0  # m/s for one that came across within the last seconds: it may only make room and go on, as on 2027-01-02, 18:22
 ACROSS = 0.7             # sine of the angle between its way and ours: from 45 degrees on
 FARTHEST, ASIDE = 30.0, 40.0  # m ahead and to the side
 TRUSTED, HALF_TRUSTED = 6, 3  # of 10, how sure the corner radars are of it, and when another sensor sees it too
@@ -114,7 +115,7 @@ class CrossTraffic:
     self.reset()
 
   def reset(self):
-    self.seen = {}
+    self.seen, self.came = {}, {}  # number: when
     self.accel, self.stop, self.side = None, False, None
     self.until = self.firm = -math.inf  # until when we warn, and until when it also counts for the brakes
     self.ease = None  # m/s^2 while we only stop getting faster
@@ -151,10 +152,14 @@ class CrossTraffic:
       speed = math.hypot(k.ahead, k.left)
       if k.sources & CORNER:  # the only ones that measure which way it goes
         self.seen[k.number] = now
-      if k.sure and believed(k) and now - self.seen.get(k.number, -math.inf) < UNSEEN and speed > SLOWEST and abs(k.left) > ACROSS * speed and \
+      slowest = SLOWED if k.number in self.came else SLOWEST
+      if k.sure and believed(k) and now - self.seen.get(k.number, -math.inf) < UNSEEN and speed > slowest and abs(k.left) > ACROSS * speed and \
          -LENGTH < k.x < FARTHEST + 5.0 and abs(k.y) < ASIDE:
+        if speed > SLOWEST:
+          self.came[k.number] = now
         out.append(Mover(k))
     self.seen = {number: t for number, t in self.seen.items() if now - t < UNSEEN}
+    self.came = {number: t for number, t in self.came.items() if now - t < KNOWN}
     return out
 
   def decide(self, CS, events, driving, a_prev, now):
