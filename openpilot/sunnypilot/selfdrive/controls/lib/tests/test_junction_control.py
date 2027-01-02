@@ -16,7 +16,7 @@ class Sm(dict):
   def __init__(self, **more):
     super().__init__(**more)
     self.seen = self.alive = self.valid = dict.fromkeys(("navInstruction",), True)
-    self.logMonoTime = {"navInstruction": 0, "trafficLight": 0}
+    self.logMonoTime = {"navInstruction": 0}
 
 
 class Drive:
@@ -34,7 +34,6 @@ class Drive:
     self.sm = Sm(carState=self.CS, carControl=Obj(longActive=engaged), radarState=Obj(leadOne=Obj(present=False, dRel=0.0)))
     self.t, self.a, self.limit, self.events, self.touched, self.hardest, self.states = 100.0, 0.0, speed / 3.6, set(), False, 0.0, []
     self.route, self.slowest = True, math.inf
-    self.light = None  # (state, m behind the junction): what the camera sees
 
   def navd(self):
     maneuvers = [Obj(distance=0.0, type=self.assist, modifier="90")] if self.assist else []
@@ -60,9 +59,6 @@ class Drive:
       if i % 20 == 0:
         self.navd()
       self.t += 0.05
-      if self.light is not None:
-        self.sm["trafficLight"] = Obj(state=self.light[0], since=5.0, distance=self.left + self.light[1])
-        self.sm.logMonoTime["trafficLight"] = self.t * 1e9
       events = Obj(add=self.events.add)
       speed = self.control.update(self.sm, events, self.a, self.t)
       want = min(max((min(self.limit, speed if speed is not None else math.inf) - self.CS.vEgo) * 1.0, -1.0), 0.8)
@@ -193,21 +189,6 @@ class TestTraffic(unittest.TestCase):
           d = Drive(jc.WAIT, [away, speed], error=error).go(14)
           if d.touched:
             self.assertIn(rule.LATE, d.states, (error, speed, away))
-
-  def test_light_that_the_map_does_not_have(self):
-    for light, slows in ((None, True), (("green", 20), False), (("red", 20), False), (("green", 150), True), (("", 20), True)):
-      with self.subTest(light=light):
-        d = Drive(jc.WAIT)
-        d.light = light
-        d.go(8)
-        self.assertEqual(d.hardest < -0.5, slows)
-
-  def test_light_seen_while_we_wait_does_not_let_us_go(self):
-    d = Drive(jc.WAIT, (40, 20), (70, 20), (100, 20)).go(14)
-    self.assertTrue(d.control.holding)
-    d.light = ("green", 20)
-    d.go(3)
-    self.assertTrue(d.control.holding)
 
 
 if __name__ == "__main__":

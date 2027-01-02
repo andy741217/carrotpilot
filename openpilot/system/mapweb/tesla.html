@@ -775,7 +775,7 @@ function connect(){
 
 // ---- Settings that take effect at once. The rest is in sunnylink ----
 const QUICK=[["LongitudinalPersonality","跟車",[[0,"積極"],[1,"標準"],[2,"輕鬆"]]],["AutoLaneChangeTimer","打燈換車道",[[0,"輕推"],[1,"直接換"],[3,"等 1 秒"]]],["SpeedLimitMode","速限",[[0,"關"],[1,"顯示"],[2,"提醒"],[3,"照速限"]]],
-  ["Ev6CrossTraffic","橫向來車",[[0,"關"],[1,"警示"],[2,"警示＋煞車"]]],["Ev6TJunction","路口減速與等待",[[0,"關"],[1,"顯示"],[2,"減速"],[3,"減速＋等待"]]],["Ev6TrafficLight","看紅綠燈（只顯示）"],["Ev6LaneGuard","偏離與側邊輔助",[[0,"關"],[1,"警示"],[2,"警示＋修正"]]],["Ev6RearGuard","後車接近先不換"],["Ev6CutIn","切入提早減速"],["Ev6MergeGap","打燈顯示空檔"],["Ev6MergeSpeed","匯入配合車速"],["Ev6ScooterGuard","旁邊有車鑽提醒"],["Ev6SeenRoad","新版道路（不用地圖）"],["Ev6OvertakeHint","提醒可超車"],["Ev6AutoOvertake","自動超車（測試）"]];
+  ["Ev6CrossTraffic","橫向來車",[[0,"關"],[1,"警示"],[2,"警示＋煞車"]]],["Ev6TJunction","路口減速與等待",[[0,"關"],[1,"顯示"],[2,"減速"],[3,"減速＋等待"]]],["Ev6LaneGuard","偏離與側邊輔助",[[0,"關"],[1,"警示"],[2,"警示＋修正"]]],["Ev6RearGuard","後車接近先不換"],["Ev6CutIn","切入提早減速"],["Ev6MergeGap","打燈顯示空檔"],["Ev6MergeSpeed","匯入配合車速"],["Ev6ScooterGuard","旁邊有車鑽提醒"],["Ev6SeenRoad","新版道路（不用地圖）"],["Ev6OvertakeHint","提醒可超車"],["Ev6AutoOvertake","自動超車（測試）"]];
 let quick=null,sure=0,busy=0;
 function settings(q){
   const box=$("quick");if(q&&!busy)quick=q;box.hidden=!quick||!opt.quick;if(box.hidden)return;

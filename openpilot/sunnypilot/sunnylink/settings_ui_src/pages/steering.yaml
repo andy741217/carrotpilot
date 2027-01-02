@@ -338,10 +338,6 @@ sections:
       label: 減速
     - value: 3
       label: 減速＋等待
-  - key: Ev6TrafficLight
-    widget: toggle
-    title: 看紅綠燈（測試，只顯示）
-    description: C4 的前鏡頭每秒看五次，認出紅燈或綠燈就在左下角顯示圓點，寫進紀錄，並告訴「路口減速與等待」前面有紅綠燈，讓它把路口交給駕駛模型和你。不會因為紅燈煞車，也不會因為綠燈起步；駕駛模型本身不會收到這個訊號。看不懂黃燈、閃燈，也分不出是哪個車道的燈，招牌可能認錯，沒顯示不代表沒有燈。還沒上路驗證，預設關。
   - key: Ev6LaneGuard
     widget: multiple_button
     title: 車道偏離與側邊碰撞輔助（測試）

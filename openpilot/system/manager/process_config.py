@@ -72,12 +72,6 @@ def ev6_mail(started: bool, params: Params, CP: car.CarParams) -> bool:
 def ev6_shadow(started: bool, params: Params, CP: car.CarParams) -> bool:
   return reverse_logging(started, params, CP) and params.get_bool("Ev6ShadowEnabled")
 
-def ev6_traffic_light(started: bool, params: Params, CP: car.CarParams) -> bool:
-  try:
-    return started and not PC and CP.carFingerprint == "KIA_EV6" and params.get_bool("Ev6TrafficLight")
-  except Exception:  # params library from before the setting existed
-    return False
-
 def navigation(started: bool, params: Params, CP: car.CarParams) -> bool:
   return started and params.get_bool("NavigationEnabled")
 
@@ -194,7 +188,6 @@ procs = [
   PythonProcess("reverse_logger", "openpilot.system.manager.reverse_logger", reverse_logging),
   PythonProcess("radard", "openpilot.selfdrive.controls.radard", only_onroad),
   PythonProcess("all_aroundd", "openpilot.selfdrive.car.all_aroundd", only_onroad),
-  PythonProcess("traffic_lightd", "openpilot.sunnypilot.selfdrive.traffic_lightd", ev6_traffic_light),
   PythonProcess("ev6_mail", "openpilot.system.mapweb.shadow_gmail", ev6_mail),
   PythonProcess("overtake_recorder", "openpilot.system.mapweb.overtake_recorder", ev6_shadow),  # only listens
   PythonProcess("hardwared", "openpilot.system.hardware.hardwared", always_run),

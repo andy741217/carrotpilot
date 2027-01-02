@@ -1244,7 +1244,7 @@ class PhoneSignal:
 # Settings that the page may change, with the values it may set. Only those that take effect at once: the others stay in sunnylink
 QUICK = {"LongitudinalPersonality": (0, 1, 2), "AutoLaneChangeTimer": (0, 1, 3), "SpeedLimitMode": (0, 1, 2, 3),
          "Ev6RearGuard": (False, True), "Ev6CutIn": (False, True), "Ev6MergeGap": (False, True), "Ev6MergeSpeed": (False, True), "Ev6ScooterGuard": (False, True), "Ev6SeenRoad": (False, True),
-         "Ev6CrossTraffic": (0, 1, 2), "Ev6TJunction": (0, 1, 2, 3), "Ev6TrafficLight": (False, True), "Ev6LaneGuard": (0, 1, 2),
+         "Ev6CrossTraffic": (0, 1, 2), "Ev6TJunction": (0, 1, 2, 3), "Ev6LaneGuard": (0, 1, 2),
          "Ev6OvertakeHint": (False, True), "Ev6AutoOvertake": (False, True)}
 
 

@@ -28,7 +28,6 @@ WHEEL_ORANGE = rl.Color(255, 115, 0, 255)
 
 
 # who slows us down, see slow_reason.py. Only our own rules: a lead, the model and the set speed are the normal case
-LIGHTS = {"red": rl.Color(255, 50, 50, 255), "green": rl.Color(0, 220, 130, 255)}  # what traffic_light.py sees
 SLOWS = -0.3  # m/s^2
 SLOWS_FOR = 1.5  # s that it stays
 SLOW_TEXTS = {"navTurn": "slows: turn ahead", "junction": "slows: junction", "junctionWait": "waits: junction", "arrival": "slows: arrival",
@@ -132,8 +131,6 @@ class HudRenderer(Widget):
     self._personality_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
     self._slow_text, self._slow_time = "", -math.inf
     self._slow_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
-    self._light_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
-    self._light_colour = LIGHTS["red"]
     self._chestnut_alpha_filter = FirstOrderFilter(0.0, 0.1, 1 / gui_app.target_fps)
 
   def set_wheel_critical_icon(self, critical: bool):
@@ -197,7 +194,6 @@ class HudRenderer(Widget):
 
     self._draw_model_source(rect)
     self._draw_slow_reason(rect)
-    self._draw_traffic_light(rect)
 
   def render_steering_wheel(self, rect: rl.Rectangle) -> None:
     """Draw the steering wheel centered at the bottom of rect, after render() has updated state."""
@@ -236,19 +232,6 @@ class HudRenderer(Widget):
     alpha = self._slow_alpha_filter.update(rl.get_time() - self._slow_time < SLOWS_FOR)
     if alpha > 1e-2 and self._slow_text:
       _draw_text(self._font_semi_bold, self._slow_text, rl.Vector2(rect.x + 17, rect.y + rect.height - 96), FONT_SIZES.max_speed, alpha, rect)
-
-  def _draw_traffic_light(self, rect: rl.Rectangle) -> None:
-    """A dot above that: red or green, while the camera sees a light"""
-    sm = ui_state.sm
-    state = sm['trafficLight'].state if ui_state.received_since_started('trafficLight') and \
-      sm.frame - sm.recv_frame['trafficLight'] < gui_app.target_fps else ''
-    if state in LIGHTS:
-      self._light_colour = LIGHTS[state]
-    alpha = self._light_alpha_filter.update(state in LIGHTS)
-    if alpha > 1e-2:
-      x, y, c = int(rect.x + 34), int(rect.y + rect.height - 124), self._light_colour
-      rl.draw_circle(x, y, 18, rl.Color(0, 0, 0, int(150 * alpha)))
-      rl.draw_circle(x, y, 13, rl.Color(c.r, c.g, c.b, int(255 * alpha)))
 
   def _draw_steering_wheel(self, rect: rl.Rectangle) -> None:
     engaged = self._status.weight(UIStatus.ENGAGED) + self._status.weight(UIStatus.LAT_ONLY)
