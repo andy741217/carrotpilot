@@ -43,6 +43,7 @@ DELAY = 0.3              # s until the brakes act
 BEGIN, MOST = 1.0, 3.5   # m/s^2 that it takes to stop in time: from there on we brake, and the most that openpilot may
 GIVE_UP = 7.0            # m/s^2, the same once we brake: the numbers wander, and half a metre into its way is still better than going on
 JERK = 8.0               # m/s^3
+TURNED_FROM = 12.0       # m to its way: from there on our bend counts for which way it goes. Nearer, we are there before we have turned
 HOLD = 0.4               # s that it goes on after the last sign
 
 
@@ -76,8 +77,17 @@ def meeting(m, v, curve):
   return max(come, 0.0), gone, way
 
 
+def oncoming(m, way, curve):
+  """Once we have gone along our bend to its way, it does not cross ours but comes toward us, in the other lanes of the road that we turn into.
+  2027-01-02, left turn on a green arrow, 22 km/h: 1.5 m/s^2 for a car that came up to the red light there"""
+  if way < TURNED_FROM:
+    return False
+  turned = max(-math.pi / 2, min(curve * (way + 3.75), math.pi / 2))
+  return abs(m.left * math.cos(turned) - m.ahead * math.sin(turned)) < ACROSS * math.hypot(m.ahead, m.left)
+
+
 def danger(m, v, curve):
-  """(side, m/s^2 that stop us in time) when we would meet"""
+  """(side, m/s^2 that stop us in time, whether it counts for the brakes) when we would meet"""
   met = meeting(m, v, curve)
   if met is None:
     return None
@@ -92,7 +102,7 @@ def danger(m, v, curve):
     return None
   room = way - KEEP - v * DELAY
   need = 0.0 if v < ROLLING and way > 0.0 else v ** 2 / (2 * room) if room > 0.1 else math.inf
-  return ("left" if m.left < 0.0 else "right"), need
+  return ("left" if m.left < 0.0 else "right"), need, m.firm and not oncoming(m, way, curve)
 
 
 class CrossTraffic:
@@ -155,8 +165,8 @@ class CrossTraffic:
       if found is None:
         continue
       if worst is None or found[1] > worst[1]:
-        worst = *found, m
-      if m.firm and (firm is None or found[1] > firm):
+        worst = found[0], found[1], m
+      if found[2] and (firm is None or found[1] > firm):
         firm = found[1]
     if firm is not None:
       self.firm = now + HOLD

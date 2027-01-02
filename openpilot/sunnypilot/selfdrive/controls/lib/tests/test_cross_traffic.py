@@ -127,6 +127,15 @@ class TestCrossTraffic(unittest.TestCase):
         j = Junction(other, speed=speed).go(3)
         self.assertEqual((j.events, j.hardest), (set(), 0.0))
 
+  def test_the_other_lanes_of_the_road_we_turn_into(self):
+    def brakes(x, y, ahead, left, bend):
+      return ct.danger(ct.Mover(vehicle(x - 2.1, y, ahead, left)), 22 * KPH, bend)[2]
+
+    self.assertFalse(brakes(19, 25, -1.0, -5.4, 0.052))  # 2027-01-02 14:11, left turn on a green arrow
+    self.assertFalse(brakes(19, -25, -1.0, 5.4, -0.052))
+    self.assertTrue(brakes(19, 18, -1.0, -5.4, 0.02))  # hardly a bend: it does cross
+    self.assertTrue(brakes(9, 12, 0.0, -5.4, 0.052))  # we are there before we have turned
+
   def test_while_we_stand(self):
     j = Junction((3, 18, 30, -90), speed=0).go(1.0)
     self.assertEqual((j.events, j.out[1]), (set(), True))  # waits without a sound
