@@ -181,6 +181,7 @@ procs = [
   PythonProcess("reverse_logger", "openpilot.system.manager.reverse_logger", reverse_logging),
   PythonProcess("radard", "openpilot.selfdrive.controls.radard", only_onroad),
   PythonProcess("all_aroundd", "openpilot.selfdrive.car.all_aroundd", only_onroad),
+  PythonProcess("overtake_recorder", "openpilot.system.mapweb.overtake_recorder", only_onroad),  # only listens
   PythonProcess("hardwared", "openpilot.system.hardware.hardwared", always_run),
   PythonProcess("tombstoned", "openpilot.system.tombstoned", always_run, enabled=not PC),
   PythonProcess("updated", "openpilot.system.updated.updated", only_offroad, enabled=not PC),

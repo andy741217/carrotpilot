@@ -95,6 +95,7 @@ cd /data/openpilot && git fetch origin KSDV1 && git reset --hard origin/KSDV1 &&
 |---|---|
 | `/` | 主畫面：3D 路況、地圖、導航、停車畫面、快速設定 |
 | `/around` | 環車雷達圖：每台車是哪個感測器看到的 |
+| `/replay` | 超車回放：打左燈或被慢車擋住時，當時看到什麼、會不會衝突。只記錄，不控車。見 [OVERTAKE.md](OVERTAKE.md) |
 
 - 主畫面的車來自融合清單，路邊停車也會畫出來，可在「選單」關掉「路邊停車」。
 - 道路預設用**離線地圖**，有車道線。
@@ -131,6 +132,7 @@ cd /data/openpilot && git fetch origin KSDV1 && git reset --hard origin/KSDV1 &&
 | `openpilot/sunnypilot/selfdrive/controls/lib/narrow.py` | 兩側還剩多少空間、該用多快通過。**目前只寫進記錄，不動車也不顯示** |
 | `tools/ev6/depth_speed.py` | 停車時手動執行：量深度模型在 Chestnut 上的速度、溫度、耗電。模型檔在 `tools/ev6/depth/`（50 MB），openpilot 本身不會載入 |
 | `tools/ev6/depth_live.py` | 停車時手動執行：駕駛模型照行車節奏跑，深度模型拆段塞進空檔，看駕駛模型會不會被拖慢 |
+| `openpilot/system/mapweb/overtake_shadow.py` | 影子評估：往左換車道會遇到誰、哪裡看不到。`overtake_recorder.py` 留下事件，`tools/ev6/overtake_report.py` 用 rlog 算準度 |
 | `tools/ev6/test_film.py` | 考題：用影片核對過的雷達資料，改融合前後都要跑 |
 | `openpilot/selfdrive/car/around.py` | 其他功能讀清單用的程式 |
 | `openpilot/selfdrive/controls/lib/radar_merge.py` | 前車選擇用的合併規則 |

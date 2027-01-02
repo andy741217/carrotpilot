@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<title>超車回放</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#12161b);--ink:light-dark(#171c22,#eef1f4);--soft:light-dark(#56616d,#aab4bf);--line:light-dark(#d5dae0,#343c46);--road:light-dark(#eef1f4,#1b2128);--seen:light-dark(#d3e5f7,#1d3a55);--hatch:light-dark(#9aa4af,#5d6874);--car:light-dark(#3a434d,#dfe4e9);--own:light-dark(#1f6fb5,#6db4f2);--conflict:light-dark(#c8323c,#ff7a80);--close:light-dark(#b56a00,#ffb54d);--blind:light-dark(#7a8591,#8d98a4);--clear:light-dark(#1f6fb5,#6db4f2)}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;overflow-x:clip}
+h1{font-size:26px;line-height:1.2;margin:0}h2{font-size:18px;margin:0 0 6px}p{margin:0}
+main{max-width:1240px;margin:auto;padding:16px max(3vw,14px) 32px}
+.top{display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+a.back,button{font:inherit;min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--ink);text-decoration:none;display:inline-grid;place-items:center;cursor:pointer}
+button[aria-pressed=true]{border-color:var(--ink);box-shadow:inset 0 0 0 1px var(--ink);font-weight:600}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid var(--own);outline-offset:2px}
+#list{list-style:none;margin:16px 0 0;padding:0}
+#list button{width:100%;display:grid;grid-template-columns:auto 1fr auto;gap:2px 12px;text-align:left;border-width:0 0 1px;border-radius:0;padding:10px 2px;place-items:center start}
+#list small{grid-column:2/4;color:var(--soft);font-size:14px}
+.mark{display:inline-flex;gap:6px;align-items:center;font-weight:600}.mark::before{content:"";width:11px;height:11px;border-radius:3px;background:var(--c)}
+#play{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:20px;margin-top:14px;align-items:start}#play[hidden]{display:none}
+#stage{position:relative;height:min(74vh,720px);min-height:380px;touch-action:pan-y}#stage canvas{width:100%;height:100%;display:block;border-radius:8px}
+#verdict{font-size:22px;line-height:1.3;font-weight:700}#why{color:var(--soft);margin-top:2px;min-height:3em}
+table{width:100%;border-collapse:collapse;margin-top:10px;font-variant-numeric:tabular-nums}td{padding:7px 0;border-top:1px solid var(--line);vertical-align:top}td:first-child{color:var(--soft);width:9.5em;padding-right:10px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
+#strip{width:100%;height:30px;display:block;margin-top:14px;border-radius:4px}
+input[type=range]{width:100%;height:36px;margin:0;accent-color:var(--own)}
+.key{display:flex;flex-wrap:wrap;gap:4px 16px;color:var(--soft);font-size:14px;margin-top:8px}.key span{display:inline-flex;gap:6px;align-items:center}.key i{width:16px;height:12px;border-radius:2px}
+.note{color:var(--soft);font-size:14px;margin-top:14px;max-width:46em}
+@media(max-width:760px){#play{grid-template-columns:minmax(0,1fr)}#stage{height:58vh}}
+</style></head><body><main>
+<div class="top"><h1>超車回放</h1><div class="bar" style="margin:0"><button id="all" hidden>所有紀錄</button><a class="back" href="/">回主畫面</a></div></div>
+<p class="note" id="intro">打左燈，或被慢車擋住時，會自動留下一段。只記錄、不控制車子。沒有預測到衝突，不等於安全。</p>
+<ul id="list"></ul>
+<section id="play" hidden>
+<div><div id="stage"><canvas></canvas></div>
+<div class="key"><span><i style="background:var(--seen)"></i>看過，沒有回報</span><span><i style="background:repeating-linear-gradient(135deg,var(--hatch) 0 2px,transparent 2px 6px)"></i>未知，看不到</span><span><i style="background:var(--car)"></i>車</span><span><i style="border:2px dashed var(--car)"></i>3 秒後</span></div></div>
+<div>
+<div id="verdict"></div><p id="why"></p>
+<canvas id="strip"></canvas><input type="range" id="time" min="0" value="0" aria-label="時間">
+<div class="bar" style="margin-top:4px"><button id="back" aria-label="退一步">‹</button><button id="run">播放</button><button id="next" aria-label="進一步">›</button><span id="clock"></span></div>
+<table id="facts"></table>
+<div class="bar" id="layers"></div>
+<p class="note">色條：<span class="mark" style="--c:var(--conflict)">會衝突</span>　<span class="mark" style="--c:var(--close)">太近</span>　<span class="mark" style="--c:var(--blind)">看不夠遠</span>　<span class="mark" style="--c:var(--clear)">沒預測到衝突</span>。上緣的粗線是打左燈的時間。</p>
+</div></section>
+</main><script>
+const $=i=>document.getElementById(i),LANE=3.5,OURS=[4.68,.95];
+const WORD={clear:"沒有預測到衝突",close:"左後車太近",conflict:"預測路徑會衝突",blind:"看不到足夠範圍，無法評估"};
+const BLIND={radar:"角雷達沒有資料",bend:"彎道，後方車道對不上",beside:"左邊並排的位置看不清楚",behind:"左後方看得不夠遠"};
+const RULE={"":"可以","no radar":"沒有雷達","car beside":"旁邊有車","car behind":"左後有車","car behind speeds up":"左後車在加速","no faster there":"左車道沒有比較快","slow car there":"左前車太慢","something stands there":"左車道有靜止物"};
+const KIND={0:"車",1:"大車",2:"汽車",3:"機車"};
+const on={raw:false,cars:true,future:true,unknown:true};let E=null,i=0,timer=null;
+const css=n=>{const s=document.createElement("span");s.style.color=`var(--${n})`;document.body.append(s);const c=getComputedStyle(s).color;s.remove();return c};
+const when=s=>new Date(s*1000).toLocaleString("zh-TW",{month:"numeric",day:"numeric",weekday:"short",hour:"2-digit",minute:"2-digit",hour12:false});
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+async function list(){
+  stop();E=null;$("play").hidden=true;$("all").hidden=true;$("list").hidden=false;$("intro").hidden=false;
+  let q=[];try{q=await(await fetch("/replay/list")).json()}catch(e){$("list").innerHTML="<li>連不到車子</li>";return}
+  $("list").innerHTML=q.length?q.map(e=>`<li><button data-n="${esc(e.name)}"><span>${esc(when(e.time))}</span><span class="mark" style="--c:var(--${esc(e.worst)})">${WORD[e.worst]||""}</span><span>${e.speed} km/h</span><small>${e.why==="signal"?"打左燈":"被慢車擋住"}${e.crossed?"，有換到左邊":""}，${e.seconds} 秒${e.differs>=1?`，和現有程式判斷不同 ${e.differs} 秒`:""}</small></button></li>`).join(""):"<li>還沒有紀錄。時速 60 以上，打左燈或被慢車擋住時才會留下。</li>";
+  for(const b of $("list").querySelectorAll("button"))b.onclick=()=>open(b.dataset.n);
+}
+async function open(name){
+  try{const r=await fetch("/replay/"+name);if(!r.ok)throw 0;E=await r.json()}catch(e){alert("這段讀不到");return}
+  $("list").hidden=$("intro").hidden=true;$("play").hidden=$("all").hidden=false;$("time").max=E.frames.length-1;i=Math.max(E.frames.findIndex(f=>f.t>=E.begin),0);show();scrollTo(0,0);
+}
+function stop(){clearInterval(timer);timer=null;$("run").textContent="播放"}
+function go(n){i=Math.min(Math.max(n,0),E.frames.length-1);show()}
+$("run").onclick=()=>{if(timer)return stop();if(i>=E.frames.length-1)i=0;$("run").textContent="暫停";timer=setInterval(()=>{if(i>=E.frames.length-1)return stop();go(i+1)},200)};
+$("back").onclick=()=>{stop();go(i-1)};$("next").onclick=()=>{stop();go(i+1)};$("time").oninput=e=>{stop();go(+e.target.value)};$("all").onclick=list;
+const LAYERS=[["raw","原始偵測"],["cars","融合車輛"],["future","3 秒後"],["unknown","未知區域"]];
+function layers(){$("layers").innerHTML=LAYERS.map(([k,n])=>`<button data-k="${k}" aria-pressed="${on[k]}">${n}</button>`).join("");for(const b of $("layers").children)b.onclick=()=>{on[b.dataset.k]=!on[b.dataset.k];layers();if(E)draw(E.frames[i])}}
+function show(){
+  const f=E.frames[i],km=v=>Math.round(Math.abs(v)*3.6);$("time").value=i;
+  $("clock").textContent=`${(f.t-E.begin).toFixed(1)} 秒　${Math.round(f.v*3.6)} km/h${f.signal?"　左燈亮":""}`;
+  $("verdict").innerHTML=`<span class="mark" style="--c:var(--${esc(f.verdict)})">${WORD[f.verdict]}</span>`;
+  const why=[];if(f.when!=null)why.push(`現在開始換的話，約 ${f.when.toFixed(0)} 秒後`);if(f.later)why.push(`約 ${f.later} 秒後再換就不會`);else if(f.when!=null&&f.moved<.3)why.push("10 秒內都不適合");
+  for(const b of f.blind)why.push(BLIND[b]||b);$("why").textContent=why.join("；");
+  const w=f.who,c=w&&f.cars.find(c=>c[0]===w[0]),rows=[];
+  rows.push(["主要目標",w?`${w[0]} 號${c?KIND[c[6]]||"車":"車"}，${w[4]?"前方":"左後"} ${Math.round(w[1])} m`:"沒有偵測到"]);
+  rows.push(["速度差",w?(Math.abs(w[2])<.5?"差不多":`${w[2]>0?"比我們快":"比我們慢"} ${km(w[2])} km/h`):"–"]);
+  rows.push(["等速幾秒到旁邊",w&&w[3]!=null?`${w[3].toFixed(1)} 秒`:"不會靠近"]);
+  rows.push(["左後看得到",f.sight==null?"到後車為止":`${Math.round(f.sight)} m`]);
+  const un=f.view.map(r=>[...r.slice(12,22)].filter(q=>q==="0").length);rows.push(["看不清的區域（後 40 m 到前 10 m）",["第三車道","左車道","右車道"].filter((_,k)=>un[k]>2).join("、")||"沒有"]);
+  rows.push(["想超車嗎",f.wanted?"前車比設定速度慢":"沒有需要"]);rows.push(["左車道車速",f.flow==null?"前方沒看到車":`約 ${km(f.flow)} km/h`]);
+  rows.push(["現有程式怎麼說",RULE[f.rule]??f.rule]);if(f.hand||f.brake)rows.push(["駕駛",[f.hand&&"手有出力",f.brake&&"踩煞車"].filter(Boolean).join("、")]);
+  $("facts").innerHTML=rows.map(([a,b])=>`<tr><td>${a}</td><td>${esc(b)}</td></tr>`).join("");strip();draw(f);
+}
+function fit(c){const r=Math.min(devicePixelRatio||1,2),w=c.clientWidth,h=c.clientHeight;if(c.width!==Math.round(w*r)||c.height!==Math.round(h*r)){c.width=Math.round(w*r);c.height=Math.round(h*r)}const g=c.getContext("2d");g.setTransform(r,0,0,r,0,0);g.clearRect(0,0,w,h);return[g,w,h]}
+function strip(){
+  const[g,w,h]=fit($("strip")),n=E.frames.length,C={};for(const k in WORD)C[k]=css(k);const ink=css("ink");
+  E.frames.forEach((f,k)=>{g.fillStyle=C[f.verdict];g.fillRect(k/n*w,7,w/n+.6,h-7);if(f.signal){g.fillStyle=ink;g.fillRect(k/n*w,0,w/n+.6,4)}});
+  g.fillStyle=css("bg");g.fillRect((i+.5)/n*w-3,5,6,h-5);g.fillStyle=ink;g.fillRect((i+.5)/n*w-1.5,5,3,h-5);
+}
+function draw(f){
+  const[g,w,h]=fit($("stage").querySelector("canvas")),top=70,bottom=-95,S=h/(top-bottom),W=Math.min(w/15.5,S*6.5),X=y=>w/2+(1.75-y)*W,Y=x=>(top-x)*S;  // across is drawn wider than along
+  const c={};for(const k of["road","seen","hatch","line","car","own","ink","bg","conflict","close","soft"])c[k]=css(k);
+  g.fillStyle=c.road;g.fillRect(X(8.75),0,14*W,h);
+  const lane=(k,fn)=>{const y=E.lanes[k];[...f.view[k]].forEach((s,n)=>{const a=E.back+n*E.cell;if(a>top||a+E.cell<bottom)return;fn(s,X(y+LANE/2),Y(a+E.cell),LANE*W,E.cell*S)})};
+  const hatch=document.createElement("canvas");hatch.width=hatch.height=8;{const q=hatch.getContext("2d");q.strokeStyle=c.hatch;q.lineWidth=1.2;q.beginPath();for(const o of[-8,0,8]){q.moveTo(o,8);q.lineTo(o+8,0)}q.stroke()}const pattern=g.createPattern(hatch,"repeat");
+  for(let k=0;k<3;k++)lane(k,(s,x,y,a,b)=>{if(s==="1"){g.fillStyle=c.seen;g.fillRect(x,y,a,b+.5)}else if(s==="0"&&on.unknown){g.fillStyle=pattern;g.fillRect(x,y,a,b+.5)}});
+  g.strokeStyle=c.soft;g.lineWidth=1.5;for(const y of[8.75,5.25,1.75,-1.75,-5.25]){g.setLineDash(Math.abs(y)===1.75||y===5.25?[10,10]:[]);g.beginPath();g.moveTo(X(y),0);g.lineTo(X(y),h);g.stroke()}g.setLineDash([]);
+  g.font="12px system-ui";g.fillStyle=c.soft;g.textAlign="left";for(const x of[50,25,-25,-50,-75])g.fillText(`${x>0?"前":"後"} ${Math.abs(x)} m`,4,Y(x)+4);
+  if(on.raw){g.fillStyle=c.soft;for(let k=0;k<f.still.length;k+=2){const x=f.still[k]/10,y=f.still[k+1]/10+f.moved;if(Math.abs(y)<12)g.fillRect(X(y)-1.5,Y(x)-1.5,3,3)}}
+  const box=(x,y,l,b,fill,stroke,dash)=>{const a=X(y+b),t=Y(x+l/2);g.beginPath();g.roundRect(a,t,2*b*W,Math.max(l*S,9),4);if(fill){g.fillStyle=fill;g.fill();g.strokeStyle=c.bg;g.lineWidth=2;g.stroke()}if(stroke){g.strokeStyle=stroke;g.lineWidth=2;g.setLineDash(dash||[]);g.stroke();g.setLineDash([])}};
+  const half=k=>({1:1.25,3:.45}[k]||.95),hot=f.verdict==="conflict"||f.verdict==="close";
+  for(const[n,x,y,v,vy,l,k,seen,sure]of f.cars){
+    if(Math.abs(y)>9||x>top+5||x<bottom-5)continue;const main=f.who&&f.who[0]===n,col=main&&hot?c[f.verdict]:c.car;
+    if(!sure){if(on.raw)box(x,y,l,half(k),null,c.soft,[3,3]);continue}
+    if(!on.cars)continue;if(on.future&&Math.abs(v)>1){const q=x+3*v,z=y+(Math.abs(vy)>.4?Math.max(Math.min(3*vy,LANE),-LANE):0);g.strokeStyle=col;g.globalAlpha=.55;g.lineWidth=1.5;g.beginPath();g.moveTo(X(y),Y(x));g.lineTo(X(z),Y(q));g.stroke();box(q,z,l,half(k),null,col,[5,4]);g.globalAlpha=1}
+    if(seen)box(x,y,l,half(k),col);else box(x,y,l,half(k),null,col,[2,3]);
+    g.fillStyle=c.ink;g.font=(main?"700 ":"")+"13px system-ui";const s=`${n}　${v>=0?"+":"−"}${Math.round(Math.abs(v)*3.6)}`,q=X(y-half(k))+5;g.textAlign="left";g.lineWidth=3;g.strokeStyle=c.bg;g.strokeText(s,q,Y(x)+4);g.fillText(s,q,Y(x)+4)}
+  for(const[x,y]of f.lost){g.fillStyle=c.soft;g.font="700 16px system-ui";g.textAlign="center";g.fillText("?",X(y),Y(x)+5)}
+  box(-OURS[0]/2,f.moved,OURS[0],OURS[1],c.own);g.fillStyle=c.ink;g.font="13px system-ui";g.textAlign="left";g.fillText("我們",X(f.moved-OURS[1])+5,Y(-OURS[0]/2)+4);
+}
+addEventListener("resize",()=>{if(E)show()});matchMedia("(prefers-color-scheme:dark)").addEventListener("change",()=>{if(E)show()});layers();list();
+</script></body></html>

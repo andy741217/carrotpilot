@@ -35,6 +35,7 @@ import numpy as np
 from openpilot.selfdrive.car.moving import STEER_TO_CURVE, ground_speed, turn_rate
 from openpilot.selfdrive.navigation import google_guide, offline_route
 from openpilot.system.mapweb.lane_log import LaneLog
+from openpilot.system.mapweb.overtake_recorder import Shelf, load as load_event
 from openpilot.system.mapweb.park_guide import ParkGuide
 from openpilot.system.mapweb.park_screen import ParkScreen
 from openpilot.system.mapweb.road_map import LaneCount, OwnRoad, keep_dashes, markings, repaint, street_lamps, surfaces
@@ -61,6 +62,7 @@ SHOW_STATIONARY = False  # radar returns that never moved: guard rails, signs, p
 RADAR_ERRORS = ("canError", "radarFault", "wrongConfig", "radarUnavailableTemporary")
 PAGE = Path(__file__).with_name("tesla.html")
 AROUND_PAGE = Path(__file__).with_name("around.html")  # all radars around the car, in 3D
+REPLAY_PAGE = Path(__file__).with_name("replay.html")  # what an overtaking would have met, after the drive
 PLAN_PAGE = Path(__file__).with_name("plan.html")  # choosing a destination, in a frame of the other one
 THREE_FILE = Path(__file__).with_name("three.min.js")  # three.js r128, MIT license
 TOKEN_FILE = Path("/data/ev6_mapbox_token")
@@ -1386,7 +1388,9 @@ class Guide:
                                  turn_text(nav.maneuverType, nav.maneuverModifier, nav.maneuverPrimaryText))}
 
 
-def make_handler(feed, trip, recogniser=None, guide=None):
+def make_handler(feed, trip, recogniser=None, guide=None, shelf=None):
+  shelf = shelf or Shelf()
+
   class Handler(BaseHTTPRequestHandler):
     timeout = 10
 
@@ -1413,6 +1417,15 @@ def make_handler(feed, trip, recogniser=None, guide=None):
         self._reply(200, "text/html; charset=utf-8", PLAN_PAGE.read_bytes())
       elif self.path == "/around":
         self._reply(200, "text/html; charset=utf-8", AROUND_PAGE.read_bytes())
+      elif self.path == "/replay":
+        self._reply(200, "text/html; charset=utf-8", REPLAY_PAGE.read_bytes())
+      elif self.path == "/replay/list":
+        self._reply(200, "application/json", dumps(shelf.show()))
+      elif self.path.startswith("/replay/"):
+        try:
+          self._reply(200, "application/json", dumps(load_event(self.path.removeprefix("/replay/"), shelf.folder)))
+        except (OSError, ValueError, EOFError):
+          self._reply(404, "text/plain")
       elif self.path == "/around/feed":
         self._around()
       elif self.path == "/three.js":

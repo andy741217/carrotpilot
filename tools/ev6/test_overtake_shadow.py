@@ -1,0 +1,179 @@
+"""What a lane change would meet and what we cannot know, see overtake_shadow.py"""
+import math
+import pathlib
+import re
+import unittest
+from types import SimpleNamespace as Obj
+
+from openpilot.system.mapweb import overtake_shadow as S
+
+ROOT = pathlib.Path(__file__).parents[2]
+V = 100 / 3.6
+
+
+def car(number, x, y, v, sources=2, sure=True, left=0.0, accel=0.0, kind=2, length=4.6):
+  return Obj(number=number, x=x, y=y, ahead=v, left=left, accel=accel, length=length, kind=kind, sources=sources, sure=sure)
+
+
+def at(row, x):
+  return row[int((x - S.BACK) // S.CELL)]
+
+
+def look(cars, seconds=1.4, shadow=None, t=10.0, v=V, **k):
+  """Drives on for some time. cars: as they are at the end"""
+  shadow = shadow or S.Shadow()
+  n = round(seconds / 0.2)
+  for i in range(n + 1):
+    back = (n - i) * 0.2
+    now = [Obj(**(vars(c) | {"x": c.x - (c.ahead - v) * back})) for c in cars]
+    out = shadow.step(t + i * 0.2, v, 0.0, now, k.get("front", True), k.get("corner", True), lead=k.get("lead", (40.0, 80 / 3.6)), set_speed=110 / 3.6,
+                      signal=k.get("signal", False), line=k.get("line"), age=k.get("age", 0.05))
+  return out
+
+
+class TestOvertakeShadow(unittest.TestCase):
+  def test_the_example_of_the_readme(self):
+    """C: 60 m behind us in the left lane, 140 to our 100 km/h"""
+    out = look([car(3, -60.0 - 4.68 - 2.3, 3.5, 140 / 3.6), car(1, 45.0, 3.5, 105 / 3.6), car(2, 40.0, 0.0, 80 / 3.6)])
+    number, gap, faster, arrives, ahead = out["who"]
+    self.assertEqual((number, ahead), (3, False))
+    self.assertAlmostEqual(gap, 60.0, delta=0.1)
+    self.assertAlmostEqual(faster * 3.6, 40.0, delta=0.1)
+    self.assertAlmostEqual(arrives, 5.4, delta=0.05)
+    self.assertIn(out["verdict"], (S.CONFLICT, S.CLOSE))
+    self.assertTrue(out["wanted"])
+    self.assertEqual(out["rule"], "car behind")  # what drives sees it too
+    self.assertGreater(out["later"], 2)  # once it is past
+
+  def test_nobody_reported_is_not_free(self):
+    out = look([])
+    left = out["view"][S.LEFT]
+    self.assertEqual((at(left, -50.0), at(left, -98.0)), (S.FREE, S.UNKNOWN))  # beyond what the radars have been seen to reach
+    self.assertEqual(at(out["view"][2], -2.0), S.UNKNOWN)  # nobody has driven there yet, to our right
+    self.assertEqual(out["verdict"], S.CLEAR)
+    blind = look([], corner=False)
+    self.assertEqual((set(blind["view"][S.LEFT][:20]), blind["verdict"], blind["blind"], blind["rule"]), ({S.UNKNOWN}, S.BLIND, ["radar"], "no radar"))
+
+  def test_the_radars_have_just_begun(self):
+    self.assertEqual(look([], seconds=0.6)["verdict"], S.BLIND)
+
+  def test_old_reports_count_for_nothing(self):
+    out = look([car(3, -30.0, 3.5, V)], age=0.5)
+    self.assertEqual((out["verdict"], out["cars"]), (S.BLIND, []))
+    self.assertNotIn(S.FREE, [s for row in out["view"] for s in row])
+
+  def test_who_is_lost_is_not_gone(self):
+    shadow = S.Shadow()
+    look([car(3, -30.0, 3.5, V)], shadow=shadow)
+    out = look([], seconds=0.4, shadow=shadow, t=11.6)
+    self.assertEqual(at(out["view"][S.LEFT], -30.0), S.UNKNOWN)
+    self.assertEqual(out["verdict"], S.BLIND)
+    self.assertEqual(at(look([], seconds=6.5, shadow=shadow, t=12.2)["view"][S.LEFT], -30.0), S.FREE)
+
+  def test_found_again_under_another_number(self):
+    shadow = S.Shadow()
+    look([car(3, -30.0, 3.5, V)], shadow=shadow)
+    self.assertEqual(look([car(4, -31.0, 3.4, V)], seconds=0.2, shadow=shadow, t=11.6)["lost"], [])
+
+  def test_behind_a_truck(self):
+    """A truck beside us in the third lane does not hide the left one, one that follows in the left lane does what is behind it"""
+    out = look([car(5, -25.0, 3.5, V, kind=1, length=12.0)])
+    left = out["view"][S.LEFT]
+    self.assertEqual((at(left, -25.0), at(left, -50.0), at(left, -10.0)), (S.OCCUPIED, S.UNKNOWN, S.FREE))
+    self.assertEqual(out["sight"], math.inf)
+
+  def test_somebody_not_seen_just_now_is_no_free_place(self):
+    out = look([car(5, -25.0, 3.5, V, sources=0)])
+    self.assertEqual(at(out["view"][S.LEFT], -25.0), S.UNKNOWN)
+
+  def test_from_the_third_lane(self):
+    """Two want into the same place"""
+    straight, over = car(6, -2.0, 7.0, V), car(6, -2.0, 7.0, V, left=-0.9)
+    self.assertEqual(look([straight])["verdict"], S.CLEAR)
+    self.assertEqual(look([over])["verdict"], S.CONFLICT)
+
+  def test_behind_the_slow_one_we_brake(self):
+    """The car that holds us up is the reason, not the danger. Neither is one that is a little slower in the other lane"""
+    self.assertEqual(look([car(1, 27.0, 0.0, V - 3.6)])["verdict"], S.CLEAR)
+    self.assertEqual(look([car(1, 45.0, 3.5, V - 2.8)])["verdict"], S.CLEAR)
+    self.assertEqual(look([car(1, 62.0, 3.5, V - 9.0)])["verdict"], S.CONFLICT)
+
+  def test_the_one_behind_speeds_up(self):
+    self.assertEqual(look([car(3, -75.0, 3.5, V + 2.0)])["verdict"], S.CLEAR)
+    self.assertNotEqual(look([car(3, -75.0, 3.5, V + 2.0, accel=2.5)])["verdict"], S.CLEAR)
+
+  def test_our_tail_leaves_last(self):
+    self.assertEqual(S.way(0.0, 0.0, 0.0), 0.0)
+    self.assertEqual(S.way(S.TAKES, 0.0, 0.0), S.WIDTH)
+    self.assertAlmostEqual(S.way(1.0, 0.0, 3.0), 3.5)
+    self.assertEqual(S.way(3.0, 4.0, 0.0), 0.0)
+
+  def test_what_is_kept(self):
+    """An overtaking is one event with what led to it, a slow car ahead a short one and only once"""
+    import tempfile
+
+    from openpilot.system.mapweb import overtake_recorder as R
+    with tempfile.TemporaryDirectory() as folder:
+      shadow, recorder, day = S.Shadow(), R.Recorder(folder, clock=lambda: 1_800_000_000 + t), []
+      for i in range(500):
+        t = i * 0.2
+        signal = 50.0 <= t < 60.0
+        lead = (38.0, 80 / 3.6) if 10.0 < t < 58.0 else None
+        out = shadow.step(t, V, 0.0, [car(1, 40.0, 0.0, 80 / 3.6)], True, True, lead=lead, set_speed=V + 3.0, signal=signal)
+        day.append(recorder.take(t, R.frame(t, V, out, [100, 50], signal, False, False)))
+      self.assertEqual(len([n for n in day if n]), 2)
+      last, first = R.Shelf(folder).show()
+      self.assertEqual((first["why"], last["why"]), ("slow", "signal"))
+      self.assertAlmostEqual(first["seconds"], 20, delta=1)
+      self.assertAlmostEqual(last["seconds"], 8 + 10 + 6, delta=1)
+      event = R.load(last["name"], folder)
+      self.assertEqual((len(event["frames"][0]["view"]), len(event["frames"][0]["view"][0])), (3, S.CELLS))
+      self.assertFalse({"latitude", "longitude", "gps", "road"} & set(event["frames"][0]))
+      for bad in ("../secret", "1800000000.json", "new"):
+        with self.assertRaises(ValueError):
+          R.load(bad, folder)
+      for i in range(R.KEEP + 5):
+        recorder.event = event | {"time": 1_900_000_000 + i}
+        recorder.close()
+      self.assertEqual((len(R.names(folder)), R.names(folder)[0]), (R.KEEP, f"{1_900_000_000 + R.KEEP + 4}.json.gz"))
+
+  def test_the_lamp(self):
+    import json
+
+    from openpilot.system.mapweb.overtake_recorder import lamp
+    said = {"on": "left", "by": "overtake", "driver": ""}, {"on": "", "driver": "left"}, {"on": "right", "driver": ""}
+    self.assertEqual([lamp(json.dumps(q).encode()) for q in said], [True, True, False])
+
+  def test_the_pages(self):
+    import json
+    import tempfile
+    import threading
+    import urllib.error
+    import urllib.request
+    from types import SimpleNamespace as Any
+
+    from openpilot.system.mapweb import overtake_recorder as R
+    from test_mapweb import server
+    with tempfile.TemporaryDirectory() as folder:
+      http = server.Server(("127.0.0.1", 0), server.make_handler(None, Any(), shelf=R.Shelf(folder)))
+      threading.Thread(target=http.serve_forever, daemon=True).start()
+
+      def get(path):
+        return urllib.request.urlopen(f"http://127.0.0.1:{http.server_address[1]}{path}", timeout=5).read()
+      self.assertIn("超車回放", get("/replay").decode())
+      self.assertEqual(json.loads(get("/replay/list")), [])
+      with self.assertRaises(urllib.error.HTTPError):
+        get("/replay/../../etc/passwd")
+      http.shutdown()
+
+  def test_it_cannot_drive(self):
+    """It sends nothing, and nothing but the page, the recorder and the report knows of it"""
+    for name in ("overtake_shadow.py", "overtake_recorder.py"):
+      text = (ROOT / "openpilot/system/mapweb" / name).read_text()
+      self.assertIsNone(re.search(r"PubMaster|pub_sock|sendcan|\.send\(|put_bool|\.put\(|put_nonblocking", text), name)
+    users = [p.name for p in (ROOT / "openpilot").rglob("*.py") if re.search(r"overtake_shadow|overtake_recorder", p.read_text(errors="ignore"))]
+    self.assertEqual(sorted(users), ["overtake_recorder.py", "overtake_shadow.py", "process_config.py", "selfdrived.py", "server.py"])
+
+
+if __name__ == "__main__":
+  unittest.main()
