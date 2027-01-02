@@ -516,3 +516,45 @@ sections:
       label: 2 GiB
     enablement:
     - $ref: '#/macros/offroad'
+- id: ev6_mail
+  title: EV6 影子報告 · Gmail
+  description: 不寄送原始 rlog 或影片。收件地址只在 C4 本機設定。
+  visibility:
+  - type: capability
+    field: brand
+    equals: hyundai
+  items:
+  - key: Ev6MailEnabled
+    widget: toggle
+    title: 啟用 Gmail 寄信
+    description: 預設關閉。須開啟影子模式並先在裝置設定固定收件人。只在熄火後寄出。
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: Ev6MailAuto
+    widget: toggle
+    title: 每趟熄火後自動寄送
+    description: 寄送本趟警示分段及每日統計 HTML、JSON。關閉會暫停自動待寄佇列。
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: Ev6MailSoundOnly
+    widget: toggle
+    title: 僅自動寄有音效的行程
+    description: 依 qlog 中的音效請求判斷，可能漏掉短警示。
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: Ev6MailTest
+    widget: toggle
+    title: 寄送測試信
+    description: 不含行程資料。啟用後自動回復關閉。
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: Ev6MailNow
+    widget: toggle
+    title: 立即索取最近一趟
+    description: 寄送最近一趟已記錄行程，忽略音效篩選，請勿重複點選。
+    enablement:
+    - $ref: '#/macros/offroad'
+  - key: Ev6MailStatus
+    widget: info
+    title: 最近寄送狀態
+    description: 關閉時保留上次狀態。

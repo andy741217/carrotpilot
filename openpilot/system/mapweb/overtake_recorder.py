@@ -249,7 +249,10 @@ def main():
 
   socks = {name: messaging.sub_sock(name, conflate=True) for name in
            ("allAround", "carState", "modelV2", "radarState", "customReservedRawData2", "carControl", "longitudinalPlan")}
-  options = Options(Params())
+  params = Params()
+  options = Options(params)
+  track_mail = params.get_bool("Ev6MailEnabled")
+  next_check = 0.0
   trim(FOLDER, names(), options.limit)
   commit = get_commit()
   shadow, recorder = Shadow(), Recorder(commit=commit, options=options)
@@ -258,6 +261,18 @@ def main():
     time.sleep(EVERY)
     now = time.monotonic()
     try:
+      if track_mail and now >= next_check:
+        next_check = now + 5
+        with contextlib.suppress(OSError, ValueError):
+          route = params.get("CurrentRoute")
+          home = Path("/data/ev6_mail")
+          if route and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,120}", route) and (home / "account.json").is_file():
+            tmp = home / "latest.tmp"
+            tmp.write_text(route)
+            tmp.replace(home / "latest")
+            if params.get_bool("Ev6MailAuto"):
+              (home / (route + ".route")).touch()
+            track_mail = False
       for name, sock in socks.items():
         msg = messaging.recv_one_or_none(sock)
         if msg is not None:

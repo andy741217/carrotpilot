@@ -23,6 +23,7 @@ import os
 import re
 import sys
 import threading
+from html import escape
 import time
 import urllib.error
 import urllib.parse
@@ -1403,9 +1404,11 @@ def make_handler(feed, trip, recogniser=None, guide=None, shelf=None):
     def log_message(self, *args):
       pass
 
-    def _reply(self, status, kind, body=b""):
+    def _reply(self, status, kind, body=b"", download=False):
       self.send_response(status)
       self.send_header("Content-Type", kind)
+      if download:
+        self.send_header("Content-Disposition", 'attachment; filename="EV6-segments.txt"')
       self.send_header("Cache-Control", "no-store")
       self.send_header("X-Content-Type-Options", "nosniff")
       self.send_header("Content-Security-Policy", MAPBOX_POLICY if mapbox_token() else POLICY)
@@ -1424,7 +1427,14 @@ def make_handler(feed, trip, recogniser=None, guide=None, shelf=None):
       elif self.path == "/around":
         self._reply(200, "text/html; charset=utf-8", AROUND_PAGE.read_bytes())
       elif self.path == "/shadow":
-        self._reply(200, "text/plain; charset=utf-8", shadow_report(shelf.folder))
+        template = Path(__file__).with_name("shadow_mail.html").read_text()
+        body = template.replace("__DAILY__", escape(shadow_report(shelf.folder).decode()))
+        self._reply(200, "text/html; charset=utf-8", body.encode())
+      elif self.path in ("/shadow/segments", "/shadow/segments.txt", "/shadow/segments.json"):
+        from openpilot.system.mapweb.alert_segments import device_report
+        as_json = self.path.endswith(".json")
+        status, report = device_report(as_json)
+        self._reply(status, "application/json" if as_json and status == 200 else "text/plain; charset=utf-8", report.encode(), download=status == 200 and self.path.endswith(".txt"))
       elif self.path == "/replay":
         self._reply(200, "text/html; charset=utf-8", REPLAY_PAGE.read_bytes())
       elif self.path == "/replay/list":

@@ -1,0 +1,92 @@
+<!doctype html><html lang="zh-Hant"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>EV6 影子報告</title>
+<style>
+*{box-sizing:border-box}body{background:#101922;color:#e7eff6;font:16px/1.6 system-ui,sans-serif;margin:0 auto;padding:22px 16px;max-width:750px}
+small,label{color:#abc1d1}header{color:#65e5c4;font-size:13px;letter-spacing:2px;font-weight:700}
+h1{margin:4px 0 16px;font-size:27px}h2{font-size:18px;margin:0 0 8px}
+section{background:#192735;border:1px solid #314458;padding:18px;border-radius:15px;margin:12px 0}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;margin:0;font-variant-numeric:tabular-nums}
+button,select,a{font:inherit;padding:10px 14px;border-radius:9px;border:0;background:#30475e;color:white;text-decoration:none;cursor:pointer}
+button{background:#66e6c5;color:#10252b;font-weight:700;width:100%;margin:12px 0}button:disabled{opacity:.5}
+nav{display:flex;flex-wrap:wrap;gap:8px}nav a{font-size:14px}p{margin:8px 0;font-size:14px;color:#c2d7e5}
+#hint{color:#89f1d9}#sample{color:#ffc574}select{margin-left:10px}
+@media print{body,section{background:white;color:black}section{border:0;padding:0}#actions,small{display:none}}
+</style>
+<header>KSDV1　/　EV6</header><h1>影子模式行車報告</h1>
+<div id="sample"></div>
+<section id="actions">
+<label>附件格式<select id="format"><option value="txt">TXT · 整份文字報告</option><option value="html">HTML · 離線閱讀</option><option value="json">JSON · 分析資料</option><option value="csv">CSV · 警示分段明細</option></select></label>
+<button id="send" disabled>準備報告中…</button>
+<nav><a id="save" hidden>下載附件</a><a id="gmail" hidden target="_blank" rel="noopener noreferrer">開啟 Gmail</a><a id="mail" hidden>手機郵件</a></nav>
+<p id="hint" role="status">熄火後自動比對最近 120 段 qlog。</p>
+<small>附件含警示文字與行程編號，不含原始 rlog 或影片。收件人及寄送由你在郵件中確認。</small>
+</section>
+<section><pre id="daily">__DAILY__</pre></section>
+<section><h2>備註｜警示與 rlog 分段</h2>
+<p>音效為系統要求播放的紀錄。快掃可能漏掉短警示，影子統計與警示掃描的時間範圍不同。</p>
+<pre id="segments">正在比對警示分段…</pre></section>
+<script>
+const el=id=>document.getElementById(id),hint=el('hint'),save=el('save'),send=el('send'),subject='EV6 影子模式行車報告';
+const sample=null;
+let file,shareOK=false;
+function csvCell(v){
+  const s=String(v);
+  return '"'+(/^[\s]*[=+@-]/.test(s)?"'":"")+s.replaceAll('"','""')+'"';
+}
+function prepare(data){
+  const daily=el('daily').textContent, text=daily+'\n\n'+data.summary;
+  el('segments').textContent=data.summary;
+  const title=(sample?'[範例] ':'')+subject;
+  const content=(sample?'模擬資料，非實車紀錄\n':'')+text;
+  const tag=new Date(Date.now()+28800000).toISOString().slice(0,16).replace(/[-:]/g,'');
+  function setFile(){
+    const ext=el('format').value;
+    let body=content,mime='text/plain';
+    if(ext==='html'){
+      mime='text/html';
+      const pre=document.createElement('pre');pre.textContent=content;
+      body='<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+title+'</title><style>pre{font:16px/1.7 system-ui;white-space:pre-wrap;overflow-wrap:anywhere;max-width:760px;margin:auto;padding:18px}</style>'+pre.outerHTML;
+    }else if(ext==='json'){
+      mime='application/json';body=JSON.stringify({sample:!!sample,daily,...data},null,2);
+    }else if(ext==='csv'){
+      mime='text/csv';
+      const rows=[['台灣時間','行程','段號','資料夾','rlog','事件','音效','警示文字']];
+      for(const r of data.events)for(const f of r.files)rows.push([r.clock,r.route,f.folder.split('--').pop(),f.folder,f.rlog||'缺檔',r.type,r.sounds.join(' / '),r.text]);
+      body='\uFEFF'+rows.map(row=>row.map(csvCell).join(',')).join('\r\n');
+    }
+    const name=(sample?'DEMO-':'')+'EV6-'+tag+'.'+ext;
+    file=new File([body],name,{type:mime});
+    if(save.href)URL.revokeObjectURL(save.href);
+    save.href=URL.createObjectURL(file);save.download=name;save.hidden=false;
+    shareOK=!!(navigator.share&&navigator.canShare&&navigator.canShare({files:[file]}));
+    send.disabled=false;
+    send.textContent=shareOK?'分享附件 → 選擇 Gmail':'下載報告，準備寄信';
+    const msg='請附上已下載的 '+name;
+    el('gmail').href='https://mail.google.com/mail/?view=cm&fs=1&su='+encodeURIComponent(title)+'&body='+encodeURIComponent(msg);
+    el('mail').href='mailto:?subject='+encodeURIComponent(title)+'&body='+encodeURIComponent(msg);
+    el('gmail').hidden=el('mail').hidden=true;
+    hint.textContent=shareOK?'在分享選單選 Gmail，再填收件人。':'此瀏覽器需手動附檔。下載後可從「下載」選擇分享至 Gmail。';
+  }
+  function fallback(){
+    save.click();el('gmail').hidden=el('mail').hidden=false;
+    hint.textContent='已要求下載 '+file.name+'。開啟 Gmail 後請用迴紋針附上該檔案，並刪除附檔提醒。';
+  }
+  send.onclick=async()=>{
+    if(!shareOK){fallback();return}
+    try{await navigator.share({files:[file],title})}
+    catch(e){if(e.name!=='AbortError')fallback()}
+  };
+  el('format').onchange=setFile;setFile();
+}
+async function start(){
+  if(sample){el('sample').textContent='互動預覽 · 以下為模擬資料';prepare(sample);return}
+  try{
+    const r=await fetch('/shadow/segments.json',{cache:'no-store'});
+    if(!r.ok){hint.textContent=await r.text();el('segments').textContent='尚未取得分段，請稍後重整。';return}
+    prepare(await r.json());
+  }catch(e){hint.textContent='無法取得報告，請確認 C4 連線並重整。'}
+}
+start();
+</script></html>

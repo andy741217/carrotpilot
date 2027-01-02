@@ -313,6 +313,12 @@ inline static std::unordered_map<std::string, ParamKeyAttributes> keys = {
     {"Ev6CurveSlowdown", {PERSISTENT | BACKUP, INT, "0"}},  // at the torque limit in curves and town turns: 0 off, 1 slow down (2 is the same), 3 also slower into the turns of a route, learned
     {"Ev6CityDelay", {PERSISTENT | BACKUP, BOOL, "0"}},  // in town the wheel follows the model more closely
     {"Ev6NavSignal", {PERSISTENT | BACKUP, BOOL, "1"}},  // turn signals for the turns of a route
+    {"Ev6MailEnabled", {PERSISTENT, BOOL, "0"}},
+    {"Ev6MailAuto", {PERSISTENT, BOOL, "0"}},
+    {"Ev6MailSoundOnly", {PERSISTENT, BOOL, "0"}},
+    {"Ev6MailTest", {PERSISTENT, BOOL, "0"}},
+    {"Ev6MailNow", {PERSISTENT, BOOL, "0"}},
+    {"Ev6MailStatus", {PERSISTENT, STRING}},
     {"Ev6ShadowEnabled", {PERSISTENT, BOOL, "0"}},
     {"Ev6ShadowRadar", {PERSISTENT, BOOL, "1"}},
     {"Ev6ShadowScooter", {PERSISTENT, BOOL, "1"}},
