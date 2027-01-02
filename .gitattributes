@@ -19,3 +19,5 @@ openpilot/common/hardware/comma/updater filter=lfs diff=lfs merge=lfs -text
 
 # small, and needed even where LFS is not there
 openpilot/selfdrive/assets/fonts/park_page.otf -filter -diff -merge -text
+# a plain file: an update must not depend on one more object of LFS
+tools/ev6/depth/*.pkl -filter -diff -merge -text
