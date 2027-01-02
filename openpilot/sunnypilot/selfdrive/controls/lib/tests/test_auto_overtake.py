@@ -80,6 +80,7 @@ class Drive:
     return self
 
   def begin(self, seconds):
+    self.go(ao.FREE_FOR + 0.1)  # the left lane has been free for long enough when the hint comes
     self.hint = True
     return self.go(seconds)
 
@@ -93,7 +94,7 @@ class TestAutoOvertake(unittest.TestCase):
     drive = Drive().begin(15)
     signal = [t for t, on, _ in drive.seen if on]
     moves = [t for t, _, desire in drive.seen if desire == log.Desire.laneChangeLeft]
-    self.assertAlmostEqual(signal[0], 0.05)
+    self.assertAlmostEqual(signal[0], ao.FREE_FOR + 0.15)
     self.assertGreaterEqual(moves[0] - signal[0], 4.0 + 0.6)  # from the first light on
     self.assertAlmostEqual(moves[-1] - moves[0], 4.0, delta=0.2)
     self.assertLess(signal[-1] - moves[-1], 0.3)  # and the lamp goes off with it
@@ -102,6 +103,32 @@ class TestAutoOvertake(unittest.TestCase):
     drive.place = 0.0
     drive.go(20)
     self.assertStopped(drive.begin(15), 2)
+
+  def test_not_before_it_was_free_for_some_time(self):
+    drive = Drive()
+    drive.hint = True
+    self.assertFalse(drive.go(ao.FREE_FOR - 0.1).auto.signal)
+    self.assertTrue(drive.go(0.3).auto.signal)
+
+    def flickers(d):  # a car that is there again and again
+      d.points[:] = [point(-4, 3.4)] if d.t % 2.0 < 0.1 else []
+    drive = Drive()
+    drive.hint = True
+    self.assertFalse(any(on for _, on, _ in drive.go(20, flickers).seen))
+    self.assertFalse(any(on for _, on, _ in drive.go(10).seen))  # the hint is too old by now
+
+  def test_the_speed_to_begin_and_to_go_on(self):
+    drive = Drive()
+    drive.CS.vEgo = 82 * KPH
+    drive.begin(10)
+    self.assertFalse(any(on for _, on, _ in drive.seen))
+    drive = Drive()
+    drive.CS.vEgo = 86 * KPH
+    self.assertTrue(drive.begin(1).auto.signal)
+    drive.CS.vEgo = 81 * KPH
+    self.assertTrue(drive.go(1).auto.signal)
+    drive.CS.vEgo = 79 * KPH
+    self.assertFalse(drive.go(0.1).auto.signal)
 
   def test_only_when_switched_on_and_asked_for(self):
     self.assertFalse(any(on for _, on, _ in Drive(on=False).begin(20).seen))
@@ -189,7 +216,7 @@ class TestAutoOvertake(unittest.TestCase):
     for after, stops in ((0.9, True), (2.0, False)):
       drive = Drive()
       drive.slow_over = 0.3
-      drive.begin(4.75)
+      drive.begin(4.85)
       self.assertTrue(drive.auto.go)
       drive.model.laneLineProbs = [0.1, 0.1, 0.8, 0.8]
       drive.go(after)
@@ -207,7 +234,7 @@ class TestAutoOvertake(unittest.TestCase):
     drive.points.append(point(70, 3.4, 5))
     watched = []
     drive.hint = True
-    drive.go(12, lambda d: watched.append(d.auto.watch))
+    drive.go(16, lambda d: watched.append(d.auto.watch))
     self.assertEqual(drive.changes, 1)
     self.assertFalse(any(watched))
 

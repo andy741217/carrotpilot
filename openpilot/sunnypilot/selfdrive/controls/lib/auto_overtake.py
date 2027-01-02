@@ -2,7 +2,8 @@
 switched it on.
 
 Look, signal, move, and look on until it is over:
-- It begins where overtake_hint.py says that the left lane looks free and lane_gap.py finds room there, behind and ahead.
+- It begins where overtake_hint.py says that the left lane looks free and lane_gap.py finds room there, behind and ahead, for FREE_FOR without a break and
+  from BEGIN_SPEED on. At 80 km/h it once would have lit the lamp and put it out 0.1 s later (replay of 2027-01-01).
 - The lamp has to be seen for SIGNAL_TIME, and all that is asked for here has to be true the whole time. Something in between, and it stops for REST.
 - The driving model steers. Until our left side is at the line, a car that comes stops it, and the model goes back to the middle of our lane.
 - From the line on it goes on: turning back between two lanes is no better. It tells the driver instead (watch).
@@ -28,7 +29,8 @@ from openpilot.sunnypilot.selfdrive.controls.lib.overtake_hint import LINE, STRA
 
 PARAM = "Ev6AutoOvertake"
 HINT = custom.OnroadEventSP.EventName.overtakeLeft
-MIN_SPEED = 80 * CV.KPH_TO_MS
+MIN_SPEED, BEGIN_SPEED = 80 * CV.KPH_TO_MS, 85 * CV.KPH_TO_MS  # to go on, and to begin
+FREE_FOR, ASKED = 3.0, 6.0  # s that all has to be right before the lamp, and that the hint counts
 MOTORWAY, MOTORWAY_LIMIT = "高速公路", 90 * CV.KPH_TO_MS  # part of the name on the map. Ramps and expressways with traffic lights have others
 SIGNAL_TIME = 4.0        # s that the lamp flashes before we move
 LAMP_TIME = 2.5          # s until it has to be lit
@@ -61,6 +63,7 @@ class AutoOvertake:
     self.since = self.lit = self.started = self.unsure = None
     self.line = self.line0 = None  # m from our middle to the line on the left: now, and when the lane change began
     self.line_t, self.passed = -math.inf, 0.0  # passed: m that the line has jumped
+    self.free, self.asked = None, -math.inf  # since when all is right, and when the hint came
     self.before, self.way = None, 0.0  # the line in the last picture, however sure, and m to the left since the lane change began
     self.over = False    # our left side has been at the line
 
@@ -173,11 +176,11 @@ class AutoOvertake:
     line = model.laneLines[1]
     return [(x, line.y[0] - y) for x, y in zip(line.x, line.y, strict=True)] if len(line.y) > 1 else None
 
-  def obstacle(self, sm, now) -> str:
+  def obstacle(self, sm, now, least=MIN_SPEED) -> str:
     CS, seen = sm["carState"], sm["driverMonitoringState"]
     if not sm["carControl"].latActive or not CS.canValid:
       return "not steering"
-    if CS.vEgo < MIN_SPEED:
+    if CS.vEgo < least:
       return "too slow"
     if not self.motorway or now - self.map_t > MAP_AGE:
       return "no motorway"
@@ -197,13 +200,17 @@ class AutoOvertake:
     self.follow_line(model, now)
     self.gap.update(self.around.vehicles, CS.vEgo, CS.steeringAngleDeg, self.moved(), self.around.t, self.points, self.road(model))
     if self.since is None:
-      if self.hint and now > self.rest and state == log.LaneChangeState.off and not no and left_lane(model):
-        why = self.obstacle(sm, now)
-        if why:
-          cloudlog.warning(f"auto overtake: not begun, {why}")
-        else:
-          cloudlog.warning("auto overtake: signal")
-          self.since, self.signal = now, True
+      busy = "rest" if now <= self.rest or state != log.LaneChangeState.off else "" if left_lane(model) else "no lane"
+      why = no or busy or self.obstacle(sm, now, BEGIN_SPEED)
+      self.free = None if why else now if self.free is None else self.free
+      self.asked = now if self.hint else self.asked
+      if now - self.asked > ASKED:
+        if self.asked > -math.inf:
+          cloudlog.warning(f"auto overtake: not begun, {why or 'not free for long enough'}")
+        self.asked = -math.inf
+      elif self.free is not None and now - self.free >= FREE_FOR:
+        cloudlog.warning("auto overtake: signal")
+        self.since, self.signal = now, True
       return
 
     if self.started is None:
