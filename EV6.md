@@ -145,6 +145,7 @@ cd /data/openpilot && git pull --ff-only origin KSDV1 && sudo reboot
 | `openpilot/selfdrive/car/all_aroundd.py` | 每秒 20 次送出 `allAround`（`custom.capnp`） |
 | `openpilot/sunnypilot/selfdrive/controls/lib/narrow.py` | 兩側還剩多少空間、該用多快通過。**目前只寫進記錄，不動車也不顯示** |
 | `tools/ev6/open_road_report.py` | 決策規則第一條「空曠道路補速」的離線重跑。**沒有接到車子的控制**。市區四分鐘紀錄裡，它想補速的地方都在路口前 2～5 秒，所以在能知道路口距離之前一律不補速 |
+| `openpilot/sunnypilot/selfdrive/controls/lib/t_junction.py`、`sight.py` | 決策規則第二條「T 字路口」：找路口、誰要先讓、每一側看得到多遠、何時該等。**沒有接到車子的控制**。設計和限制見 [T_JUNCTION.md](T_JUNCTION.md)，模擬用 `tools/ev6/t_junction_sim.py` |
 | `tools/ev6/depth_speed.py` | 停車時手動執行：量深度模型在 Chestnut 上的速度、溫度、耗電。模型檔在 `tools/ev6/depth/`（50 MB），openpilot 本身不會載入 |
 | `tools/ev6/depth_live.py` | 停車時手動執行：駕駛模型照行車節奏跑，深度模型拆段塞進空檔，看駕駛模型會不會被拖慢 |
 | `openpilot/system/mapweb/overtake_shadow.py` | 影子評估：往左換車道會遇到誰、哪裡看不到。`overtake_recorder.py` 留下事件，`tools/ev6/overtake_report.py` 用 rlog 算準度 |
