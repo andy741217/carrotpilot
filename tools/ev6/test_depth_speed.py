@@ -1,6 +1,7 @@
 """The speed test of the depth model begins only when nothing drives, and nothing else uses the model"""
 import importlib.util
 import pathlib
+import sys
 import unittest
 from unittest import mock
 
@@ -8,6 +9,8 @@ HERE = pathlib.Path(__file__).parent
 spec = importlib.util.spec_from_file_location("depth_speed", HERE / "depth_speed.py")
 depth_speed = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(depth_speed)
+sys.path.insert(0, str(HERE))
+import depth_live
 
 
 class Params(dict):
@@ -28,7 +31,21 @@ class TestDepthSpeed(unittest.TestCase):
 
   def test_nothing_of_openpilot_uses_it(self):
     root = HERE.parents[1] / "openpilot"
-    self.assertEqual([p for p in root.rglob("*.py") if "depth_small" in (s := p.read_text(errors="ignore")) or "depth_speed" in s], [])
+    self.assertEqual([p for p in root.rglob("*.py") if "depth_small" in (s := p.read_text(errors="ignore")) or "depth_speed" in s or "depth_live" in s], [])
+
+  def test_pieces(self):
+    self.assertEqual(depth_live.pack([4.0, 4.0, 4.0, 20.0, 1.0], most=9.0), [(0, 2), (2, 3), (3, 4), (4, 5)])
+    self.assertEqual(depth_live.pack([]), [])
+
+  def test_the_rehearsal(self):
+    steps = []
+    driving, done, rounds = depth_live.rehearse(lambda: steps.append("drive"), [lambda: steps.append("a"), lambda: steps.append("b")], 0.04, tick=0.01)
+    self.assertEqual((steps, len(driving), len(done), rounds), (["drive", "a", "drive", "b"] * 2, 4, 4, 2.0))
+
+  def test_the_verdict(self):
+    fine = [26.0] * 400
+    self.assertEqual(depth_live.verdict(fine, fine, [36.0] * 400, 2.5), [])
+    self.assertEqual(len(depth_live.verdict(fine, [29.0] * 400, [36.0] * 390 + [48.0] * 10, 1.0)), 3)
 
 
 if __name__ == "__main__":
