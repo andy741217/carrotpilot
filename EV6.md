@@ -18,10 +18,11 @@
 車停好再做，C4 會重開機：
 
 ```
-cd /data/openpilot && git fetch origin KSDV1 && git reset --hard origin/KSDV1 && sudo reboot
+cd /data/openpilot && git pull --ff-only origin KSDV1 && sudo reboot
 ```
 
-- 這會丟掉你在 C4 上自己改的程式，設定和學習資料會保留。
+- 只會往前更新，不會蓋掉你在 C4 上改過的程式。如果和新版衝突，它會停下來、不重開機，檔案維持原樣；請把畫面上的訊息貼出來再處理。
+- 更新說明不使用 `git reset`（`--soft`、`--mixed`、`--hard`）和 `git clean`。
 - **紅熊（red panda）要另外用電腦刷**，這個指令不會更新它。
 
 ## 硬體
