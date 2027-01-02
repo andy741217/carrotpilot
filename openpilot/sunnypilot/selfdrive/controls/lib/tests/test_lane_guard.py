@@ -81,7 +81,7 @@ class TestLaneGuard(unittest.TestCase):
   def test_the_driver_decides(self):
     def drift(t):
       return model(0.4 * t, 0.4)
-    for car in (state(right=True), state(left=True), state(v=12.0)):
+    for car in (state(right=True), state(left=True), state(v=10.5)):
       out = run(guard(), 2.5, drift, lambda t, c=car: c)
       self.assertEqual((warned(out), most(out)), (set(), 0.0))
     out = run(guard(), 2.5, lambda t: model(0.4 * t, 0.4, change=log.LaneChangeState.laneChangeStarting))
@@ -100,6 +100,11 @@ class TestLaneGuard(unittest.TestCase):
   def test_a_road_without_lines(self):
     out = run(guard(), 2.5, lambda t: model(0.4 * t, 0.4, probs=0.1, edges=1.75, std=0.2))
     self.assertEqual((warned(out), most(out)), ({"line"}, 0.0))
+
+  def test_from_40_on(self):
+    for kph, want in ((39.5, set()), (41.0, {"line"})):
+      v = kph / 3.6
+      self.assertEqual(warned(run(guard(), 2.5, lambda t, v=v: model(0.4 * t, 0.4, v=v), lambda t, v=v: state(v=v))), want)
 
   def test_it_ends(self):
     out = run(guard(), 20.0, lambda t: model(1.1, 0.0))

@@ -301,16 +301,16 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.PERMANENT: Alert(
       "Vehicle From the Left",
       "Crossing in front of you",
-      AlertStatus.critical, AlertSize.mid,
-      Priority.HIGH, VisualAlert.fcw, AudibleAlert.warningSoft, 0.5),
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.HIGH, VisualAlert.none, AudibleAlert.prompt, 0.5),
   },
 
   EventNameSP.crossTrafficRight: {
     ET.PERMANENT: Alert(
       "Vehicle From the Right",
       "Crossing in front of you",
-      AlertStatus.critical, AlertSize.mid,
-      Priority.HIGH, VisualAlert.fcw, AudibleAlert.warningSoft, 0.5),
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.HIGH, VisualAlert.none, AudibleAlert.prompt, 0.5),
   },
 
   EventNameSP.laneGuardLeft: {
@@ -333,16 +333,16 @@ EVENTS_SP: dict[int, dict[str, Alert | AlertCallbackType]] = {
     ET.PERMANENT: Alert(
       "Too Close on the Left",
       "Steer to the right",
-      AlertStatus.critical, AlertSize.mid,
-      Priority.HIGH, VisualAlert.ldw, AudibleAlertSP.warningSoft, 1.),
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.HIGH, VisualAlert.ldw, AudibleAlert.prompt, 1.),
   },
 
   EventNameSP.sideGuardRight: {
     ET.PERMANENT: Alert(
       "Too Close on the Right",
       "Steer to the left",
-      AlertStatus.critical, AlertSize.mid,
-      Priority.HIGH, VisualAlert.ldw, AudibleAlertSP.warningSoft, 1.),
+      AlertStatus.userPrompt, AlertSize.mid,
+      Priority.HIGH, VisualAlert.ldw, AudibleAlert.prompt, 1.),
   },
 
   EventNameSP.mergeWait: {
