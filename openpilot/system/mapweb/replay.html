@@ -23,12 +23,13 @@ table{width:100%;border-collapse:collapse;margin-top:10px;font-variant-numeric:t
 .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px}
 #strip{width:100%;height:30px;display:block;margin-top:14px;border-radius:4px}
 input[type=range]{width:100%;height:36px;margin:0;accent-color:var(--own)}
+.eight{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;margin-top:12px}.eight div{border:1px solid var(--line);border-radius:6px;padding:6px 8px;min-height:74px;font-size:14px;line-height:1.35}.eight b{display:block;font-size:13px;font-weight:400;color:var(--soft)}.eight strong{display:block}.eight .hot{border-color:var(--close);box-shadow:inset 0 0 0 1px var(--close)}.eight .s0{background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--hatch) 28%,transparent) 0 2px,transparent 2px 8px)}.eight .s1{border-style:dashed}.eight small{color:var(--soft)}.eight .me{display:grid;place-items:center;font-weight:600;color:var(--own)}
 .key{display:flex;flex-wrap:wrap;gap:4px 16px;color:var(--soft);font-size:14px;margin-top:8px}.key span{display:inline-flex;gap:6px;align-items:center}.key i{width:16px;height:12px;border-radius:2px}
 .note{color:var(--soft);font-size:14px;margin-top:14px;max-width:46em}
 @media(max-width:760px){#play{grid-template-columns:minmax(0,1fr)}#stage{height:58vh}}
 </style></head><body><main>
 <div class="top"><h1>行車回放</h1><div class="bar" style="margin:0"><button id="all" hidden>所有紀錄</button><a class="back" href="/">回主畫面</a></div></div>
-<p class="note" id="intro">往左換車道、op 突然減速、旁車切入、有車橫越、機車從旁超過時，會自動留下一段。只記錄、不控制車子。沒有預測到衝突，不等於安全。</p>
+<p class="note" id="intro">往左換車道、op 突然減速、旁車切入或匯入、隔壁車道回堵、後車快撞上、大車靠太近、前車切走露出慢車、機車從旁超過時，會自動留下一段。只記錄、不控制車子。沒有預測到衝突，不等於安全。</p>
 <ul id="list"></ul>
 <section id="play" hidden>
 <div><div id="stage"><canvas></canvas></div>
@@ -37,6 +38,7 @@ input[type=range]{width:100%;height:36px;margin:0;accent-color:var(--own)}
 <div id="verdict"></div><p id="why"></p>
 <canvas id="strip"></canvas><input type="range" id="time" min="0" value="0" aria-label="時間">
 <div class="bar" style="margin-top:4px"><button id="back" aria-label="退一步">‹</button><button id="run">播放</button><button id="next" aria-label="進一步">›</button><span id="clock"></span></div>
+<div class="eight" id="eight"></div>
 <table id="facts"></table>
 <div class="bar" id="layers"></div>
 <p class="note" id="note">色條：<span class="mark" style="--c:var(--conflict)">會衝突</span>　<span class="mark" style="--c:var(--close)">太近</span>　<span class="mark" style="--c:var(--blind)">看不夠遠</span>　<span class="mark" style="--c:var(--clear)">沒預測到衝突</span>。上緣的粗線是打左燈的時間。</p>
@@ -46,7 +48,9 @@ const $=i=>document.getElementById(i),LANE=3.5,OURS=[4.68,.95];
 const WORD={clear:"沒有預測到衝突",close:"左後車太近",conflict:"預測路徑會衝突",blind:"看不到足夠範圍，無法評估"};
 const BLIND={radar:"角雷達沒有資料",bend:"彎道，後方車道對不上",beside:"左邊並排的位置看不清楚",behind:"左後方看得不夠遠"};
 const RULE={"":"可以","no radar":"沒有雷達","car beside":"旁邊有車","car behind":"左後有車","car behind speeds up":"左後車在加速","no faster there":"左車道沒有比較快","slow car there":"左前車太慢","something stands there":"左車道有靜止物"};
-const MARK={"brake":"op 大力減速","cut in":"旁車切入","across":"前方有車橫越","scooter":"機車從後面超過","lost":"追丟的車又出現","nobody":"op 為清單裡沒有的車減速"},ALSO={"cruise":"維持設定速度","lead0":"跟前車","lead1":"跟前車","lead2":"跟前車","e2e":"駕駛模型判斷"};
+const MARK={"brake":"op 大力減速","cut in":"旁車切入","across":"前方有車橫越","scooter":"機車從後面超過","lost":"追丟的車又出現","nobody":"op 為清單裡沒有的車減速","queue":"隔壁車道回堵","runs into":"後車可能煞不住","tight":"大車靠太近","next brakes":"前車的前車在減速","shows":"前車切走，露出慢車","merges":"旁邊的車要匯入"},ALSO={"cruise":"維持設定速度","lead0":"跟前車","lead1":"跟前車","lead2":"跟前車","e2e":"駕駛模型判斷"};
+const DIR=["左前","正前","右前","左側","右側","左後","正後","右後"],SEEN=["幾乎看不到","只看到一部分","看得清"],BECAUSE={"off":"雷達沒資料","lost nearing":"剛追丟，最後看到時在接近","lost":"剛追丟一台車","far":"超出驗證過的範圍","hidden":"被擋住"};
+const WHAT={"brakes":"前車減速","next brakes":"前車的前車減速","nears":"接近中","runs into":"可能煞不住","tight":"大車很近","scooter":"機車在旁","beside":"有車在旁","merges":"要匯入","queue":"車道回堵","queue apart":"回堵，但有隔開","scooter nears":"機車接近"},UNIT={"brakes":" m/s²","next brakes":" m/s²","nears":" 秒","runs into":" 秒","tight":" m","queue":" km/h","queue apart":" km/h","scooter nears":" 秒"},BAD=["runs into","tight","merges","queue","next brakes","brakes"];
 const KIND={0:"車",1:"大車",2:"汽車",3:"機車"};
 const on={raw:false,cars:true,future:true,unknown:true};let E=null,i=0,timer=null;
 const css=n=>{const s=document.createElement("span");s.style.color=`var(--${n})`;document.body.append(s);const c=getComputedStyle(s).color;s.remove();return c};
@@ -76,6 +80,7 @@ function show(){
   const why=[];if(town)why.push(mark?`${(f.t-mark[0]).toFixed(1)} 秒前`:"");else if(f.when!=null)why.push(`現在開始換的話，約 ${f.when.toFixed(0)} 秒後`);if(town);else if(f.later)why.push(`約 ${f.later} 秒後再換就不會`);else if(f.when!=null&&f.moved<.3)why.push("10 秒內都不適合");
   if(!town)for(const b of f.blind)why.push(BLIND[b]||b);$("why").textContent=why.join("；");
   const w=f.who,c=w&&f.cars.find(c=>c[0]===w[0]),rows=[],L=f.lead;
+  eight(f.eight);if(town&&mark&&mark[2])rows.push(...story(mark[2]));
   if(f.op!==undefined){rows.push(["op 正在跟",!L?"沒有前車":L[3]?`${L[3]} 號，前方 ${Math.round(L[0])} m`:`前方 ${Math.round(L[0])} m，清單裡沒有這台${L[4]?"":"（只有相機看到）"}`]);
   rows.push(["op 要求",f.op?`${f.want>0?"+":""}${f.want} m/s²，${ALSO[f.plan]||f.plan}`:"沒有控速"])}
   if(!town){
@@ -87,6 +92,16 @@ function show(){
   rows.push(["想超車嗎",f.wanted?"前車比設定速度慢":"沒有需要"]);rows.push(["左車道車速",f.flow==null?"前方沒看到車":`約 ${km(f.flow)} km/h`]);
   rows.push(["現有程式怎麼說",RULE[f.rule]??f.rule])}if(f.hand||f.brake)rows.push(["駕駛",[f.hand&&"手有出力",f.brake&&"踩煞車"].filter(Boolean).join("、")]);if(E.commit)rows.push(["程式版本",E.commit.slice(0,7)]);
   $("facts").innerHTML=rows.map(([a,b])=>`<tr><td>${a}</td><td>${esc(b)}</td></tr>`).join("");strip();draw(f);
+}
+function eight(q){
+  $("eight").hidden=!q;if(!q)return;
+  const cell=k=>{const[s,why,what,n,v]=q[k],text=what?`${n?n+" 號 ":""}${WHAT[what]||what}${v!=null?` ${v}${UNIT[what]||""}`:""}`:"沒有回報";return`<div class="s${s}${BAD.includes(what)?" hot":""}"><b>${DIR[k]}</b><strong>${esc(text)}</strong><small>${SEEN[s]}${why?"："+BECAUSE[why]:""}</small></div>`};
+  $("eight").innerHTML=[0,1,2,3].map(cell).join("")+'<div class="me">我們 ↑</div>'+[4,5,6,7].map(cell).join("");
+}
+function story(n){  // when it was first reported, when it counted and when openpilot followed it
+  const at=t=>t===undefined?"沒有":`${(t-E.begin).toFixed(1)} 秒`,first=g=>(E.frames.find(g)||{}).t,rows=[];
+  const a=first(f=>f.cars.some(c=>c[0]===n)),b=first(f=>f.cars.some(c=>c[0]===n&&c[8])),d=first(f=>f.lead&&f.lead[3]===n);
+  return[[`${n} 號第一次出現`,a===E.frames[0].t?"一開始就在":at(a)],["確認是車",at(b)],["op 開始跟它",at(d)]];
 }
 function fit(c){const r=Math.min(devicePixelRatio||1,2),w=c.clientWidth,h=c.clientHeight;if(c.width!==Math.round(w*r)||c.height!==Math.round(h*r)){c.width=Math.round(w*r);c.height=Math.round(h*r)}const g=c.getContext("2d");g.setTransform(r,0,0,r,0,0);g.clearRect(0,0,w,h);return[g,w,h]}
 function strip(){
@@ -101,7 +116,7 @@ function draw(f){
   g.fillStyle=c.road;g.fillRect(X(8.75),0,14*W,h);
   const lane=(k,fn)=>{const y=E.lanes[k];[...f.view[k]].forEach((s,n)=>{const a=E.back+n*E.cell;if(a>top||a+E.cell<bottom)return;fn(s,X(y+LANE/2),Y(a+E.cell),LANE*W,E.cell*S)})};
   const hatch=document.createElement("canvas");hatch.width=hatch.height=8;{const q=hatch.getContext("2d");q.strokeStyle=c.hatch;q.lineWidth=1.2;q.beginPath();for(const o of[-8,0,8]){q.moveTo(o,8);q.lineTo(o+8,0)}q.stroke()}const pattern=g.createPattern(hatch,"repeat");
-  for(let k=0;k<3;k++)lane(k,(s,x,y,a,b)=>{if(s==="1"){g.fillStyle=c.seen;g.fillRect(x,y,a,b+.5)}else if(s==="0"&&on.unknown){g.fillStyle=pattern;g.fillRect(x,y,a,b+.5)}});
+  for(let k=0;k<E.lanes.length;k++)lane(k,(s,x,y,a,b)=>{if(s==="1"){g.fillStyle=c.seen;g.fillRect(x,y,a,b+.5)}else if(s==="0"&&on.unknown){g.fillStyle=pattern;g.fillRect(x,y,a,b+.5)}});
   g.strokeStyle=c.soft;g.lineWidth=1.5;for(const y of[8.75,5.25,1.75,-1.75,-5.25]){g.setLineDash(Math.abs(y)===1.75||y===5.25?[10,10]:[]);g.beginPath();g.moveTo(X(y),0);g.lineTo(X(y),h);g.stroke()}g.setLineDash([]);
   g.font="12px system-ui";g.fillStyle=c.soft;g.textAlign="left";for(const x of town?[40,20,-20]:[50,25,-25,-50,-75])g.fillText(`${x>0?"前":"後"} ${Math.abs(x)} m`,4,Y(x)+4);
   if(on.raw){g.fillStyle=c.soft;for(let k=0;k<f.still.length;k+=2){const x=f.still[k]/10,y=f.still[k+1]/10+f.moved;if(Math.abs(y)<12)g.fillRect(X(y)-1.5,Y(x)-1.5,3,3)}}

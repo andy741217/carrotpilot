@@ -127,7 +127,7 @@ class TestOvertakeShadow(unittest.TestCase):
       self.assertAlmostEqual(first["seconds"], 20, delta=1)
       self.assertAlmostEqual(last["seconds"], 8 + 10 + 6, delta=1)
       event = R.load(last["name"], folder)
-      self.assertEqual((len(event["frames"][0]["view"]), len(event["frames"][0]["view"][0])), (3, S.CELLS))
+      self.assertEqual((len(event["frames"][0]["view"]), len(event["frames"][0]["view"][0])), (4, S.CELLS))
       self.assertFalse({"latitude", "longitude", "gps", "road"} & set(event["frames"][0]))
       for bad in ("../secret", "1800000000.json", "new"):
         with self.assertRaises(ValueError):
@@ -161,6 +161,68 @@ class TestOvertakeShadow(unittest.TestCase):
     nobody = [20.0, 0.1, -3.0, None, False]
     self.assertEqual(run(lambda t: [], lead=lambda t: nobody, want=lambda t: -1.0), [("nobody", None)])
     self.assertEqual(run(lambda t: one(4, 20.0, 0.0), lead=lambda t: [20.0, 0.1, -3.0, 4, True], want=lambda t: -1.0), [])
+
+  def around(self, move, seconds=4.0, v=V, **k):
+    """Runs Shadow, Surround and Moments on cars that move(t) gives. Returns (the last eight, what it told)"""
+    from openpilot.system.mapweb.surround import Moments, Surround
+    shadow, surround, moments, told = S.Shadow(), Surround(), Moments(), []
+    for i in range(round(seconds / 0.2) + 1):
+      t = i * 0.2
+      out = shadow.step(100.0 + t, v, 0.0, move(t), True, k.get("corner", True))
+      eight = surround.look(out, v, True, k.get("corner", True), k.get("still", []))
+      told += moments.look(t, v, out["cars"], eight, 0.0, False)
+    return eight, told
+
+  def test_the_eight_directions(self):
+    from openpilot.system.mapweb import surround as A
+    eight, told = self.around(lambda t: [])
+    self.assertEqual([q[0] for q in eight][:4] + [told], [A.GOOD] * 4 + [[]])
+    self.assertEqual(eight[A.RIGHT][:2], [A.PART, "far"])  # nobody has driven there yet: that nothing is reported says nothing
+    eight, _ = self.around(lambda t: [], corner=False)
+    self.assertEqual({tuple(eight[i][:2]) for i in (A.LEFT, A.BACK_LEFT, A.BACK, A.BACK_RIGHT)}, {(A.NONE, "off")})
+    eight, _ = self.around(lambda t: [car(1, -28.0 + 5 * t, -3.3, V + 5.0, kind=3)] if t < 2.0 else [], seconds=2.4)
+    self.assertEqual(eight[A.BACK_RIGHT][1], "lost nearing")
+    self.assertNotEqual(eight[A.BACK_RIGHT][0], A.GOOD)
+    eight, _ = self.around(lambda t: [car(1, -25.0, 0.0, V, kind=1, length=12.0)])
+    self.assertEqual(eight[A.BACK][1], "hidden")
+
+  def test_a_queue_beside_us(self):
+    """The exit of the readme: 95 km/h, and to the right 20, 25 and 30"""
+    from openpilot.system.mapweb import surround as A
+    v = 95 / 3.6
+
+    def queue(t):
+      return [car(i, 20.0 + 15 * i - (v - q / 3.6) * t % 15, -3.5, q / 3.6) for i, q in enumerate((20, 25, 30), 1)]
+    eight, told = self.around(queue, v=v)
+    self.assertEqual((eight[A.AHEAD_RIGHT][2], eight[A.AHEAD_RIGHT][4], told), ("queue", 25, [("queue", None)]))
+    rail = [q for x in range(60, 560, 60) for q in (x, -18)]
+    eight, told = self.around(queue, v=v, still=rail)
+    self.assertEqual((eight[A.AHEAD_RIGHT][2], told), ("queue apart", []))  # another road
+    self.assertEqual(self.around(lambda t: [car(1, 30.0, -3.5, v - 2.0), car(2, 50.0, -3.5, v - 2.0)], v=v)[1], [])
+
+  def test_who_runs_into_us(self):
+    self.assertEqual(self.around(lambda t: [car(1, -50.0 + 14.0 * t, 0.0, 14.0)], seconds=3.0, v=0.0)[1], [("runs into", 1)])
+    self.assertEqual(self.around(lambda t: [car(1, -50.0 + 14.0 * t, -3.5, 14.0)], seconds=3.0, v=0.0)[1], [])  # it passes in the next lane
+    self.assertEqual(self.around(lambda t: [car(1, -60.0 + 12.0 * t - t * t, 0.0, 12.0 - 2 * t)], seconds=5.0, v=0.0)[1], [])  # stops behind us
+
+  def test_the_one_ahead_leaves(self):
+    def leaves(t):
+      there = [car(1, 30.0, min(max(t - 1.0, 0.0) * 1.5, 3.5), V, left=1.5 if 1.0 < t < 3.3 else 0.0)]
+      return there + ([car(2, 90.0 - 9.0 * t, 0.0, V - 9.0)] if t > 2.2 else [])
+    self.assertEqual(self.around(leaves, seconds=5.0)[1], [("shows", 2)])
+    self.assertEqual(self.around(lambda t: leaves(t)[:1], seconds=5.0)[1], [])
+
+    def towards(t):  # the alley of 2027-01-02: the road was estimated wrongly for a moment, and cars that come towards us changed lanes
+      return [car(1, 60.0 - 11.0 * t, 0.3 if t < 2.0 else 3.4, -6.0), car(2, 60.0 - 5.0 * t, 3.0 if t < 2.0 else 0.0, 0.0)]
+    self.assertEqual(self.around(towards, seconds=4.0, v=5.0)[1], [])
+
+  def test_braking_two_ahead_a_truck_and_somebody_who_merges(self):
+    self.assertEqual(self.around(lambda t: [car(1, 30.0, 0.0, V), car(2, 65.0, 0.0, V - 2.0, accel=-2.5)])[1], [("next brakes", 2)])
+    truck = {"kind": 1, "length": 12.0}
+    self.assertEqual(self.around(lambda t: [car(1, -2.0, 2.6, V, **truck)])[1], [("tight", 1)])
+    self.assertEqual(self.around(lambda t: [car(1, -2.0, 3.6, V, **truck)])[1], [])
+    self.assertEqual(self.around(lambda t: [car(1, 6.0, -4.5 + 0.9 * t, V, left=0.9)], seconds=2.0)[1], [("merges", 1)])
+    self.assertEqual(self.around(lambda t: [car(1, 30.0, -4.5 + 0.9 * t, -V, left=0.9)], seconds=1.0)[1], [])  # it comes towards us
 
   def test_who_is_followed(self):
     from openpilot.system.mapweb.overtake_recorder import followed
@@ -198,11 +260,11 @@ class TestOvertakeShadow(unittest.TestCase):
 
   def test_it_cannot_drive(self):
     """It sends nothing, and nothing but the page, the recorder and the report knows of it"""
-    for name in ("overtake_shadow.py", "overtake_recorder.py"):
+    for name in ("overtake_shadow.py", "overtake_recorder.py", "surround.py"):
       text = (ROOT / "openpilot/system/mapweb" / name).read_text()
       self.assertIsNone(re.search(r"PubMaster|pub_sock|sendcan|\.send\(|put_bool|\.put\(|put_nonblocking", text), name)
     users = [p.name for p in (ROOT / "openpilot").rglob("*.py") if re.search(r"overtake_shadow|overtake_recorder", p.read_text(errors="ignore"))]
-    self.assertEqual(sorted(users), ["overtake_recorder.py", "overtake_shadow.py", "process_config.py", "selfdrived.py", "server.py"])
+    self.assertEqual(sorted(users), ["overtake_recorder.py", "overtake_shadow.py", "process_config.py", "selfdrived.py", "server.py", "surround.py"])
 
 
 if __name__ == "__main__":

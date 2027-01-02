@@ -95,7 +95,7 @@ cd /data/openpilot && git fetch origin KSDV1 && git reset --hard origin/KSDV1 &&
 |---|---|
 | `/` | 主畫面：3D 路況、地圖、導航、停車畫面、快速設定 |
 | `/around` | 環車雷達圖：每台車是哪個感測器看到的 |
-| `/replay` | 行車回放：往左換車道、op 大力減速、旁車切入、有車橫越、機車超過時，自動留一段給你停車後看。只記錄，不控車。見 [OVERTAKE.md](OVERTAKE.md) |
+| `/replay` | 行車回放：往左換車道、op 大力減速、旁車切入、有車橫越、機車超過時，自動留一段給你停車後看。只記錄，不控車。見 [OVERTAKE.md](OVERTAKE.md) 和八方向說明 [SURROUND.md](SURROUND.md) |
 
 - 主畫面的車來自融合清單，路邊停車也會畫出來，可在「選單」關掉「路邊停車」。
 - 道路預設用**離線地圖**，有車道線。

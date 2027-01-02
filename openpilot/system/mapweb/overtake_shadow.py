@@ -16,7 +16,7 @@ from openpilot.sunnypilot.selfdrive.controls.lib.lane_gap import LaneGap
 from openpilot.sunnypilot.selfdrive.controls.lib.rear_guard import needed
 
 UNKNOWN, FREE, OCCUPIED = 0, 1, 2
-LANES = 7.0, 3.5, -3.5   # m to the left of our lane's middle: the third lane, the left one, the right one
+LANES = 7.0, 3.5, -3.5, 0.0  # m to the left of our lane's middle: the third lane, the left one, the right one, our own
 LEFT = 1                 # of these, the one that we would go to
 WIDTH = 3.5              # m
 CELL, BACK, AHEAD = 5.0, -100.0, 100.0  # m
@@ -134,7 +134,7 @@ def meet(cars, v_ego, delay, moved):
 
 class Shadow:
   def __init__(self):
-    self.t = None
+    self.t, self.cars, self.surround = None, (), None
     self.back = None  # the number under which one that was lost has just been found again
     self.seen_at = {}
     self.known, self.lost = {}, []  # number -> Car in the last step. [s, m ahead, m to the left, m/s faster] of those that are gone
@@ -277,5 +277,5 @@ class Shadow:
     wanted = bool(lead and v_ego > MIN_SPEED and lead[0] < HOLDS_UP * v_ego and lead[1] <= set_speed * (1 - SLOWER) and lead[1] <= set_speed - SLOWER_BY)
     return {"wanted": wanted, "verdict": verdict, "when": hit[1] if hit else None, "later": later, "blind": blind, "rule": now_rule,
             "sight": sight, "flow": sum(flow) / len(flow) if flow else None, "moved": self.moved, "view": view, "cars": everybody, "back": self.back,
-            "lost": [q[1:3] for q in self.lost],
+            "lost": [q[1:] for q in self.lost],
             "who": None if who is None else (who.number, who.gap(), who.v, who.arrives(), who.x > 0.0)}

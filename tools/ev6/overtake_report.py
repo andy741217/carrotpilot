@@ -15,9 +15,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from openpilot.system.mapweb import overtake_shadow as S
-from openpilot.system.mapweb.overtake_recorder import EVERY, look
+from openpilot.system.mapweb.overtake_recorder import EVERY, Watch, look
+from openpilot.system.mapweb.surround import GOOD
 
-NEEDS = ("can", "carState", "modelV2", "radarState", "customReservedRawData2")
+NEEDS = ("can", "carState", "modelV2", "radarState", "customReservedRawData2", "carControl", "longitudinalPlan")
+DIRECTIONS = "左前", "正前", "右前", "左側", "右側", "左後", "正後", "右後"
 JOINS = 1.0  # s that two recordings may be apart to be one drive
 
 
@@ -42,7 +44,7 @@ def steps(messages):
       next_look = now + EVERY
       step = look(shadow, got, now)
       if step is not None:
-        yield now, step
+        yield now, step, shadow.cars
 
 
 def cell(step, lane, x):
@@ -57,10 +59,14 @@ class Count:
     self.cells = [collections.Counter() for _ in S.LANES]
     self.surprise, self.lost, self.first, self.lamps = [], 0, {}, []
     self.known, self.before, self.lit = {}, None, False
+    self.watch, self.marks, self.good = Watch(), [], [0] * 8
     self.foreseen = []  # [s, number, s when it should be beside us, did it]
 
-  def take(self, t, step):
+  def take(self, t, step, cars=()):
     self.n += 1
+    self.marks += [[round(t, 1), *q] for q in self.watch.look(t, step, cars)]
+    for i, q in enumerate(step["eight"]):
+      self.good[i] += q[0] == GOOD
     cars = {k[0]: k for k in step["cars"] if k[8]}
     if step["v"] > S.MIN_SPEED:
       self.fast += 1
@@ -109,9 +115,10 @@ class Count:
     near = sorted(q[0] for q in self.first.values())
     return {"seconds": round(self.n * EVERY), "seconds_fast": round(self.fast * EVERY), "verdicts": share(self.verdicts), "what_drives_says": share(self.rules),
             "compared": share(self.pairs), "blind": dict(self.blind), "view": {n: {names[k]: v for k, v in share(c).items()} for n, c in
-                                                                               zip(("third", "left", "right"), self.cells, strict=True)},
+                                                                               zip(("third", "left", "right", "own"), self.cells, strict=True)},
             "turned_up": dict(collections.Counter(names[str(q["was"])] for q in self.surprise)),
             "turned_up_in_free": [q for q in self.surprise if q["was"] == S.FREE],
+            "moments": self.marks, "seen_well": {name: round(n / max(self.n, 1), 2) for name, n in zip(DIRECTIONS, self.good, strict=True)},
             "lost": self.lost, "from_behind": {"n": len(near), "first_seen_m": near, "each": list(self.first.values())},
             "foreseen": [{"should": q[2], "was": q[3]} for q in self.foreseen], "lamps": self.lamps}
 
@@ -120,8 +127,10 @@ def text(r) -> str:
   def part(q):
     return "、".join(f"{k} {v * 100:.0f}%" for k, v in q.items())
   out = [f"紀錄 {r['seconds']} 秒，時速 60 以上 {r['seconds_fast']} 秒"]
+  out.append("看得清的時間：" + part(r["seen_well"]))
+  out.append("值得看的時刻：" + ("、".join(f"{t} 秒 {why}" + (f" {number} 號" if number else "") for t, why, number in r["moments"]) or "沒有"))
   if not r["seconds_fast"]:
-    return "\n".join([*out, "沒有時速 60 以上的資料，不評估"])
+    return "\n".join([*out, "沒有時速 60 以上的資料，不評估超車"])
   out += [f"影子評估：{part(r['verdicts'])}", f"現有程式：{part(r['what_drives_says'])}", f"兩者比較：{part(r['compared'])}"]
   out += [f"{name}：{part(r['view'][key])}" for name, key in (("第三車道", "third"), ("左車道", "left"), ("右車道", "right"))]
   out += [f"突然出現的車，原本那格標成：{r['turned_up'] or '沒有'}", f"其中標成 FREE（錯標）：{len(r['turned_up_in_free'])} 次", f"追丟：{r['lost']} 次"]
@@ -149,9 +158,9 @@ def read(paths):
 
 def report(messages) -> dict:
   count, begin = Count(), None
-  for t, step in steps(messages):
+  for t, step, cars in steps(messages):
     begin = t if begin is None else begin
-    count.take(t - begin, step)
+    count.take(t - begin, step, cars)
   return count.result()
 
 

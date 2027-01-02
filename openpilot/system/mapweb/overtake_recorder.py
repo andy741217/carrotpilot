@@ -17,6 +17,7 @@ from collections import deque
 from pathlib import Path
 
 from openpilot.selfdrive.car.moving import turn_rate
+from openpilot.system.mapweb.surround import Moments, Surround
 from openpilot.system.mapweb.overtake_shadow import BACK, BLIND, CELL, CLEAR, CLOSE, CONFLICT, LANES, MIN_SPEED, Shadow
 
 FOLDER = Path("/data/ev6_overtake")
@@ -26,7 +27,7 @@ EVERY = 0.2              # s
 BEFORE, AFTER, LONGEST = 8.0, 6.0, 60.0  # s
 SLOW = 12.0              # s of those that begin only because the car ahead is slow
 WORST = {CLEAR: 0, BLIND: 1, CLOSE: 2, CONFLICT: 3}
-VERSION = 2
+VERSION = 3
 HARD = -1.8              # m/s^2 that openpilot asks for
 FOR_NOBODY = -0.5, 1.0   # the same, and s for which it follows a car that is not in the list
 OVER, INSIDE, SLIDE = 2.2, 1.4, 0.3  # m from the middle of our lane, to come in from and to be in, and m/s to the side
@@ -51,17 +52,21 @@ def frame(t, v, out, still, signal, hand, brake, more=None) -> dict:
           "cars": [[k.number, round(k.x, 1), round(k.y, 2), round(k.v, 1), round(k.vy, 1), round(2 * k.half, 1), k.kind, k.sources, int(k.sure),
                     round(k.last, 1)]
                    for k in out["cars"] if abs(k.x) < 130.0 and abs(k.y) < 15.0],
-          "lost": [[round(x, 1), round(y, 1)] for x, y in out["lost"]], "view": ["".join(map(str, row)) for row in out["view"]],
+          "lost": [[round(x, 1), round(y, 1), round(v, 1)] for x, y, v in out["lost"]], "view": ["".join(map(str, row)) for row in out["view"]],
           "still": still, "back": out["back"], **(more or {})}
 
 
 class Watch:
   """What else is worth a second look. Each of them once: (why, number or None)"""
   def __init__(self):
+    self.moments = Moments()
     self.sides, self.told, self.hard, self.nobody = {}, {}, False, None  # nobody: since when openpilot follows a car that the list does not have
 
-  def look(self, t, step) -> list[tuple[str, int | None]]:
+  def look(self, t, step, cars=()) -> list[tuple[str, int | None]]:
+    """cars: of overtake_shadow.py, those of the same step"""
     v, out, here = step["v"], [], {}
+    if step.get("eight"):
+      out += self.moments.look(t, v, cars, step["eight"], step.get("bend", 0.0), step["signal"] or step["moved"] > 0.3)
     bend = abs(step.get("bend", 0.0))
     hard = bool(step.get("op")) and step.get("want", 0.0) < HARD and not step["brake"] and v > 3.0
     if hard and not self.hard:
@@ -122,14 +127,14 @@ class Recorder:
     self.event = {"version": VERSION, "begin": step["t"], "time": int(self.clock()), "why": why, "commit": self.commit, "marks": [], "frames": list(self.ring)}
     self.last = step["t"]
 
-  def take(self, now, step) -> str | None:
+  def take(self, now, step, cars=()) -> str | None:
     """Returns the name of an event that is complete. One with the lamp is always its own: a slow car ahead before it is only what led to it"""
     self.ring.append(step)
     while now - self.ring[0]["t"] > BEFORE:
       self.ring.popleft()
     fast = step["v"] > MIN_SPEED
     self.told &= step["wanted"]  # the same slow car is told once
-    marks = [[round(step["t"], 2), *q] for q in self.watch.look(now, step)]
+    marks = [[round(step["t"], 2), *q] for q in self.watch.look(now, step, cars)]
     if fast and step["signal"] and (self.event is None or self.event["why"] == "slow"):
       self.begin(step, "signal")
     elif self.event is not None:
@@ -231,7 +236,7 @@ def main():
         if msg is not None:
           got[name] = getattr(msg, name), msg.logMonoTime * 1e-9
       step = look(shadow, got, now)
-      if step is not None and (name := recorder.take(now, step)):
+      if step is not None and (name := recorder.take(now, step, shadow.cars)):
         cloudlog.warning(f"overtake recorder: {name}")
     except Exception:
       cloudlog.exception("overtake recorder: begins anew")
@@ -259,6 +264,9 @@ def look(shadow, got, now) -> dict | None:
           "plan": str(plan.longitudinalPlanSource) if plan is not None else ""}
   if lead and lead.present:
     more["lead"] = [round(lead.dRel, 1), round(lead.yRel, 1), round(lead.vLead - CS.vEgo, 1), followed(lead, around.vehicles), bool(lead.radar)]
+  shadow.cars, shadow.surround = out["cars"], shadow.surround or Surround()
+  fine = now - t < 0.3
+  more["eight"] = shadow.surround.look(out, CS.vEgo, around.front and fine, around.corner and fine, list(around.still))
   return frame(now, CS.vEgo, out, list(around.still), signal, bool(CS.steeringPressed), bool(CS.brakePressed), more)
 
 
