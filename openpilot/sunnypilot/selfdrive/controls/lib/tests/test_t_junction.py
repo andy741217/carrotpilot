@@ -28,8 +28,8 @@ STREET = ([(0, -100), (0, 1.5)], 2, 4.2, False)  # the map lets each road run 1.
 MAIN = ([(-150, 0), (150, 0)], 2, 5.0, False)
 
 
-def t(role=tj.STEM, edge=10.0, side=None, own=2, other=2, half=5.0):
-  return tj.Junction(edge + 5.0, edge, 3, role, side, own, other, half)
+def t(role=tj.STEM, edge=10.0, side=None, own=2, other=2):
+  return tj.Junction(edge + 5.0, edge, 3, role, side, own, other)
 
 
 def other(x, y, ahead=0.0, left=0.0, number=1, trust=10, sources=2, sure=True):
@@ -132,8 +132,7 @@ class TestDecision(unittest.TestCase):
     for control, want in ((None, 15), (tj.GIVE_WAY, 10), (tj.STOP, 0)):
       self.assertAlmostEqual(ask(t(edge=3.0), tj.RIGHT, control=control).speed * 3.6, want)
     self.assertGreater(ask(t(edge=100.0), tj.RIGHT).speed * 3.6, 45)
-    self.assertIsNone(ask(t(tj.THROUGH, side=tj.LEFT), tj.ON, v=50).speed)      # 10 m wide: no slower
-    self.assertAlmostEqual(ask(t(tj.THROUGH, edge=3.0, side=tj.LEFT, half=4.2), tj.ON).speed * 3.6, 30)
+    self.assertIsNone(ask(t(tj.THROUGH, side=tj.LEFT), tj.ON, v=50).speed)      # our road goes on, however narrow it is
 
   def drive(self, speed, x, y, other_speed, way=tj.RIGHT, error=0.0, control=None):
     """We drive up to the junction by what the rule says, somebody comes. (did the boxes touch, our last speed, the states)"""

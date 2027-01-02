@@ -8,8 +8,6 @@ At a junction with a traffic light on the map it does nothing: the lights are fo
 """
 import math
 
-import numpy as np
-
 from opendbc.car.structs import car
 from openpilot.cereal import custom
 from openpilot.common.params import Params
@@ -31,8 +29,6 @@ JUMP = 20.0              # m that a junction may be off from where it should be 
 QUEUE = 15.0             # m to somebody ahead whom we follow
 IN_TURN = 45.0           # deg at the steering wheel: too late to get slower for the turn
 JERK = 5.0               # m/s^3
-EDGE, EDGE_FAR = 1.0, 15.0  # m: how sure the edge of the road has to be, and how far ahead it is looked at
-WIDE = 5.0               # m, half of a road whose edges are not seen: no reason to get slower
 BIG_ROAD = 60 / 3.6, 50 / 3.6  # m/s that one may come with on a road with more than two lanes, and on others
 
 
@@ -49,17 +45,6 @@ class Radars(Around):
   def forget(self):
     super().forget()
     self.sight = Sight()
-
-
-def half_road(model) -> float:
-  """m, half of our road as the driving model sees its edges"""
-  try:
-    if len(model.roadEdges) < 2 or max(model.roadEdgeStds) > EDGE:
-      return WIDE
-    left, right = (float(np.interp(EDGE_FAR, e.x, e.y)) for e in model.roadEdges)
-    return (right - left) / 2
-  except (AttributeError, ValueError):
-    return WIDE
 
 
 class JunctionControl:
@@ -99,17 +84,18 @@ class JunctionControl:
       return None
 
   def ahead(self, sm, v, now):
-    """(the junction that matters, one where our road just goes on, does the driver let us slow down)"""
+    """(the next junction that matters, does the driver let us slow down). Where our road just goes on past a side road nothing is done: 30 km/h there, in a
+    narrow street, braked at every lane of the open country road (rlogs of 2027-01-02, Nan 40)"""
     turn = next_turn(sm, now)  # None: no route, or old
     if turn is None:
-      return None, None, False
+      return None, False
     gone = BUMPER + max(v, 0.0) * min(max(now - sm.logMonoTime["navInstruction"] * 1e-9, 0.0), INSTRUCTION_AGE)
     found = [j._replace(at=j.at - gone) for j in read_entries(sm["navInstruction"])]
-    return next((j for j in found if j.matters), None), next((j for j in found if not j.matters), None), turn[3] >= SLOW
+    return next((j for j in found if j.matters), None), turn[3] >= SLOW
 
   def decide(self, sm, CS, events, a_prev, now):
     v = CS.vEgo
-    first, plain, allowed = self.ahead(sm, v, now)
+    first, allowed = self.ahead(sm, v, now)
     driving = bool(self.long and sm["carControl"].longActive)
     allowed = allowed and driving
     self.follow(first, v)
@@ -125,10 +111,6 @@ class JunctionControl:
     if first is not None:
       self.answer = self.ask(sm, CS, first, now)
       speed = self.answer.speed
-    if plain is not None and not plain.light:
-      limit = rule.TJunction.limit(self.shape(plain, half_road(sm["modelV2"])), rule.ON, None, v)[0]
-      if limit is not None and plain.at - plain.before > -rule.DONE:
-        speed = limit if speed is None else min(speed, limit)
     if speed is not None and abs(CS.steeringAngleDeg) > IN_TURN:
       speed = max(speed, v)
 
@@ -147,8 +129,8 @@ class JunctionControl:
     self.place = first.at
 
   @staticmethod
-  def shape(j, half=WIDE):
-    return rule.Junction(j.at, j.at - j.before, 3, j.role, j.side or None, j.own_lanes, j.other_lanes, half)
+  def shape(j):
+    return rule.Junction(j.at, j.at - j.before, 3, j.role, j.side or None, j.own_lanes, j.other_lanes)
 
   def ask(self, sm, CS, j, now):
     way = j.way

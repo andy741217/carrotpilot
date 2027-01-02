@@ -39,7 +39,6 @@ class Junction(NamedTuple):
   side: str | None       # THROUGH: where the other road is
   own_lanes: int
   other_lanes: int
-  own_half: float        # m, half of our road
 
 
 class Map:
@@ -148,7 +147,7 @@ class Map:
         role, side = THROUGH, LEFT if sides[0][0] > 0 else RIGHT
     other = max(sides or rest, key=lambda t: self.half[t[1]])
     return Junction(distance, distance - self.half[other[1]] / max(abs(math.sin(math.radians(other[0]))), 0.5), len(turns), role, side, self.kinds[i][0],
-                    self.kinds[other[1]][0], self.half[i])
+                    self.kinds[other[1]][0])
 
 
 # ---- who and may I ----
@@ -160,7 +159,6 @@ SEEN_FRONT = 80.0        # m for somebody who comes toward us
 ERROR = 5.0              # m, of our place on the map
 TURN_SPEED = 15 / 3.6    # m/s at the junction: the driver finds less too slow
 GIVE_WAY_SPEED = 10 / 3.6
-ALLEY, ALLEY_SPEED = 4.3, 30 / 3.6  # m, half of a road with a lane each way, and m/s past a side road there
 EASE = 0.8               # m/s^2 on the way to that speed
 NEAR = 25.0              # m before the edge: from there on traffic counts
 AT_EDGE = 12.0           # m, standing within that means standing at the junction
@@ -346,8 +344,6 @@ class TJunction:
     if junction.role == THROUGH and way in (ON, None):
       if junction.other_lanes > junction.own_lanes:
         target, why = TURN_SPEED, "the other road has more lanes"
-      elif junction.own_half <= ALLEY:
-        target, why = ALLEY_SPEED, "a side road in a narrow street"
       else:
         return None, "our road goes on"
     elif control == STOP:

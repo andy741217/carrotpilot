@@ -22,7 +22,7 @@ class Sm(dict):
 class Drive:
   """We come from 90 m before the junction. others: [m from our road, positive to the left, km/h], all on the near lane unless a fourth number, the m
   beyond the edge, says else. error: m that the map has the junction too far. The list of the radars shows who is nearer than see m"""
-  def __init__(self, mode, *others, junction=STEM, speed=40, assist="slow", see=28.0, error=0.0, left=90.0, engaged=True, still=(), edges=None):
+  def __init__(self, mode, *others, junction=STEM, speed=40, assist="slow", see=28.0, error=0.0, left=90.0, engaged=True, still=()):
     self.params = Obj(get=lambda *a, **k: self.mode)
     self.mode = mode
     with mock.patch.object(jc, "Params", lambda: self.params):
@@ -31,9 +31,7 @@ class Drive:
     self.junction, self.assist, self.see, self.error, self.left, self.still = junction, assist, see, error, left, still
     self.others = [[*o, 2.0] if len(o) == 2 else list(o) for o in others]
     self.CS = Obj(vEgo=speed / 3.6, steeringAngleDeg=0.0, gasPressed=False, brakePressed=False, gearShifter=D, leftBlinker=False, rightBlinker=False)
-    roads = edges or (-5.0, 5.0)
-    self.sm = Sm(carState=self.CS, carControl=Obj(longActive=engaged), radarState=Obj(leadOne=Obj(present=False, dRel=0.0)),
-                 modelV2=Obj(roadEdges=[Obj(x=[0.0, 50.0], y=[e, e]) for e in roads], roadEdgeStds=[0.5, 0.5]))
+    self.sm = Sm(carState=self.CS, carControl=Obj(longActive=engaged), radarState=Obj(leadOne=Obj(present=False, dRel=0.0)))
     self.t, self.a, self.limit, self.events, self.touched, self.hardest, self.states = 100.0, 0.0, speed / 3.6, set(), False, 0.0, []
     self.route, self.slowest = True, math.inf
 
@@ -153,12 +151,11 @@ class TestModes(unittest.TestCase):
     d.go(0.2)
     self.assertIsNone(d.control.most)
 
-  def test_big_side_road_and_narrow_street(self):
+  def test_past_side_roads(self):
+    """No slower where our road just goes on. 30 km/h there braked at every lane of a country road, 2027-01-02. Only for a bigger road"""
     plain = rj.RouteJunction(0.0, 2.6, rj.THROUGH, rj.LEFT, rj.ON, False, 2, 1)
-    self.assertAlmostEqual(Drive(jc.WAIT, junction=plain, speed=50).go(6).CS.vEgo * 3.6, 50, delta=0.2)
-    d = Drive(jc.WAIT, junction=plain, speed=50, edges=(-3.0, 3.0))
-    d.go(10)
-    self.assertLess(d.slowest * 3.6, 33)
+    for mode in (jc.SLOW_DOWN, jc.WAIT):
+      self.assertAlmostEqual(Drive(mode, junction=plain, speed=60).go(8).slowest * 3.6, 60, delta=0.2)
     big = plain._replace(other_lanes=4)
     self.assertLess(Drive(jc.WAIT, junction=big, speed=50).go(12).slowest * 3.6, 20)
 

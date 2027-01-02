@@ -18,7 +18,7 @@ SPEEDS = 20, 35, 50          # km/h
 SINGLE, BOTH = 0.75, 0.95    # assumed: how often a cycle has him, by the corner radar alone and with the front radar or the camera
 WEAK = 0.35                  # assumed: share of the cars of which the corner radar is not sure itself (trust 4)
 ECHOES = 0.15                # assumed: echoes per s, 0.5 s long, trust 1 to 4
-JUNCTION = tj.Junction(3.0, 1.0, 3, tj.STEM, None, 2, 2, 4.2)
+JUNCTION = tj.Junction(3.0, 1.0, 3, tj.STEM, None, 2, 2)
 
 
 class Seen:
