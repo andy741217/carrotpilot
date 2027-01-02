@@ -13,6 +13,8 @@ from openpilot.sunnypilot.selfdrive.controls.lib.merge_gap import MergeGap
 from openpilot.sunnypilot.selfdrive.controls.lib.narrow import Narrow
 
 EVERY = 0.05
+OLD = 0.3      # s, without the driving model from then on
+BUMPER = 1.52  # m from the camera to our front bumper
 
 
 def frames(event):
@@ -28,7 +30,7 @@ class Fusion:
   def frame(self, t, address, data):
     self.around.frame(t, address, data)
 
-  def step(self, now, CS):
+  def step(self, now, CS, model=None):
     self.around.step(now, CS.vEgo, CS.steeringAngleDeg)
     msg = message(self.around, now)
     if self.merge is not None:
@@ -39,14 +41,15 @@ class Fusion:
         self.merge = None
     if self.narrow is not None:
       try:  # only for the log
-        self.room(msg.allAround, now, CS)
+        self.room(msg.allAround, now, CS, model)
       except Exception:
         cloudlog.exception("narrow failed, off for this drive")
         self.narrow = None
     return msg
 
-  def room(self, out, now, CS):
-    self.narrow.update(self.around.standing, out.vehicles, CS.vEgo, CS.steeringAngleDeg, now)
+  def room(self, out, now, CS, model):
+    way = ([x - BUMPER for x in model.position.x], [-y for y in model.position.y]) if model is not None else None
+    self.narrow.update(self.around.standing, out.vehicles, CS.vEgo, CS.steeringAngleDeg, now, way)
     out.narrow.on = True
     out.narrow.left, out.narrow.right = self.narrow.sides
     if self.narrow.show is not None:
@@ -78,7 +81,7 @@ def main():
   while CP.carFingerprint != "KIA_EV6":
     time.sleep(60)
 
-  pm, sm = messaging.PubMaster(["allAround"]), messaging.SubMaster(["carState"])
+  pm, sm = messaging.PubMaster(["allAround"]), messaging.SubMaster(["carState", "modelV2"], poll="carState")
   can = messaging.sub_sock("can")
   fusion, following, now = Fusion(), -math.inf, 0.0
   while True:
@@ -92,7 +95,7 @@ def main():
       if now < following or not sm.seen["carState"]:
         continue
       following = now + EVERY - min(max(now - following, 0.0), EVERY / 2)
-      pm.send("allAround", fusion.step(now, sm["carState"]))
+      pm.send("allAround", fusion.step(now, sm["carState"], sm["modelV2"] if sm.seen["modelV2"] and now - sm.logMonoTime["modelV2"] * 1e-9 < OLD else None))
     except Exception:
       cloudlog.exception("all around: begins anew")
       fusion = Fusion()

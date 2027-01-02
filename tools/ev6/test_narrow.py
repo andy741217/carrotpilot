@@ -10,17 +10,17 @@ ROOT = pathlib.Path(__file__).parents[2]
 V = 40 / 3.6
 
 
-def parked(x, y, kind=2, ahead=0.0):
-  return Obj(number=1, x=x, y=y, ahead=ahead, left=0.0, length=4.4, kind=kind, sources=1, sure=True)
+def parked(x, y, kind=2, ahead=0.0, sources=5):
+  return Obj(number=1, x=x, y=y, ahead=ahead, left=0.0, length=4.4, kind=kind, sources=sources, sure=True)
 
 
-def drive(things, vehicles=(), v=V, seconds=2.0, steer=0.0, until=30.0):
+def drive(things, vehicles=(), v=V, seconds=2.0, steer=0.0, until=30.0, way=None):
   """Towards what stands at (m ahead of where we are at the end + until, m to the left)"""
   narrow, t = Narrow(), 100.0
   n = round(seconds * 20)
   for i in range(n + 1):
     left = (n - i) * v * 0.05 + until
-    narrow.update([(left + x, y) for x, y in things], [parked(left + k.x, k.y, k.kind, k.ahead) for k in vehicles], v, steer, t)
+    narrow.update([(left + x, y) for x, y in things], [parked(left + k.x, k.y, k.kind, k.ahead, k.sources) for k in vehicles], v, steer, t, way)
     t += 0.05
   return narrow
 
@@ -48,6 +48,17 @@ class TestNarrow(unittest.TestCase):
     cars = parked(0.0, 2.6), parked(0.0, -2.6)
     self.assertAlmostEqual(drive([], cars).show[1], 2.6 - 0.9 - HALF, delta=0.1)
     self.assertIsNone(drive([], [parked(0.0, 2.6, ahead=V), parked(0.0, -2.6, ahead=V)]).show)  # they drive
+
+  def test_the_way_of_the_model(self):
+    """The wheel is turned for a moment, the model goes on straight"""
+    straight = [-1.5, 10.0, 50.0], [0.0, 0.0, 0.0]
+    self.assertAlmostEqual(drive([(0.0, 1.6), (1.0, -1.7)], until=12.0, way=straight).show[1], 0.55, delta=0.2)
+    left = [-1.5, 10.0, 50.0], [0.0, 3.0, 3.0]  # between what stands at 1.3 and 4.7 m
+    self.assertAlmostEqual(drive([(0.0, 4.7), (1.0, 1.3)], until=12.0, way=left).show[1], 0.65, delta=0.2)
+    self.assertIsNone(drive([(0.0, 1.6), (1.0, -1.7)], until=12.0, way=([-1.5, 8.0], [0.0, 0.0])).show)  # beyond its end nothing is known
+
+  def test_a_wall_has_no_middle(self):
+    self.assertAlmostEqual(drive([(0.0, -1.7)], [parked(0.0, 1.7, sources=1)]).show[1], 1.7 - HALF, delta=0.1)
 
   def test_what_seems_to_stand_in_our_way_is_not_for_this(self):
     self.assertIsNone(drive([(0.0, 0.2)]).show)

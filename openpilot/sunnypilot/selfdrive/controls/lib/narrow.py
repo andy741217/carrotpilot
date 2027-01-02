@@ -2,14 +2,19 @@
 it: neither the planner nor a display. First the logs and the films have to show that it would be right.
 
 What stands beside the road comes from the standing reports of all radars, kept on the ground while we drive over it (mapweb/standing.py), and from the
-vehicles of the one list that stand. Our way is where the wheel points to.
+vehicles of the one list that stand. Our way is that of the driving model. In an alley the wheel is turned all the time: 10 m ahead, where it points to was
+1.8 m off the way that we really took, and the model 0.3 m (2027-01-01, a minute in an alley). Without the model it is where the wheel points to.
+
+Against the room that a depth network saw in the film of that minute this is half a metre off, sometimes two: too much to drive by.
 
 What it cannot know: how high something is, so what seems to stand in the middle of our way is left out here, it may be a sign above the road. And what no
 radar reports: "room" only means that nothing was seen there. So this may one day make us slower, and never faster.
 """
 import math
 
-from openpilot.selfdrive.car.all_around import AXLE
+import numpy as np
+
+from openpilot.selfdrive.car.all_around import AXLE, CAMERA
 from openpilot.selfdrive.car.moving import STEER_TO_CURVE, turn_rate
 from openpilot.system.mapweb.standing import NEED, Standing
 
@@ -53,8 +58,8 @@ class Narrow:
     self.show = None  # (m ahead, m of room left, m right, m/s, m/s^2) of the place that asks for most, or None
     self.sides = math.nan, math.nan  # m of room to the left and to the right within CLOSE, whatever the other side is like. nan: nothing seen
 
-  def update(self, standing, vehicles, v_ego, steering_deg, now):
-    """standing: [(m ahead, m to the left)] of this cycle. vehicles: allAround.vehicles"""
+  def update(self, standing, vehicles, v_ego, steering_deg, now, way=None):
+    """standing: [(m ahead, m to the left)] of this cycle. vehicles: allAround.vehicles. way: ([m ahead of our bumper], [m to the left]) of the model"""
     self.ground.move(v_ego, turn_rate(v_ego, steering_deg), now)
     if v_ego > FAST:  # not for this, and it costs time
       self.show, self.sides = None, (math.nan, math.nan)
@@ -75,14 +80,22 @@ class Narrow:
       self.ground.tidy(now)
     self.show, self.sides = None, (math.nan, math.nan)
     if v_ego > SLOW:
-      found = self.beside(vehicles, curve)
+      found = self.beside(vehicles, curve, way)
       self.show = self.look(found, v_ego)
       self.sides = tuple(min((max(side * y - HALF, 0.0) for x, y in found if x < CLOSE and side * y > 0), default=math.nan) for side in (1, -1))
 
-  def beside(self, vehicles, curve):
+  def beside(self, vehicles, curve, way=None):
     """What stands along our way: [(m ahead, m from its middle, positive to the left)]"""
-    def off(x, y):
-      return y - curve * (x + AXLE) ** 2 / 2
+    if way is not None and len(way[0]) > 1:
+      far = min(FAR, way[0][-1])
+
+      def off(x, y):
+        return y - float(np.interp(x, *way))
+    else:
+      far = min(FAR, BEND / max(abs(curve), 1e-6))
+
+      def off(x, y):
+        return y - curve * (x + AXLE) ** 2 / 2
     found = []
     for key, cell in self.ground.cells.items():
       if cell[0] >= NEED and key not in self.ground.driven:
@@ -90,11 +103,12 @@ class Narrow:
         found.append((x, off(x, y)))
     for k in vehicles:
       if k.sure and math.hypot(k.ahead, k.left) < PARKED:
-        side, half = off(k.x, k.y), WIDTHS.get(k.kind, 0.9)
-        if abs(side) > MIDDLE + half:
-          inner = side - math.copysign(half, side)
-          found += [(k.x + d, inner) for d in (-k.length / 2, k.length / 2)]
-    far = min(FAR, BEND / max(abs(curve), 1e-6))
+        # the camera reports the middle of a car. Of what only a radar reports, often a wall, it is the side that we see
+        half = WIDTHS.get(k.kind, 0.9) if k.sources & CAMERA else 0.0
+        for d in (-k.length / 2, k.length / 2):
+          side = off(k.x + d, k.y)
+          if abs(side) > MIDDLE + half:
+            found.append((k.x + d, side - math.copysign(half, side)))
     return [(x, y) for x, y in found if NEAR < x < far and MIDDLE < abs(y) < SIDE]
 
   @staticmethod
