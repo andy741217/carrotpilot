@@ -68,7 +68,7 @@ def reach(x, y, front, corner) -> float:
 
 class Car:
   """One of allAround, straightened along our road"""
-  __slots__ = ("accel", "half", "kind", "number", "seen", "side", "sure", "v", "vy", "x", "y")
+  __slots__ = ("accel", "half", "kind", "last", "number", "seen", "side", "sources", "sure", "v", "vy", "x", "y")
 
   def __init__(self, k, v_ego, bend, moved):
     self.number, self.x, self.kind = k.number, k.x, k.kind
@@ -76,7 +76,8 @@ class Car:
     self.v = k.ahead - v_ego
     self.vy = k.left - bend * k.x * k.ahead  # the road turns away from our axis, and everybody on it with it
     self.accel, self.half, self.side = k.accel, max(k.length, 2.0) / 2, HALVES.get(k.kind, 0.95)
-    self.seen, self.sure = bool(k.sources), bool(k.sure)
+    self.sources, self.seen, self.sure = k.sources, bool(k.sources), bool(k.sure)
+    self.last = 0.0  # s since somebody saw it
 
   def at(self, t):
     """(m ahead, m to the left) in t s"""
@@ -134,6 +135,8 @@ def meet(cars, v_ego, delay, moved):
 class Shadow:
   def __init__(self):
     self.t = None
+    self.back = None  # the number under which one that was lost has just been found again
+    self.seen_at = {}
     self.known, self.lost = {}, []  # number -> Car in the last step. [s, m ahead, m to the left, m/s faster] of those that are gone
     self.gap = LaneGap()
     self.since = None  # since when the corner radars report
@@ -155,8 +158,14 @@ class Shadow:
     for number, k in self.known.items():
       if number not in here and k.sure and abs(k.x) < AHEAD and -2 * WIDTH < k.y < 3 * WIDTH:
         self.lost.append([now, k.x + k.v * dt, k.y, k.v])
-    self.lost = [q for q in self.lost if BACK < q[1] < AHEAD and
-                 not any(abs(k.x - q[1]) < FOUND[0] + LOST_ROOM[1] * (now - q[0]) and abs(k.y - q[2]) < FOUND[1] for k in cars)]
+    self.back, lost = None, []
+    for q in self.lost:
+      found = next((k for k in cars if abs(k.x - q[1]) < FOUND[0] + LOST_ROOM[1] * (now - q[0]) and abs(k.y - q[2]) < FOUND[1]), None)
+      if found is None and BACK < q[1] < AHEAD:
+        lost.append(q)
+      elif found is not None and found.number not in self.known:
+        self.back = found.number
+    self.lost = lost
     self.known = {k.number: k for k in cars}
 
   def view(self, cars, front, corner, bend, now):
@@ -224,11 +233,17 @@ class Shadow:
     front, corner = front and fresh, corner and fresh
     bend = turn_rate(v_ego, steering_deg) / max(v_ego, 1.0) if self.moved < 0.3 else 0.0  # while we change lanes the wheel does not tell how the road runs
     cars = [Car(k, v_ego, bend, self.moved) for k in vehicles if fresh and math.isfinite(k.x + k.y + k.ahead + k.left)]
+    for k in cars:
+      if k.seen:
+        self.seen_at[k.number] = now
+      k.last = now - self.seen_at.setdefault(k.number, now)
+    everybody = cars
+    self.seen_at = {k.number: self.seen_at[k.number] for k in cars}
     cars = [k for k in cars if k.v + v_ego > DRIVES]
     self.lose(cars, dt, now)
     self.since = None if not corner else now if self.since is None else self.since
     settled = corner and now - self.since >= SETTLED
-    view = self.view(cars, front and settled, settled, bend, now)
+    view = self.view(cars if v_ego > MIN_SPEED else everybody, front and settled, settled, bend, now)
     row = view[LEFT]
     sight = self.sight(row) if corner else 0.0
 
@@ -261,6 +276,6 @@ class Shadow:
     flow = [k.v + v_ego for k in sure if abs(k.y - WIDTH) < WIDTH / 2 and 0.0 < k.x < AHEAD]
     wanted = bool(lead and v_ego > MIN_SPEED and lead[0] < HOLDS_UP * v_ego and lead[1] <= set_speed * (1 - SLOWER) and lead[1] <= set_speed - SLOWER_BY)
     return {"wanted": wanted, "verdict": verdict, "when": hit[1] if hit else None, "later": later, "blind": blind, "rule": now_rule,
-            "sight": sight, "flow": sum(flow) / len(flow) if flow else None, "moved": self.moved, "view": view, "cars": cars,
+            "sight": sight, "flow": sum(flow) / len(flow) if flow else None, "moved": self.moved, "view": view, "cars": everybody, "back": self.back,
             "lost": [q[1:3] for q in self.lost],
             "who": None if who is None else (who.number, who.gap(), who.v, who.arrives(), who.x > 0.0)}

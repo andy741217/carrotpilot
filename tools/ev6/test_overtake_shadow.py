@@ -137,6 +137,36 @@ class TestOvertakeShadow(unittest.TestCase):
         recorder.close()
       self.assertEqual((len(R.names(folder)), R.names(folder)[0]), (R.KEEP, f"{1_900_000_000 + R.KEEP + 4}.json.gz"))
 
+  def test_what_else_is_worth_a_look(self):
+    from openpilot.system.mapweb.overtake_recorder import Watch
+
+    def run(move, seconds=6.0, **more):
+      watch, told = Watch(), []
+      for i in range(round(seconds / 0.2)):
+        t = i * 0.2
+        step = {"v": 12.0, "moved": 0.0, "signal": False, "brake": False, "back": None, "op": True, "want": 0.0, "lead": None, "bend": 0.0, "cars": move(t)}
+        told += watch.look(t, step | {k: q(t) for k, q in more.items()})
+      return told
+
+    def one(number, x, y, v=0.0, over=0.0, kind=2, sure=1):
+      return [[number, x, y, v, over, 4.4, kind, 2, sure, 0.0]]
+    self.assertEqual(run(lambda t: one(1, 15.0, max(3.5 - t, 0.2), over=-1.0)), [("cut in", 1)])
+    self.assertEqual(run(lambda t: one(1, 15.0, 3.5)) + run(lambda t: one(1, 15.0, 0.2)), [])
+    self.assertEqual(run(lambda t: one(1, 15.0, max(3.5 - t, 0.2), over=-1.0), bend=lambda t: 0.05), [])  # we turn ourselves
+    self.assertEqual(run(lambda t: one(2, 12.0, 15.0 - 6.0 * t, v=-12.0, over=-6.0)), [("across", 2)])
+    self.assertEqual(run(lambda t: one(3, -20.0 + 5 * t, -2.5, v=5.0, kind=3)), [("scooter", 3)])
+    self.assertEqual(run(lambda t: one(3, 5.0 + 5 * t, -2.5, v=5.0, kind=3)), [])
+    self.assertEqual(run(lambda t: [], want=lambda t: -2.5 if t > 2 else 0.0), [("brake", None)])
+    self.assertEqual(run(lambda t: [], want=lambda t: -2.5, brake=lambda t: True), [])  # he brakes himself
+    nobody = [20.0, 0.1, -3.0, None, False]
+    self.assertEqual(run(lambda t: [], lead=lambda t: nobody, want=lambda t: -1.0), [("nobody", None)])
+    self.assertEqual(run(lambda t: one(4, 20.0, 0.0), lead=lambda t: [20.0, 0.1, -3.0, 4, True], want=lambda t: -1.0), [])
+
+  def test_who_is_followed(self):
+    from openpilot.system.mapweb.overtake_recorder import followed
+    cars = [car(1, 32.2, 0.3, V), car(2, 32.0, 3.5, V), car(3, 60.0, 0.0, V, sure=False)]
+    self.assertEqual([followed(Obj(dRel=d, yRel=0.0), cars) for d in (30.0, 45.0, 57.8)], [1, None, None])
+
   def test_the_lamp(self):
     import json
 
@@ -160,7 +190,7 @@ class TestOvertakeShadow(unittest.TestCase):
 
       def get(path):
         return urllib.request.urlopen(f"http://127.0.0.1:{http.server_address[1]}{path}", timeout=5).read()
-      self.assertIn("超車回放", get("/replay").decode())
+      self.assertIn("行車回放", get("/replay").decode())
       self.assertEqual(json.loads(get("/replay/list")), [])
       with self.assertRaises(urllib.error.HTTPError):
         get("/replay/../../etc/passwd")
