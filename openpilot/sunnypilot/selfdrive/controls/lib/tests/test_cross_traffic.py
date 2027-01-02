@@ -11,9 +11,9 @@ KPH = 1 / 3.6
 LEFT, RIGHT = ct.EventName.crossTrafficLeft, ct.EventName.crossTrafficRight
 
 
-def vehicle(d, y, speed, across=0.0, accel=0.0, number=7, sure=True, sources=2, length=4.4):
+def vehicle(d, y, speed, across=0.0, accel=0.0, number=7, sure=True, sources=2, length=4.4, trust=10):
   """One of allAround. d: m from our front bumper to its rear one, negative behind us. speed, across: m/s over the ground"""
-  return Obj(number=number, x=d + 2.1, y=y, ahead=speed, left=across, accel=accel, length=length, kind=2, sources=sources, sure=sure)
+  return Obj(number=number, x=d + 2.1, y=y, ahead=speed, left=across, accel=accel, length=length, kind=2, sources=sources, sure=sure, trust=trust)
 
 
 class Junction:
@@ -63,6 +63,16 @@ class TestCrossTraffic(unittest.TestCase):
         self.assertGreaterEqual(j.hardest, -ct.MOST)
         self.assertGreater(j.gap, 0.0)
         self.assertIsNone(j.out)  # and lets go when it has passed
+
+  def test_an_echo(self):
+    """2027-01-02, 34 km/h in town: at 35 km/h out of a closed house, and nobody came. The radar was sure of it to 1 of 10"""
+    for more, want in (({"trust": 1}, set()), ({"trust": 4, "sources": 2}, set()), ({"trust": 4, "sources": 3}, {LEFT}), ({"trust": 6}, {LEFT})):
+      j = Junction((9, 14, 25, -90))
+      j.extra = more
+      self.assertEqual(j.go(1.5).events, want)
+    j = Junction((9, 6, 10, -90), speed=15)  # waits at the corner, and seems to move
+    j.extra = {"trust": 4, "sources": 3}
+    self.assertEqual((j.go(2).events, j.hardest), (set(), 0.0))
 
   def test_without_it_we_would_meet(self):
     self.assertEqual(Junction((9, 14, 25, -90), speed=15, mode=ct.WARN).go(4).gap, 0.0)

@@ -52,6 +52,7 @@ SIDE_GAP, SIDE_SOON, SIDE_CLOSES = 0.3, 1.2, 0.25  # m between the two bodies, b
 TAKEN = 1.8                 # m between the bodies: closer than that, the lane there is taken
 NEAR_TRUCK = 1.0            # m: closer beside a large vehicle we move over a little
 SMOOTH = 0.35               # of the way to a new report
+TRUSTED = 6                 # of 10, how sure the corner radars are of it: echoes of walls never get there
 TREND = 0.6                 # s over which the gap shrinks
 
 ROOM = 0.15                 # m to the line that we go back to
@@ -142,7 +143,7 @@ class LaneGuard:
           s.gap, s.drift = s.edge, drift
     here = {}
     for k in self.around.vehicles if self.around.alive(now) else ():
-      if not k.sure or not k.sources & CORNER or k.ahead < 2.0 or not -OURS - BESIDE - k.length / 2 < k.x < BESIDE + k.length / 2:
+      if not k.sure or k.trust < TRUSTED or not k.sources & CORNER or k.ahead < 2.0 or not -OURS - BESIDE - k.length / 2 < k.x < BESIDE + k.length / 2:
         continue
       i = LEFT if k.y > 0.0 else RIGHT
       gap = abs(k.y) - WIDTHS.get(k.kind, 0.95) - HALF

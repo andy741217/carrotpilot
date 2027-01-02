@@ -30,9 +30,9 @@ def state(v=V, left=False, right=False, pressed=False):
   return Obj(vEgo=v, leftBlinker=left, rightBlinker=right, steeringPressed=pressed)
 
 
-def beside(gap, closes=0.0, kind=lg.TRUCK, side=1, number=4, sources=2):
+def beside(gap, closes=0.0, kind=lg.TRUCK, side=1, number=4, sources=2, trust=10):
   """gap: m between the bodies. side: 1 right"""
-  return Obj(number=number, sure=True, sources=sources, ahead=V, x=-2.0, length=12.0, kind=kind, y=-side * (gap + lg.HALF + lg.WIDTHS.get(kind, 0.95)),
+  return Obj(number=number, sure=True, sources=sources, trust=trust, ahead=V, x=-2.0, length=12.0, kind=kind, y=-side * (gap + lg.HALF + lg.WIDTHS.get(kind, 0.95)),
              left=side * closes)
 
 
@@ -129,6 +129,9 @@ class TestLaneGuard(unittest.TestCase):
   def test_a_speed_that_only_the_radar_believes(self):
     """2027-01-01, 6.2 s: 1.3 m/s towards us, and the gap stayed as it was"""
     self.assertEqual(warned(run(guard(), 3.0, lambda t: model(), who=lambda t: [beside(1.2, 1.3, kind=2)])), set())
+
+  def test_an_echo_beside_us(self):
+    self.assertEqual(warned(run(guard(), 2.5, lambda t: model(), who=lambda t: [beside(1.6 - 0.6 * t, 0.6, trust=3)])), set())
 
   def test_closed_loop(self):
     """The driving model holds a wrong middle 1.2 m to the right. With the correction we stay farther from there, and nothing swings"""

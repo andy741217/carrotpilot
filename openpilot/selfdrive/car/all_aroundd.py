@@ -70,7 +70,7 @@ def message(around, now):
   vehicles = out.init("vehicles", len(around.vehicles))
   for v, k in zip(vehicles, around.vehicles, strict=True):
     v.number, v.x, v.y, v.ahead, v.left, v.length, v.kind = k.number, k.x, k.y, k.ahead, k.left, k.length, k.kind
-    v.accel, v.sources, v.sure = k.accel(), k.sources(now), k.sure()
+    v.accel, v.sources, v.sure, v.trust = k.accel(), k.sources(now), k.sure(), min(k.trust, 10)
   out.still = [round(10 * q) for point in around.standing for q in point]
   return msg
 

@@ -591,6 +591,7 @@ struct AllAround @0xcd96dafb67a082d0 {
     kind @7 :UInt8;      # 0 unknown, 1 truck or bus, 2 car, 3 scooter
     sources @8 :UInt8;   # who sees it now: 1 front radar, 2 corner radars, 4 camera. 0: nobody, it is where it should be by now
     sure @9 :Bool;       # seen often enough
+    trust @10 :UInt8;    # of 10, the most that the corner radars have been sure of it themselves. Echoes stay below 5
   }
 }
 

@@ -15,7 +15,7 @@ from opendbc.car.structs import car
 from openpilot.cereal import custom
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
-from openpilot.selfdrive.car.all_around import CORNER
+from openpilot.selfdrive.car.all_around import CAMERA, CORNER, FRONT
 from openpilot.selfdrive.car.around import Around
 from openpilot.selfdrive.car.moving import STEER_TO_CURVE
 
@@ -27,6 +27,8 @@ MAX_SPEED = 40 / 3.6     # m/s
 SLOWEST = 2.0            # m/s, a bicycle
 ACROSS = 0.7             # sine of the angle between its way and ours: from 45 degrees on
 FARTHEST, ASIDE = 30.0, 40.0  # m ahead and to the side
+TRUSTED, HALF_TRUSTED = 6, 3  # of 10, how sure the corner radars are of it, and when another sensor sees it too
+QUICK = 5.0              # m/s across, for the second one
 UNSEEN = 0.3             # s that it may have gone on without being seen
 HALF_WIDTH, LENGTH = 0.95, 4.68  # m, ours
 ITS_HALF_WIDTH = 1.0     # m
@@ -42,6 +44,12 @@ BEGIN, MOST = 1.0, 3.5   # m/s^2 that it takes to stop in time: from there on we
 GIVE_UP = 7.0            # m/s^2, the same once we brake: the numbers wander, and half a metre into its way is still better than going on
 JERK = 8.0               # m/s^3
 HOLD = 0.4               # s that it goes on after the last sign
+
+
+def believed(k) -> bool:
+  """The corner radars also report echoes that cross the road through a house, and make scooters that wait at the corner move. Of those they are not sure
+  themselves: 1 to 4 of 10 in the false warnings that the films of 2027-01-01 and -02 show. Most of those that crossed for real had 6 after 0.1 s"""
+  return k.trust >= TRUSTED or (k.trust >= HALF_TRUSTED and abs(k.left) > QUICK and bool(k.sources & (FRONT | CAMERA)))
 
 
 class Mover:
@@ -131,7 +139,7 @@ class CrossTraffic:
       speed = math.hypot(k.ahead, k.left)
       if k.sources & CORNER:  # the only ones that measure which way it goes
         self.seen[k.number] = now
-      if k.sure and now - self.seen.get(k.number, -math.inf) < UNSEEN and speed > SLOWEST and abs(k.left) > ACROSS * speed and \
+      if k.sure and believed(k) and now - self.seen.get(k.number, -math.inf) < UNSEEN and speed > SLOWEST and abs(k.left) > ACROSS * speed and \
          -LENGTH < k.x < FARTHEST + 5.0 and abs(k.y) < ASIDE:
         out.append(Mover(k))
     self.seen = {number: t for number, t in self.seen.items() if now - t < UNSEEN}
